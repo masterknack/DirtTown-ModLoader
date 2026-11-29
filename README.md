@@ -6,6 +6,8 @@ DirtTown ModLoader lets you install resource-replacement mods for **Dirt Town De
 
 [Download the latest release](https://github.com/masterknack/DirtTown-ModLoader/releases/latest)
 
+See the [changelog](CHANGELOG.md) for changes and fixes by version.
+
 ## Features
 
 - Replace existing text and binary resources, including TOML, mesh, image, font, and sound files.
