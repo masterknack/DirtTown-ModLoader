@@ -1,22 +1,52 @@
-# DirtTown ModLoader v0.7.2 (Current release)
+# DirtTown ModLoader
 
-Windows; Python 3.11+ is required to build. `build_exe.bat` creates `dist/v0.7.2/modloader_dt.exe` and copies the active executable to the game folder as `modloader_dt.exe`. Store previous executables in `modloader/versions/`. To build manually from this directory:
+## Description
 
-```powershell
-py -3 -m pip install pyinstaller
-py -3 -m PyInstaller --noconfirm --clean --onefile --console --name modloader_dt --distpath dist/v0.7.2 --workpath build/v0.7.2 --specpath build/v0.7.2 modloader.py
-Copy-Item dist/v0.7.2/modloader_dt.exe ../modloader_dt.exe
+DirtTown ModLoader lets you install resource-replacement mods for **Dirt Town Demo**. It applies files from your `mods/` folders to the game's `data.pack`, starts the game through Steam, and restores the original archive after the game closes. Current version: **0.7.2**.
+
+[Download the latest release](https://github.com/masterknack/DirtTown-ModLoader/releases/latest)
+
+## Features
+
+- Replace existing text and binary resources, including TOML, mesh, image, font, and sound files.
+- Resolve conflicts between mods with configurable priorities.
+- Launch the game through Steam and restore the original `data.pack` after a normal session.
+- Build a modded archive for inspection without launching the game or replacing the original.
+- Unpack, repack, validate, and recover the game's archive with safety checks.
+
+## Requirements
+
+- Windows.
+- Dirt Town Demo installed through Steam.
+- No Python installation is needed to use the release executable.
+
+## Install the loader
+
+1. Download and extract the ZIP from the latest release.
+2. Copy `modloader_dt.exe` into the Dirt Town Demo installation folder, beside `dirttown.exe` and `data.pack`.
+3. Double-click `modloader_dt.exe`. Steam starts the game.
+
+Python is not needed to run the release executable. Close the game before starting the loader. Steam itself can stay open.
+
+## Install a mod
+
+1. In the game folder, create `mods` if it does not already exist.
+2. Create a folder for the mod, for example `mods/BetterTruck/`.
+3. Put the files you want to replace in that folder, preserving their exact paths from `data.pack`.
+
+For example, to replace `machines/truck.toml`, place the replacement here:
+
+```text
+mods/BetterTruck/machines/truck.toml
 ```
 
-Python is not needed to run the EXE. The loader exits automatically after the game closes; it does not wait for Enter. The session report, lock, recovery files, and working files are stored in `modloader/`. Logs are stored in `modloader/logs/YYYY-MM-DD/`; at most five are kept, and the current log ends with `.latest.log`. A legacy root-level `modloader.log` and session report are migrated to the new layout.
+The unpacked `data/` folder can be used as a reference when finding files, but the loader reads mods from `mods/`. You do not need `data/` to run mods.
 
-## Create a mod
+There is no file-extension limit. Existing `.toml`, `.mesh`, `.png`, `.skin`, `.ttf`, `.wav`, and other resources can be replaced. The path must already exist in `data.pack`; mods cannot add new archive entries. Binary files are copied without conversion. TOML files are checked for syntax, but the loader cannot confirm that their settings make sense to the game.
 
-Copy any resource from the unpacked `data/` folder into `mods/`, keeping its exact relative path and filename. There is no file-extension allowlist: every existing resource in `data.pack` can be replaced, including the game's `.mesh`, `.png`, `.skin`, `.toml`, `.ttf`, and `.wav` files. For example, copy `data/machines/truck.toml` to `mods/BetterTruck/machines/truck.toml`, or copy a binary asset such as `data/path/to/asset.mesh` to `mods/BetterTruck/path/to/asset.mesh` and edit or replace the copy.
+### Mod priority (optional)
 
-The replacement must match a path already in `data.pack`; mods cannot add new archive entries. Binary resources are copied as bytes without conversion, and the loader preserves the original archive compression setting for each resource. Only `.toml` overrides receive TOML syntax validation. The loader reads overrides from `mods/`; `data/` is only a reference unless you explicitly run `--pack`.
-
-Optional `mods/BetterTruck/mod.toml`:
+If two mods replace the same file, the one with the higher priority wins. Add `mod.toml` to the mod's top folder to set its priority:
 
 ```toml
 [mod]
@@ -24,99 +54,50 @@ enabled = true
 priority = 100
 ```
 
-`priority` must be a TOML integer from `-9223372036854775808` to `9223372036854775807`; the loader adds no narrower limit. If omitted, it defaults to `0`. Priority only matters when mods override the same resource: the higher number wins (for example, `100` overrides `0`), and negative numbers are allowed. For equal priorities, the mod folder name that sorts last alphabetically wins. Unknown resources and invalid TOML stop the launch. Check a mod build with `modloader_dt.exe --build-only`; it creates `modloader/data.modded.pack` without replacing `data.pack`. Then run `modloader_dt.exe` to launch the modded game through Steam.
+The default priority is `0`; negative integers are allowed. If priorities are equal, the mod folder name that comes later alphabetically wins. A mod without `mod.toml` is enabled by default.
 
-Close the game before running the loader. It activates the modded archive and then starts the game through Steam. The AppID is read from the Steam manifest; use `--steam-appid` to specify it manually. The loader waits up to 60 seconds by default for the game process and keeps the modded archive active until that session ends. Use `--startup-timeout 120` to wait longer. The loader does not copy the game or modify the unpacked `data/` directory. It needs free space for an additional archive. It does not use a DLL hook or provide hot reload. A “mod prepared” log entry does not prove that the game engine loaded the overridden resource.
+## Check and launch mods
 
-After a power failure or forced loader shutdown, close the game and run:
+To build the modded archive without starting the game or replacing the original archive, run this from the game folder:
+
+```powershell
+.\modloader_dt.exe --build-only
+```
+
+The result is saved as `modloader/data.modded.pack`. To play, run `modloader_dt.exe`. After it confirms the game has closed, the loader restores the original archive. If it cannot confirm that, it keeps the backup for recovery. It waits up to 60 seconds for Steam to start the game; use `--startup-timeout 120` to wait longer.
+
+## If the loader was interrupted
+
+If the loader or computer stops unexpectedly, close the game first, then run:
 
 ```powershell
 .\modloader_dt.exe --recover
 ```
 
-Do not delete recovery files from `modloader/` or legacy `data.pack.modloader-*` files from the game folder. If archive hashes conflict, the loader refuses to overwrite data. Do not update the game through Steam during a modded session or run multiple game instances. Keep a separate backup of the archive and saves. The loader monitors the game process by its full path, including when Steam starts it outside the loader's process tree.
+Keep the recovery files in `modloader/` until recovery is complete. If the loader cannot confirm that every game process has closed, it keeps the backup instead of restoring it automatically. The loader refuses to replace an archive if it detects a conflict.
 
-`--build-only` creates `modloader/data.modded.pack` without starting the game. `--no-pause` is retained for compatibility and has no effect because the loader exits automatically.
+## Optional: unpack, repack, and validate `data.pack`
 
-## CLI
-
-```powershell
-.\modloader_dt.exe --unpack
-.\modloader_dt.exe --pack
-.\modloader_dt.exe --pack --no-backup
-.\modloader_dt.exe --valid
-.\modloader_dt.exe --vaild
-```
-
-### Unpack and repack `data.pack`
-
-Run these commands from the game folder. `--unpack` refuses to overwrite an existing `data/`:
+These commands are for people editing the game's archive directly. Run them from the game folder. They are not required to install or use mods.
 
 ```powershell
 .\modloader_dt.exe --unpack
-# Edit files under data/...
-.\modloader_dt.exe --pack
-# Or skip the optional data.old backup:
-.\modloader_dt.exe --pack --no-backup
 .\modloader_dt.exe --valid
+.\modloader_dt.exe --pack
 ```
 
-`--pack` writes the new archive to `./data.pack`; by default it saves the previous archive as `./data.old`. Close the game before packing.
+- `--unpack` extracts `data.pack` into `data/` and will not overwrite an existing `data/` folder.
+- `--valid` checks the archive and, if present, the unpacked `data/` folder. It checks structure and TOML syntax, not whether the game accepts every setting.
+- `--pack` creates a new `data.pack` from `data/`. It saves the previous archive as `data.old` and will not overwrite an existing `data.old`. Use `--pack --no-backup` to skip that backup.
 
-`--unpack`: extracts `data.pack` to `data/` and refuses to overwrite an existing directory.
+The loader checks that the game is closed before changing `data.pack`. Keep a separate backup of your game files and saves before editing archives.
 
-`--pack`: packs `data/` to `./data.pack`. By default, the existing archive is copied to `./data.old` before replacement. The command refuses to overwrite an existing `data.old`. `--no-backup` skips creating `data.old`. The legacy `--force` flag is accepted but is no longer needed.
+## Known limitations
 
-`--valid` / `--vaild`: checks the main `./data.pack`, payload sizes, DEFLATE streams, paths, and TOML syntax. If `data/` exists, its files are checked too. This does not confirm configuration semantics or compatibility with the game engine. DIGP does not contain resource checksums.
+- Mods take effect after a game restart; there is no live reload.
+- The loader cannot confirm that the game engine actually used a replaced resource.
+- The loader starts the game through Steam and normally detects its App ID automatically. If detection fails, pass `--steam-appid <AppID>`.
 
-Round-trip check: the original 393 files were unpacked and repacked with an identical SHA-256. Recovery after process exit was checked with a replacement test process, not with the Windows game.
+## Build from source
 
-## Monitoring
-
-`--monitor-interval 2 --heartbeat 30` configures the monitoring interval and heartbeat in seconds. Mod changes are detected by file size and modification time; changed TOML files are checked for valid syntax. Changes require a game restart. Archive metadata changes are reported but not repaired while the game is running. Non-zero process exit codes are logged. `modloader/modloader-session.json` stores the latest session report. The loader cannot inspect resource reads by the engine, perform live reload, or detect a hung process. After forcibly ending the game, run `--recover`.
-
-## Process and archive safety
-
-Before launching with mods, packing, or recovery, the loader checks whether `dirttown.exe` is running from this game folder's full path. It refuses to replace or restore `data.pack` if the game is running or its state cannot be confirmed. On Windows, the monitor tracks the launched process and observed child processes; normal recovery waits for them to close. If monitoring is interrupted or fails, the backup is kept for manual recovery.
-
-The archive builder streams source files in 1 MiB chunks. The builder and reader reject Windows-invalid paths, including device names, forbidden characters, control characters, and names ending in dots or spaces.
-
-Run source tests with `py -3 -m unittest discover -s tests -v`. Process-tree tests run on Windows. The monitor cannot confirm whether the engine loaded a resource; a process that is outside the observed process tree may require manual handling.
-
-## Steam
-
-The loader runs `steam://run/<AppID>` and reads the AppID from the local `appmanifest_*.acf` matching the installation directory. Use `--steam-appid` to override the detected AppID. After Steam accepts the request, the monitor waits up to 60 seconds by default for a process whose full path matches the game executable, then tracks it and its child processes. `--startup-timeout` changes the wait. If the game process does not appear, the loader records `startup_timeout` and restores the original archive.
-
-## Current file layout (0.7.2)
-
-The active ModLoader executable stays in the game folder. Logs, session report, lock, staged archive, recovery state, and `--build-only` output are stored in `modloader/`. Logs are grouped by local date; the newest ends in `.latest.log`, and startup rotation keeps at most five logs. The user's `data/` folder is independent: `--unpack` and `--pack` use it only when explicitly requested. `--pack` writes `./data.pack`; the optional `data.old` backup stays beside the game archive.
-
-## Version history
-
-### 0.7.2 — current release
-
-Documents that mods can replace any existing `data.pack` resource, including binary assets, provided the exact archive path is preserved. The loader copies replacement bytes and preserves each entry's compression mode; mods cannot add archive entries.
-
-### 0.7.1 — previous release
-
-Safety fix: after a Steam launch request begins, an error or interruption no longer triggers automatic restoration of `data.pack`, because the game may already be starting. The backup and recovery state remain available through `--recover`. The default Steam startup wait increased to 60 seconds. The monitor briefly waits for child processes to become visible after a launcher exits. The packer creates missing output directories.
-
-### 0.7.0 — previous release
-
-`--pack` refuses to run while the game is active or its state cannot be confirmed, and checks again before replacing the archive. Packing `data/` no longer creates a temporary ZIP and still excludes `data/data.pack`. Validation and unpacking stream payloads in chunks. If the monitor cannot confirm that a tracked process has exited, it keeps the modded archive for manual recovery instead of restoring automatically. The mod manifest requires a Boolean `enabled`; TOML override checks are case-insensitive for the extension.
-
-### 0.6.0 — previous release
-
-Automatic exit after the game closes, a `modloader/` directory for working files, and dated log rotation that keeps up to five files.
-
-### 0.5.0 — previous release
-
-Launches the game through Steam, detects the AppID, and waits for the game process.
-
-### 0.4.0 — previous release
-
-Process-tree monitoring and protection against replacing `data.pack` while the game is running.
-
-### 0.3.0 — previous release
-
-Basic monitoring of the game process, mod changes, and session report.
+Building requires Windows and Python 3.11 or newer. Run `build_exe.bat`; it creates `dist/v0.7.2/modloader_dt.exe`. The script also copies the executable to the parent folder. The release ZIP contains the source files under `src/`.
