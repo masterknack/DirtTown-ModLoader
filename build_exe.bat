@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
 set "BUILD_DIR=%TEMP%\DirtTownModLoaderBuild-%RANDOM%-%RANDOM%"
-set "DIST_DIR=%~dp0dist\v0.7.1"
+set "DIST_DIR=%~dp0dist\v0.7.2"
 py -3 -m venv .venv || goto fail
 .venv\Scripts\python.exe -m pip install pyinstaller || goto fail
 .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --console --name modloader_dt --distpath "%DIST_DIR%" --workpath "%BUILD_DIR%\work" --specpath "%BUILD_DIR%\spec" modloader.py || goto fail

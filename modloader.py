@@ -8,7 +8,7 @@ from unpack_digp import entries, decode, payload_chunks
 from monitor import DEFAULT_STARTUP_TIMEOUT, matching_process_state, supervise, snapshot
 
 LOG = logging.getLogger('modloader')
-VERSION = '0.7.1'
+VERSION = '0.7.2'
 MOD_DIR = 'modloader'
 BACKUP = 'data.pack.original'
 STAGED = 'data.pack.staged'
@@ -167,6 +167,7 @@ def lock(root):
 
 
 def mods(root, names):
+    """Resolve exact-path replacements for all archive resource types."""
     folder = root / 'mods'
     folder.mkdir(exist_ok=True)
     if folder.is_symlink(): raise ValueError('mods must not be a symlink')
@@ -202,6 +203,7 @@ def mods(root, names):
     return overlay
 
 def build(root, output, overlay=None):
+    """Stream overrides into a new archive while preserving entry storage modes."""
     original = root / 'data.pack'
     if output.resolve() == original.resolve(): raise ValueError('Refusing to overwrite original')
     with original.open('rb') as src:
