@@ -2,11 +2,46 @@
 
 Notable changes and fixes for each version are listed here. Changes under **Unreleased** will be moved into a version entry when the next release is published.
 
-## Unreleased
+## [Unreleased]
+
+## [0.8.0] - 2026-11-30
+
+### Added
+
+- Added `--check-mods` to preview active mods, effective overrides, conflicts, and winners without building an archive.
+- Added `--status` to report game-process, archive-fingerprint, session, and recovery status.
+- Added `--runtime-status` to query the live, per-resource API while the game is running.
+- Added hash-based `data.pack` change warnings and `--accept-game-update` to accept a validated archive as the new baseline.
+- Added named mod profiles selected with `--profile` and listed with `--list-profiles`.
+- Added `--create-mod` to scaffold a mod by copying a selected resource from `data.pack` and writing a default manifest.
+- Added post-activation verification of the active `data.pack` hash and decoded hash of every winning override before Steam starts.
+- Added an in-process hook on the game's shared DIGP resource-open function, with per-file `NOT_ACCESSED`, `READ_OK`, `READ_ERROR`, and mixed-attempt states.
+- Added in-game tracking for every enabled mod selected by the current profile, including BetterDozer, BetterTruck, and mods with no winning replacements.
+- Added a session-, PID-, archive-, and executable-bound `resource-api.<PID>.tsv` status API and per-mod aggregate outcomes.
+- Added **Ctrl+F10** as a shortcut for opening and closing the in-game mod list.
+- Added optional stable `id` values in `mod.toml`, session IDs, exact decoded-resource SHA-256 hashes, and PID-bound hook-ready acknowledgements.
+- Added vendored MinHook 1.3.4 sources and license for the x64 resource hook.
+- Corrected process-handle access rights used to read a game's exit code.
 
 ### Documentation
 
+- Documented mod previews, status and recovery, archive change warnings, profiles, and starter mod creation.
 - Reorganized the README around the description, features, requirements, installation, mod setup, recovery, and archive tools.
+- Documented archive verification, live resource API results, executable compatibility checks, and the limits of read-level evidence.
+- Added a release checklist and documented GitHub Actions builds and tag-based releases.
+
+### Build and release
+
+- Added a shared Windows build script for the executable and hook DLL.
+- Added GitHub Actions syntax checks and automatic ZIP, checksum, and GitHub Release publishing from matching version tags.
+
+### Notes
+
+- The in-game overlay and live resource API require the included 64-bit hook DLL. If injection is unavailable, ModLoader still starts the game with the verified archive.
+- The mod list is a native Windows overlay above the game window, not a control inserted into the game's own menus.
+- The resource hook is enabled only for the known executable SHA-256 and fails closed on other builds.
+- `READ_OK` confirms the game returned the resource stream; parser-level errors after that call and gameplay effects are outside this API's current coverage.
+- The DLL attaches after process creation, so reads before injection and lazy reads not yet requested can remain `NOT_ACCESSED`.
 
 ## [0.7.2] - 2026-11-29
 

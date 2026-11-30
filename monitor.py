@@ -6,6 +6,8 @@ LOG = logging.getLogger('modloader')
 # Steam may take a while to start the game after accepting the URI request.
 DEFAULT_STARTUP_TIMEOUT = 60
 PROCESS_TREE_QUIESCENCE = 0.5
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+SYNCHRONIZE = 0x00100000
 
 def _windows_processes():
     """Return (pid -> (parent pid, executable name)) from Toolhelp."""
@@ -142,7 +144,8 @@ class ProcessTree:
             if pid not in self.handles:
                 if pid not in processes and not (root_running and pid == self.root_pid):
                     continue
-                handle = self.kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+                access = SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+                handle = self.kernel32.OpenProcess(access, False, pid)
                 if handle:
                     self.handles[pid] = handle
                 else:
@@ -157,8 +160,16 @@ class ProcessTree:
                 code = wintypes.DWORD()
                 if self.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                     self.exit_codes[pid] = code.value
-                self.kernel32.CloseHandle(handle)
-                del self.handles[pid]
+                    self.kernel32.CloseHandle(handle)
+                    del self.handles[pid]
+                    # Do not let a future process that reuses this PID become
+                    # an apparent descendant of a process we already observed exit.
+                    self.observed.discard(pid)
+                    self.roots.discard(pid)
+                else:
+                    # A signaled process is finished, but an unreadable exit code
+                    # keeps session cleanup uncertain. Retain the handle and retry.
+                    self.unknown.add(pid)
             else:
                 # WAIT_FAILED and unexpected results are not proof of process exit.
                 self.unknown.add(pid)

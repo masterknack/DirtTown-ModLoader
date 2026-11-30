@@ -20,6 +20,57 @@ import unpack_digp
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_tracking_hashes_are_for_decoded_bytes_in_the_prepared_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.mkdir()
+            original = b'base resource'
+            replacement = b'actual mod payload\x00\xff'
+            (source / 'asset.bin').write_bytes(original)
+            pack_digp.build(source, root / 'data.pack')
+            mod = root / 'replacement.bin'
+            mod.write_bytes(replacement)
+            modloader.build(root, root / 'prepared.pack', {'asset.bin': ('TestMod', mod)})
+
+            hashes = modloader.archive_resource_hashes(root / 'prepared.pack', {'asset.bin'})
+
+            self.assertEqual(hashes, {'asset.bin': hashlib.sha256(replacement).hexdigest()})
+
+    def test_tracking_hashes_reject_missing_archive_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.mkdir()
+            (source / 'asset.bin').write_bytes(b'base')
+            pack_digp.build(source, root / 'data.pack')
+
+            with self.assertRaisesRegex(RuntimeError, 'missing tracked override'):
+                modloader.archive_resource_hashes(root / 'data.pack', {'missing.bin'})
+
+    def test_activated_archive_verifies_exact_archive_and_mod_resource_hashes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.mkdir()
+            (source / 'asset.bin').write_bytes(b'base')
+            pack_digp.build(source, root / 'data.pack')
+            replacement = root / 'replacement.bin'
+            replacement.write_bytes(b'mod payload')
+            modloader.build(root, root / 'active.pack', {'asset.bin': ('TestMod', replacement)})
+            expected_resource = hashlib.sha256(b'mod payload').hexdigest()
+
+            verified = modloader.verify_activated_archive(
+                root / 'active.pack', modloader.digest(root / 'active.pack'),
+                {'asset.bin': expected_resource},
+            )
+
+            self.assertEqual(verified, {'asset.bin': expected_resource})
+            with self.assertRaisesRegex(RuntimeError, 'hash differs'):
+                modloader.verify_activated_archive(
+                    root / 'active.pack', '0' * 64, {'asset.bin': expected_resource},
+                )
+
     def test_packer_creates_missing_output_parent(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -162,8 +213,82 @@ class RecoveryTests(unittest.TestCase):
             self.assertTrue((root / 'modloader' / modloader.BACKUP).exists())
             self.assertTrue((root / 'modloader' / modloader.STATE).exists())
 
+    def test_launch_refuses_to_start_when_activated_mod_resource_differs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dirttown.exe').touch()
+            source = root / 'source'
+            (source / 'machines').mkdir(parents=True)
+            (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
+            pack_digp.build(source, root / 'data.pack')
+            original_pack = (root / 'data.pack').read_bytes()
+            override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
+            override.parent.mkdir(parents=True)
+            override.write_text('value = 2\n', encoding='utf-8')
+            real_hashes = modloader.archive_resource_hashes
+            calls = 0
+
+            def tampered_activation_hashes(archive, wanted):
+                nonlocal calls
+                calls += 1
+                hashes = real_hashes(archive, wanted)
+                if calls == 2:
+                    return {name: '0' * 64 for name in hashes}
+                return hashes
+
+            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), patch.object(
+                modloader, 'ensure_game_stopped', return_value=None,
+            ), patch.object(modloader, 'snapshot', return_value={}), patch.object(
+                modloader, 'archive_resource_hashes', side_effect=tampered_activation_hashes,
+            ), patch.object(modloader, 'start_steam') as start_steam:
+                with self.assertRaisesRegex(RuntimeError, 'unexpected mod resource content'):
+                    modloader.launch(root)
+
+            start_steam.assert_not_called()
+            self.assertEqual(calls, 2)
+            self.assertEqual((root / 'data.pack').read_bytes(), original_pack)
+            self.assertFalse((root / 'modloader' / modloader.BACKUP).exists())
+            self.assertFalse((root / 'modloader' / modloader.STATE).exists())
+
 
 class ModValidationTests(unittest.TestCase):
+    def test_stable_mod_id_is_used_in_session_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
+            override.parent.mkdir(parents=True)
+            override.write_text('value = 1\n', encoding='utf-8')
+            (override.parents[1] / 'mod.toml').write_text(
+                '[mod]\nid = "better-truck"\nenabled = true\npriority = 100\n', encoding='utf-8')
+
+            overlay, identities = modloader.mods(
+                root, {'machines/truck.toml'}, include_mod_ids=True)
+
+            self.assertEqual(identities, {'BetterTruck': 'better-truck'})
+            self.assertEqual(overlay['machines/truck.toml'][0], 'BetterTruck')
+
+    def test_duplicate_stable_mod_ids_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, resource in (('One', 'a.toml'), ('Two', 'b.toml')):
+                mod = root / 'mods' / name
+                mod.mkdir(parents=True)
+                (mod / 'mod.toml').write_text('[mod]\nid = "same-id"\n', encoding='utf-8')
+                (mod / resource).write_text('value = 1\n', encoding='utf-8')
+
+            with self.assertRaisesRegex(ValueError, 'Duplicate mod id'):
+                modloader.mods(root, {'a.toml', 'b.toml'})
+
+    def test_invalid_stable_mod_id_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / 'mods' / 'BadId' / 'mod.toml'
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('[mod]\nid = "../bad"\n', encoding='utf-8')
+
+            with self.assertRaisesRegex(ValueError, 'Invalid mod id'):
+                modloader.mods(root, set())
+
     def test_uppercase_toml_override_is_syntax_checked(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -353,6 +478,99 @@ class ProcessTreeTests(unittest.TestCase):
 
 
 class ProcessUncertaintyTests(unittest.TestCase):
+    def test_exited_parent_pid_is_not_used_to_adopt_unrelated_processes(self):
+        class ProcessKernel:
+            def __init__(self):
+                self.opened = []
+
+            def OpenProcess(self, access, inherit, pid):
+                self.opened.append(pid)
+                return pid
+
+            def WaitForSingleObject(self, handle, milliseconds):
+                return 0 if handle == 1 else 0x00000102
+
+            def GetExitCodeProcess(self, handle, output):
+                output._obj.value = 0
+                return True
+
+            def CloseHandle(self, handle):
+                pass
+
+        tree = monitor.ProcessTree()
+        kernel = ProcessKernel()
+        tree.kernel32 = kernel
+        tree.roots.add(1)
+        tree.observed.add(1)
+        with patch.object(monitor, '_windows_processes', return_value={
+            1: (0, 'parent.exe'), 2: (1, 'known-child.exe'),
+        }):
+            self.assertEqual(tree.active(False), [2])
+        self.assertNotIn(1, tree.observed)
+
+        with patch.object(monitor, '_windows_processes', return_value={
+            2: (1, 'known-child.exe'),
+            3: (1, 'unrelated-process.exe'),
+            4: (2, 'known-grandchild.exe'),
+        }):
+            self.assertEqual(tree.active(False), [2, 4])
+        self.assertNotIn(3, kernel.opened)
+
+    def test_process_tree_requests_rights_needed_to_read_exit_code(self):
+        class SignaledKernel:
+            def __init__(self):
+                self.access = None
+
+            def OpenProcess(self, access, inherit, pid):
+                self.access = access
+                return 77
+
+            def WaitForSingleObject(self, handle, milliseconds):
+                return 0  # WAIT_OBJECT_0
+
+            def GetExitCodeProcess(self, handle, output):
+                output._obj.value = 0
+                return True
+
+            def CloseHandle(self, handle):
+                pass
+
+        tree = monitor.ProcessTree()
+        kernel = SignaledKernel()
+        tree.kernel32 = kernel
+        tree.observed.add(4242)
+        with patch.object(monitor, '_windows_processes', return_value={4242: (1, 'dirttown.exe')}):
+            self.assertEqual(tree.active(False), [])
+
+        self.assertEqual(kernel.access & monitor.SYNCHRONIZE, monitor.SYNCHRONIZE)
+        self.assertEqual(kernel.access & monitor.PROCESS_QUERY_LIMITED_INFORMATION,
+                         monitor.PROCESS_QUERY_LIMITED_INFORMATION)
+        self.assertEqual(tree.exit_codes, {4242: 0})
+        self.assertNotIn(4242, tree.unknown)
+
+    def test_exit_code_query_failure_keeps_session_state_uncertain(self):
+        class UnreadableExitCodeKernel:
+            def OpenProcess(self, access, inherit, pid):
+                return 77
+
+            def WaitForSingleObject(self, handle, milliseconds):
+                return 0  # WAIT_OBJECT_0
+
+            def GetExitCodeProcess(self, handle, output):
+                return False
+
+            def CloseHandle(self, handle):
+                pass
+
+        tree = monitor.ProcessTree()
+        tree.kernel32 = UnreadableExitCodeKernel()
+        tree.observed.add(4242)
+        with patch.object(monitor, '_windows_processes', return_value={4242: (1, 'dirttown.exe')}):
+            self.assertEqual(tree.active(False), [])
+
+        self.assertEqual(tree.unknown, {4242})
+        self.assertIn(4242, tree.handles)
+
     def test_process_tree_keeps_openprocess_failure_as_unknown(self):
         class DeniedKernel:
             def OpenProcess(self, access, inherit, pid):

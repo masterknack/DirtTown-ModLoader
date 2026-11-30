@@ -1,0 +1,91 @@
+name: Windows build and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install MinGW-w64
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Check Python syntax
+        shell: pwsh
+        run: python -m compileall -q modloader.py hook_bridge.py monitor.py pack_digp.py unpack_digp.py scripts
+
+      - name: Build executable and hook
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        run: .\scripts\build-release.ps1
+
+      - name: Package tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: .\scripts\build-release.ps1 -Package -Tag $env:GITHUB_REF_NAME
+
+      - name: Upload release files
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-${{ github.run_id }}
+          path: |
+            dist/v*/DirtTown-ModLoader-v*.zip*
+            dist/v*/release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-${{ github.run_id }}
+          path: release-assets
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.Substring(1)
+          $asset = Get-ChildItem release-assets -Filter "DirtTown-ModLoader-$tag.zip" -Recurse | Select-Object -First 1
+          $checksum = Get-ChildItem release-assets -Filter "DirtTown-ModLoader-$tag.zip.sha256" -Recurse | Select-Object -First 1
+          $notes = Get-ChildItem release-assets -Filter release-notes.md -Recurse | Select-Object -First 1
+          if (-not $asset -or -not $checksum -or -not $notes) { throw 'Release package, checksum, or release notes are missing.' }
+
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $asset.FullName $checksum.FullName --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'Could not upload release assets.' }
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY --title "DirtTown ModLoader $version" --notes-file $notes.FullName
+          } else {
+            gh release create $tag $asset.FullName $checksum.FullName --repo $env:GITHUB_REPOSITORY --title "DirtTown ModLoader $version" --notes-file $notes.FullName --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }
