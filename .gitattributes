@@ -1,0 +1,2 @@
+# Exclude CI metadata from release source ZIPs.
+.github/ export-ignore

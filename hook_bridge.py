@@ -15,11 +15,16 @@ from monitor import matching_process_state
 LOG = logging.getLogger('modloader')
 HOOK_DLL = 'dirt_town_mod_overlay.dll'
 MANIFEST_NAME = 'active-mods.tsv'
-MANIFEST_MAGIC = 'DIRTTOWN_MODS_V3'
+MANIFEST_MAGIC_V3 = 'DIRTTOWN_MODS_V3'
+MANIFEST_MAGIC = 'DIRTTOWN_MODS_V4'
+MENU_MANIFEST_MAGIC = 'DIRTTOWN_MODS_V5'
 RESOURCE_API_NAME = 'resource-api.tsv'
-RESOURCE_API_MAGIC = 'DIRTTOWN_RESOURCE_API_V1'
+RESOURCE_API_MAGIC_V1 = 'DIRTTOWN_RESOURCE_API_V1'
+RESOURCE_API_MAGIC_V2 = 'DIRTTOWN_RESOURCE_API_V2'
+RESOURCE_API_MAGIC = 'DIRTTOWN_RESOURCE_API_V3'
+MENU_RESOURCE_API_MAGIC = 'DIRTTOWN_RESOURCE_API_V4'
 HOOK_STATUS_MAGIC = 'DIRTTOWN_HOOK_V1'
-HOOK_VERSION = '0.8.0'
+HOOK_VERSION = '0.8.1'
 
 def _hex_text(value):
     return value.encode('utf-8').hex().upper()
@@ -33,14 +38,26 @@ def _valid_sha256(value):
     return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
 
 
+def _valid_relative_path(value):
+    if (not isinstance(value, str) or not value or value.startswith(('/', '\\')) or
+            ':' in value or any(ord(character) < 32 for character in value)):
+        return False
+    parts = value.replace('\\', '/').split('/')
+    return all(part not in ('', '.', '..') for part in parts)
+
+
 def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
-                      file_hashes=None, archive_hash=None):
+                      file_hashes=None, archive_hash=None, overlay_mode='ARCHIVE', native_menu=False):
     """Atomically write every active mod and each winning archive replacement."""
     session_id = session_id or uuid.uuid4().hex
     if not _valid_session_id(session_id):
         raise ValueError('Session ID must be 32 lowercase hexadecimal characters')
     mod_ids = dict(mod_ids or {})
     file_hashes = file_hashes or {}
+    if overlay_mode not in {'ARCHIVE', 'DYNAMIC'}:
+        raise ValueError('Overlay mode must be ARCHIVE or DYNAMIC')
+    if type(native_menu) is not bool:
+        raise ValueError('native_menu must be a boolean')
     if any(not isinstance(name, str) or not name or not isinstance(mod_id, str) or not mod_id
            for name, mod_id in mod_ids.items()):
         raise ValueError('Every active mod must have a non-empty name and mod ID')
@@ -66,25 +83,48 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
         raise ValueError(f'{MANIFEST_NAME} must be a regular file')
 
     counts = {name: 0 for name in mod_ids}
+    source_paths = {}
+    mods_root = Path(root) / 'mods'
+    if overlay_mode == 'DYNAMIC':
+        if mods_root.is_symlink() or not mods_root.is_dir():
+            raise ValueError('Dynamic overlays require a regular mods directory')
+        mods_root = mods_root.resolve(strict=True)
     for mod_name, _source in overlay.values():
         if not isinstance(mod_name, str) or not mod_name:
             raise ValueError('Every effective override must have a non-empty mod name')
         mod_ids.setdefault(mod_name, mod_name)
         counts.setdefault(mod_name, 0)
         counts[mod_name] = counts.get(mod_name, 0) + 1
+    if overlay_mode == 'DYNAMIC':
+        for relative, (owner, source) in overlay.items():
+            source_path = Path(source)
+            if source_path.is_symlink() or not source_path.is_file():
+                raise ValueError(f'Dynamic override source must be a regular file: {source_path}')
+            try:
+                resolved_source = source_path.resolve(strict=True)
+                source_relative = resolved_source.relative_to(mods_root).as_posix()
+            except (OSError, ValueError) as error:
+                raise ValueError(f'Dynamic override source must stay inside {mods_root}: {source_path}') from error
+            if (not _valid_relative_path(source_relative) or
+                    source_relative.split('/', 1)[0].casefold() != owner.casefold()):
+                raise ValueError(f'Dynamic override source does not belong to mod {owner}: {source_path}')
+            source_paths[relative] = source_relative
     rows = [
-        MANIFEST_MAGIC,
+        MENU_MANIFEST_MAGIC if native_menu else MANIFEST_MAGIC,
         f'SESSION\t{session_id}',
         f'ARCHIVE\t{archive_hash}',
+        f'MODE\t{overlay_mode}',
         f'LOG\t{_hex_text(str(Path(log_path).resolve()))}',
     ]
+    if native_menu:
+        rows.append('NATIVE_MENU\tMOD_LIST')
     rows.extend(
         f'MOD\t{_hex_text(mod_ids.get(name, name))}\t{_hex_text(name)}\t{count}'
         for name, count in sorted(counts.items())
     )
     rows.extend(
         f'FILE\t{_hex_text(relative)}\t{_hex_text(mod_ids.get(owner, owner))}\t'
-        f'{_hex_text(owner)}\t{file_hashes[relative]}'
+        f'{_hex_text(owner)}\t{file_hashes[relative]}\t{_hex_text(source_paths.get(relative, ""))}'
         for relative, (owner, _source) in sorted(overlay.items())
     )
     payload = ('\n'.join(rows) + '\n').encode('ascii')
@@ -116,8 +156,10 @@ def read_active_mods_manifest(path):
         lines = path.read_text(encoding='ascii').splitlines()
     except (OSError, UnicodeError) as error:
         raise ValueError(f'Could not read active mod manifest: {error}') from error
-    if not lines or lines[0] != MANIFEST_MAGIC:
+    versions = {MANIFEST_MAGIC_V3: 3, MANIFEST_MAGIC: 4, MENU_MANIFEST_MAGIC: 5}
+    if not lines or lines[0] not in versions:
         raise ValueError('Unsupported active mod manifest format')
+    manifest_version = versions[lines[0]]
 
     def decode_text(value, label):
         if not re.fullmatch(r'(?:[0-9A-Fa-f]{2})+', value or ''):
@@ -135,13 +177,17 @@ def read_active_mods_manifest(path):
     session_id = None
     archive_hash = None
     log_path = None
+    overlay_mode = 'ARCHIVE'
+    mode_seen = False
+    native_menu = False
     mods = {}
     resources = {}
+    source_paths = {}
     for line in lines[1:]:
         if not line:
             continue
         fields = line.split('\t')
-        if fields[0] in {'SESSION', 'ARCHIVE', 'LOG'}:
+        if fields[0] in {'SESSION', 'ARCHIVE', 'LOG', 'MODE'}:
             if len(fields) != 2:
                 raise ValueError(f'Malformed {fields[0]} field in active mod manifest')
             if fields[0] == 'SESSION' and session_id is None and _valid_session_id(fields[1]):
@@ -150,8 +196,15 @@ def read_active_mods_manifest(path):
                 archive_hash = fields[1]
             elif fields[0] == 'LOG' and log_path is None:
                 log_path = decode_text(fields[1], 'log path')
+            elif fields[0] == 'MODE' and manifest_version >= 4 and not mode_seen and fields[1] in {'ARCHIVE', 'DYNAMIC'}:
+                overlay_mode = fields[1]
+                mode_seen = True
             else:
                 raise ValueError(f'Duplicate or invalid {fields[0]} field in active mod manifest')
+        elif fields[0] == 'NATIVE_MENU':
+            if manifest_version != 5 or native_menu or fields != ['NATIVE_MENU', 'MOD_LIST']:
+                raise ValueError('Invalid native menu declaration in active mod manifest')
+            native_menu = True
         elif fields[0] == 'MOD':
             if len(fields) != 4:
                 raise ValueError('Malformed mod row in active mod manifest')
@@ -162,7 +215,8 @@ def read_active_mods_manifest(path):
                 raise ValueError('Duplicate or empty mod identity in active mod manifest')
             mods[key] = {'id': mod_id, 'name': name, 'overrides': count(fields[3], 'override count')}
         elif fields[0] == 'FILE':
-            if len(fields) != 5 or not _valid_sha256(fields[4]):
+            expected_field_count = 6 if manifest_version >= 4 else 5
+            if len(fields) != expected_field_count or not _valid_sha256(fields[4]):
                 raise ValueError('Malformed resource row in active mod manifest')
             relative = decode_text(fields[1], 'resource path')
             mod_id = decode_text(fields[2], 'resource mod ID')
@@ -175,11 +229,24 @@ def read_active_mods_manifest(path):
             if not mod_id or not mod_name:
                 raise ValueError('Empty mod identity in active mod resource row')
             resources[key] = (relative, mod_id, mod_name, fields[4])
+            source_relative = decode_text(fields[5], 'resource source path') if manifest_version >= 4 and fields[5] else ''
+            if source_relative and (not _valid_relative_path(source_relative) or
+                                    source_relative.split('/', 1)[0].casefold() != mod_name.casefold()):
+                raise ValueError('Invalid or misattributed resource source path in active mod manifest')
+            if overlay_mode == 'DYNAMIC' and not source_relative:
+                raise ValueError('Dynamic resource row is missing its source path')
+            if source_relative:
+                source_paths[relative] = source_relative
         else:
             raise ValueError(f'Unknown row in active mod manifest: {fields[0]}')
 
-    if session_id is None or archive_hash is None or log_path is None:
+    if (session_id is None or archive_hash is None or log_path is None or
+            (manifest_version >= 4 and not mode_seen) or (manifest_version == 5 and not native_menu)):
         raise ValueError('Active mod manifest is incomplete')
+    if overlay_mode == 'DYNAMIC' and len(source_paths) != len(resources):
+        raise ValueError('Every dynamic resource must have exactly one mod source path')
+    if overlay_mode == 'ARCHIVE' and source_paths:
+        raise ValueError('Archive manifest must not contain dynamic source paths')
     actual_counts = {key: 0 for key in mods}
     for _path, mod_id, mod_name, _sha256 in resources.values():
         mod = mods.get(mod_id.casefold())
@@ -191,10 +258,13 @@ def read_active_mods_manifest(path):
     return {
         'session_id': session_id,
         'archive_sha256': archive_hash,
+        'overlay_mode': overlay_mode,
+        'native_menu': native_menu,
         'log_path': log_path,
         'mods': {row['name']: row['id'] for row in mods.values()},
         'resources': {relative: (name, mod_id, sha256)
                       for relative, mod_id, name, sha256 in resources.values()},
+        'source_paths': source_paths,
     }
 
 
@@ -210,7 +280,8 @@ def resource_api_status_path(path, pid):
 
 def read_resource_api_status(path, *, session_id=None, pid=None,
                              expected_archive_hash=None, expected_mods=None,
-                             expected_resources=None):
+                             expected_resources=None, expected_overlay_mode=None,
+                             expected_native_menu=None):
     """Read and validate the live status published by the game's resource-open hook."""
     path = Path(path)
     if path.is_symlink() or not path.is_file():
@@ -221,13 +292,21 @@ def read_resource_api_status(path, *, session_id=None, pid=None,
         lines = path.read_text(encoding='ascii').splitlines()
     except (OSError, UnicodeError) as error:
         raise ValueError(f'Could not read resource API status: {error}') from error
-    if not lines or lines[0] != RESOURCE_API_MAGIC:
+    versions = {RESOURCE_API_MAGIC_V1: 1, RESOURCE_API_MAGIC_V2: 2,
+                RESOURCE_API_MAGIC: 3, MENU_RESOURCE_API_MAGIC: 4}
+    if not lines or lines[0] not in versions:
         raise ValueError('Unsupported resource API status format')
+    api_version = versions[lines[0]]
+    native_menu = None
 
     scalars = {}
     raw_mods = {}
     raw_resources = {}
+    parser_errors = []
+    api_events = []
+    event_sequences = set()
     summary = None
+    events_dropped = None
 
     def count(value, label, maximum=1_000_000):
         if not value.isdecimal():
@@ -257,10 +336,20 @@ def read_resource_api_status(path, *, session_id=None, pid=None,
             continue
         fields = line.split('\t')
         kind = fields[0]
-        if kind in {'SESSION', 'PID', 'STATE', 'ARCHIVE', 'GAME', 'HOOK_CALLS', 'MOD_RESOURCE_CALLS'}:
+        if kind in {'SESSION', 'PID', 'STATE', 'ARCHIVE', 'GAME', 'HOOK_CALLS',
+                    'MOD_RESOURCE_CALLS', 'PARSER_HOOK', 'MODE', 'EVENTS_DROPPED'}:
             if len(fields) != 2 or kind in scalars:
                 raise ValueError(f'Duplicate or malformed {kind} field in resource API status')
             scalars[kind] = fields[1]
+        elif kind == 'NATIVE_MENU':
+            if (api_version != 4 or native_menu is not None or len(fields) != 4 or
+                    fields[1] != 'modloader.mod_list' or
+                    fields[2] not in {'ACTIVE', 'UNAVAILABLE', 'UNSUPPORTED_BUILD'}):
+                raise ValueError('Invalid native menu status')
+            presses = count(fields[3], 'native menu presses', maximum=0xFFFFFFFFFFFFFFFF)
+            if presses and fields[2] != 'ACTIVE':
+                raise ValueError('Native menu presses require an active menu')
+            native_menu = {'action': fields[1], 'state': fields[2], 'presses': presses}
         elif kind == 'SUMMARY':
             if len(fields) != 7 or summary is not None:
                 raise ValueError('Duplicate or malformed summary in resource API status')
@@ -305,14 +394,80 @@ def read_resource_api_status(path, *, session_id=None, pid=None,
             raw_resources[key] = {
                 'path': relative, 'mod_id': mod_id, 'mod': mod_name,
                 'sha256': fields[4], 'state': fields[5], 'attempts': attempts,
-                'successes': successes, 'failures': failures,
+                'successes': successes, 'failures': failures, 'parser_errors': [],
             }
+        elif kind == 'PARSER_ERROR':
+            if len(fields) != 6:
+                raise ValueError('Malformed parser error row in resource API status')
+            relative = decoded_text(fields[1], 'parser error resource path')
+            mod_id = decoded_text(fields[2], 'parser error mod ID')
+            mod_name = decoded_text(fields[3], 'parser error mod name')
+            message = decoded_text(fields[4], 'parser error message')
+            occurrences = count(fields[5], 'parser error occurrence count')
+            if (not valid_resource_path(relative) or not mod_id or not mod_name or not message or
+                    len(message) > 4096 or any(ord(character) < 32 for character in message) or occurrences <= 0):
+                raise ValueError('Invalid parser error details in resource API status')
+            parser_errors.append({
+                'path': relative, 'mod_id': mod_id, 'mod': mod_name,
+                'message': message, 'occurrences': occurrences,
+            })
+        elif kind == 'EVENT':
+            if api_version < 3 or len(fields) != 11:
+                raise ValueError('Malformed event row in resource API status')
+            sequence = count(fields[1], 'event sequence', maximum=0xFFFFFFFFFFFFFFFF)
+            elapsed_ms = count(fields[2], 'event elapsed time', maximum=0xFFFFFFFFFFFFFFFF)
+            event_kind = fields[3]
+            relative = decoded_text(fields[4], 'event resource path')
+            mod_id = decoded_text(fields[5], 'event mod ID')
+            mod_name = decoded_text(fields[6], 'event mod name')
+            result = fields[7]
+            source = fields[8]
+            byte_count = count(fields[9], 'event byte count', maximum=256 * 1024 * 1024)
+            try:
+                detail = bytes.fromhex(fields[10]).decode('utf-8') if fields[10] else ''
+            except (ValueError, UnicodeError) as error:
+                raise ValueError('Invalid encoded event detail in resource API status') from error
+            valid_result = ({'READ_OK', 'READ_ERROR', 'OVERRIDDEN', 'FALLBACK'}
+                            if event_kind == 'RESOURCE_OPEN' else {'ERROR'}
+                            if event_kind == 'PARSER_ERROR' else set())
+            valid_sources = ({'PACK', 'MOD', 'PACK_FALLBACK', 'NONE'}
+                             if event_kind == 'RESOURCE_OPEN' else {'GAME'}
+                             if event_kind == 'PARSER_ERROR' else set())
+            if (sequence <= 0 or sequence in event_sequences or
+                    (api_events and sequence <= api_events[-1]['sequence']) or
+                    not valid_resource_path(relative) or not mod_id or not mod_name or
+                    result not in valid_result or source not in valid_sources or
+                    len(detail) > 4096 or any(ord(character) < 32 for character in detail)):
+                raise ValueError('Invalid event details in resource API status')
+            if ((event_kind == 'PARSER_ERROR' and (result != 'ERROR' or source != 'GAME')) or
+                    (event_kind == 'RESOURCE_OPEN' and (
+                        (result == 'READ_OK' and source != 'PACK') or
+                        (result == 'READ_ERROR' and source != 'NONE') or
+                        (result == 'OVERRIDDEN' and source != 'MOD') or
+                        (result == 'FALLBACK' and source != 'PACK_FALLBACK')))):
+                raise ValueError('Inconsistent event result and source in resource API status')
+            event_sequences.add(sequence)
+            api_events.append({
+                'sequence': sequence, 'elapsed_ms': elapsed_ms, 'type': event_kind,
+                'path': relative, 'mod_id': mod_id, 'mod': mod_name,
+                'result': result, 'source': source, 'bytes': byte_count, 'detail': detail,
+            })
         else:
             raise ValueError(f'Unknown row in resource API status: {kind}')
 
     required = {'SESSION', 'PID', 'STATE', 'ARCHIVE', 'GAME', 'HOOK_CALLS', 'MOD_RESOURCE_CALLS'}
+    if api_version >= 2: required.add('PARSER_HOOK')
+    if api_version >= 3: required.update({'MODE', 'EVENTS_DROPPED'})
     if set(scalars) != required or summary is None:
         raise ValueError('Resource API status is incomplete')
+    if (api_version == 4 and native_menu is None) or (
+            expected_native_menu is not None and (native_menu is not None) != expected_native_menu):
+        raise ValueError('Native menu status does not match the active session')
+    if native_menu and native_menu['state'] == 'ACTIVE' and scalars['STATE'] != 'ACTIVE':
+        raise ValueError('Active native menu requires an active resource API')
+    parser_hook_state = scalars.get('PARSER_HOOK', 'NOT_MONITORED')
+    if parser_hook_state not in {'ACTIVE', 'HOOK_FAILED', 'UNSUPPORTED_BUILD', 'NOT_INSTALLED', 'NOT_MONITORED'}:
+        raise ValueError('Invalid parser hook state in resource API status')
     if not _valid_session_id(scalars['SESSION']):
         raise ValueError('Invalid session ID in resource API status')
     parsed_pid = count(scalars['PID'], 'PID', maximum=0xFFFFFFFF)
@@ -320,6 +475,13 @@ def read_resource_api_status(path, *, session_id=None, pid=None,
         raise ValueError('Invalid PID in resource API status')
     if scalars['STATE'] not in {'ACTIVE', 'UNSUPPORTED_BUILD', 'HOOK_FAILED'}:
         raise ValueError('Invalid resource API state')
+    overlay_mode = scalars.get('MODE', 'ARCHIVE')
+    if overlay_mode not in {'ARCHIVE', 'DYNAMIC'}:
+        raise ValueError('Invalid overlay mode in resource API status')
+    if expected_overlay_mode is not None and overlay_mode != expected_overlay_mode:
+        raise ValueError('Resource API overlay mode does not match the active session')
+    events_dropped = count(scalars['EVENTS_DROPPED'], 'dropped event count',
+                           maximum=0xFFFFFFFFFFFFFFFF) if api_version >= 3 else 0
     if not _valid_sha256(scalars['ARCHIVE']):
         raise ValueError('Invalid archive hash in resource API status')
     if scalars['GAME'] and not _valid_sha256(scalars['GAME']):
@@ -335,7 +497,8 @@ def read_resource_api_status(path, *, session_id=None, pid=None,
     if expected_archive_hash is not None and scalars['ARCHIVE'] != expected_archive_hash:
         raise ValueError('Resource API archive hash does not match the active session')
 
-    by_mod = {key: {'read_ok': 0, 'errors': 0, 'not_accessed': 0, 'observed': 0, 'overrides': 0}
+    by_mod = {key: {'read_ok': 0, 'errors': 0, 'not_accessed': 0, 'observed': 0, 'overrides': 0,
+                    'parser_errors': 0}
               for key in raw_mods}
     for resource in raw_resources.values():
         key = resource['mod_id'].casefold()
@@ -352,6 +515,32 @@ def read_resource_api_status(path, *, session_id=None, pid=None,
             counts['not_accessed'] += 1
         else:
             counts['observed'] += 1
+    seen_parser_errors = set()
+    for event in parser_errors:
+        key = event['path'].casefold()
+        resource = raw_resources.get(key)
+        if (resource is None or resource['mod'] != event['mod'] or
+                resource['mod_id'].casefold() != event['mod_id'].casefold()):
+            raise ValueError('Parser error row refers to a resource or mod outside the active manifest')
+        event_key = (key, event['message'])
+        if event_key in seen_parser_errors:
+            raise ValueError('Duplicate parser error row in resource API status')
+        seen_parser_errors.add(event_key)
+        resource['parser_errors'].append({
+            'message': event['message'], 'occurrences': event['occurrences'],
+        })
+        by_mod[event['mod_id'].casefold()]['parser_errors'] += event['occurrences']
+    if parser_errors and parser_hook_state != 'ACTIVE':
+        raise ValueError('Parser error rows require an active parser hook')
+    for event in api_events:
+        key = event['path'].casefold()
+        resource = raw_resources.get(key)
+        if (resource is None or resource['mod'] != event['mod'] or
+                resource['mod_id'].casefold() != event['mod_id'].casefold()):
+            raise ValueError('Event row refers to a resource or mod outside the active manifest')
+        if (event['source'] == 'MOD' and overlay_mode != 'DYNAMIC') or (
+                event['source'] == 'PACK_FALLBACK' and overlay_mode != 'DYNAMIC'):
+            raise ValueError('Event source does not match the active overlay mode')
     for key, mod in raw_mods.items():
         if mod['overrides'] != by_mod[key]['overrides'] or any(
                 mod[field] != by_mod[key][field]
@@ -381,7 +570,12 @@ def read_resource_api_status(path, *, session_id=None, pid=None,
 
     return {
         'session_id': scalars['SESSION'], 'pid': parsed_pid, 'state': scalars['STATE'],
+        'overlay_mode': overlay_mode,
         'archive_sha256': scalars['ARCHIVE'], 'game_sha256': scalars['GAME'],
+        'parser_hook_state': parser_hook_state,
+        'parser_errors': sorted(parser_errors, key=lambda row: (row['path'].casefold(), row['message'])),
+        'events': api_events, 'events_dropped': events_dropped,
+        'native_menu': native_menu,
         'hook_calls': hook_calls, 'mod_resource_calls': mod_resource_calls,
         'summary': dict(zip(('read_ok', 'errors', 'not_accessed', 'observed', 'total'), totals)),
         'mods': mods, 'resources': resources,
@@ -391,16 +585,20 @@ def read_resource_api_status(path, *, session_id=None, pid=None,
 class ResourceApiWatcher:
     """Poll the in-process hook's per-resource results and report only native API evidence."""
     def __init__(self, status_path, pid, session_id, expected_archive_hash,
-                 expected_mods, expected_resources, poll_interval=0.25):
+                 expected_mods, expected_resources, poll_interval=0.25,
+                 expected_overlay_mode='ARCHIVE', expected_native_menu=None):
         self.status_path = Path(status_path)
         self.pid = pid
         self.session_id = session_id
         self.expected_archive_hash = expected_archive_hash
         self.expected_mods = dict(expected_mods)
         self.expected_resources = dict(expected_resources)
+        self.expected_overlay_mode = expected_overlay_mode
+        self.expected_native_menu = expected_native_menu
         self.poll_interval = poll_interval
         self._stop = threading.Event()
         self._last = None
+        self._last_event_sequence = 0
         self._reported_error = None
         self._thread = threading.Thread(
             target=self._run, name=f'DirtTownResourceAPI-{pid}', daemon=True)
@@ -420,16 +618,18 @@ class ResourceApiWatcher:
             self.status_path, session_id=self.session_id, pid=self.pid,
             expected_archive_hash=self.expected_archive_hash,
             expected_mods=self.expected_mods,
-            expected_resources=self.expected_resources)
+            expected_resources=self.expected_resources,
+            expected_overlay_mode=self.expected_overlay_mode, expected_native_menu=self.expected_native_menu)
 
     def _consume(self, status):
         if self._last is None or status['state'] != self._last['state']:
             if status['state'] == 'ACTIVE':
-                LOG.info('Game resource API active: session=%s pid=%d game_sha256=%s archive_sha256=%s',
-                         self.session_id, self.pid, status['game_sha256'], status['archive_sha256'])
+                LOG.info('Game resource API active: session=%s pid=%d overlay_mode=%s game_sha256=%s archive_sha256=%s',
+                         self.session_id, self.pid, status['overlay_mode'],
+                         status['game_sha256'], status['archive_sha256'])
             else:
-                LOG.warning('Game resource API state=%s: session=%s pid=%d; archive overrides were verified before launch',
-                            status['state'], self.session_id, self.pid)
+                LOG.warning('Game resource API state=%s: session=%s pid=%d overlay_mode=%s',
+                            status['state'], self.session_id, self.pid, status['overlay_mode'])
 
         previous = {row['path']: row for row in self._last['resources']} if self._last else {}
         for resource in status['resources']:
@@ -446,6 +646,24 @@ class ResourceApiWatcher:
             if added_failures > 0:
                 LOG.error('Game resource API result: %s result=READ_ERROR new_failures=%d total_attempts=%d',
                           identity, added_failures, resource['attempts'])
+        for event in status.get('events', []):
+            if event['sequence'] <= self._last_event_sequence:
+                continue
+            message = ('Game mod event: session=%s pid=%d seq=%d elapsed_ms=%d type=%s '
+                       'mod_id=%s mod=%s path=%s result=%s source=%s bytes=%d detail=%s') % (
+                           self.session_id, self.pid, event['sequence'], event['elapsed_ms'],
+                           event['type'], event['mod_id'], event['mod'], event['path'],
+                           event['result'], event['source'], event['bytes'], event['detail'])
+            if event['type'] == 'PARSER_ERROR' or event['result'] in {'READ_ERROR', 'FALLBACK'}:
+                LOG.error(message)
+            else:
+                LOG.info(message)
+            self._last_event_sequence = event['sequence']
+        dropped_before = self._last.get('events_dropped', 0) if self._last else 0
+        if status.get('events_dropped', 0) > dropped_before:
+            LOG.warning('Game mod event history dropped %d entries: session=%s pid=%d total_dropped=%d',
+                        status['events_dropped'] - dropped_before, self.session_id,
+                        self.pid, status['events_dropped'])
         self._last = status
         self._reported_error = None
 
@@ -470,9 +688,10 @@ class ResourceApiWatcher:
                 result = 'READ_OK'
             else:
                 result = 'NOT_ACCESSED'
-            LOG.info('Game mod resource API result: session=%s pid=%d mod_id=%s mod=%s archive_verified_overrides=%d read_ok=%d errors=%d not_accessed=%d status=%s evidence_source=internal_resource_hook api_state=%s',
+            LOG.info('Game mod resource API result: session=%s pid=%d mod_id=%s mod=%s active_overrides=%d overlay_mode=%s read_ok=%d errors=%d not_accessed=%d status=%s evidence_source=internal_resource_hook api_state=%s',
                      self.session_id, self.pid, mod['id'], mod['name'], mod['overrides'],
-                     mod['read_ok'], mod['errors'], mod['not_accessed'], result, self._last['state'])
+                     self._last['overlay_mode'], mod['read_ok'], mod['errors'],
+                     mod['not_accessed'], result, self._last['state'])
         for resource in self._last['resources']:
             LOG.info('Game resource API final: session=%s pid=%d path=%s mod_id=%s mod=%s sha256=%s state=%s attempts=%d successes=%d failures=%d evidence_source=internal_resource_hook',
                      self.session_id, self.pid, resource['path'], resource['mod_id'],
@@ -684,6 +903,11 @@ def inject_overlay(pid, executable, dll_path, timeout_ms=15000):
         exit_code = wintypes.DWORD()
         if not kernel32.GetExitCodeThread(thread, ctypes.byref(exit_code)):
             raise _winerror(kernel32, 'GetExitCodeThread')
+        # On 64-bit Windows, GetExitCodeThread truncates the 64-bit HMODULE to 32 bits,
+        # which can be 0 if the module base has zero low 32 bits. Confirm via EnumProcessModules.
+        loaded_module = _modules(kernel32, psapi, process).get(dll_path.name.casefold())
+        if loaded_module:
+            return ctypes.cast(loaded_module, ctypes.c_void_p).value
         if exit_code.value == 0:
             raise RuntimeError('LoadLibraryW failed in the game process')
         return exit_code.value
@@ -727,7 +951,7 @@ class HookWatcher:
     """Inject once into each matching game PID while Steam starts the session."""
     def __init__(self, executable, dll_path, startup_timeout, overlay=None,
                  status_path=None, session_id=None, mod_ids=None,
-                 file_hashes=None, archive_hash=None):
+                 file_hashes=None, archive_hash=None, overlay_mode='ARCHIVE', native_menu=False):
         self.executable = Path(executable).resolve()
         self.dll_path = Path(dll_path).resolve() if dll_path else None
         self.startup_timeout = startup_timeout
@@ -738,6 +962,8 @@ class HookWatcher:
         self.mod_ids = mod_ids or {}
         self.file_hashes = file_hashes or {}
         self.archive_hash = archive_hash
+        self.overlay_mode = overlay_mode
+        self.native_menu = native_menu
         for owner, _source in self.overlay.values():
             self.mod_ids.setdefault(owner, owner)
         self.status_path = Path(status_path) if status_path else None
@@ -778,7 +1004,8 @@ class HookWatcher:
                     }
                     api_watcher = ResourceApiWatcher(
                         api_status_path, pid, self.session_id, self.archive_hash,
-                        self.mod_ids, expected_resources).start()
+                        self.mod_ids, expected_resources,
+                        expected_overlay_mode=self.overlay_mode, expected_native_menu=self.native_menu).start()
                     self._resource_api_watchers[pid] = api_watcher
                 if pid in attempted:
                     continue
@@ -821,7 +1048,8 @@ class HookWatcher:
 
 def start_hook_watcher(root, executable, manifest, startup_timeout,
                        overlay=None, status_path=None, session_id=None,
-                       mod_ids=None, file_hashes=None, archive_hash=None):
+                       mod_ids=None, file_hashes=None, archive_hash=None,
+                       overlay_mode='ARCHIVE', native_menu=False):
     """Start direct resource-API monitoring for each matching game process."""
     if manifest is None:
         return None
@@ -830,4 +1058,5 @@ def start_hook_watcher(root, executable, manifest, startup_timeout,
         LOG.warning('In-game resource API unavailable: missing or unsafe hook DLL at %s', dll)
         dll = None
     return HookWatcher(executable, dll, startup_timeout, overlay, status_path,
-                       session_id, mod_ids, file_hashes, archive_hash).start()
+                       session_id, mod_ids, file_hashes, archive_hash,
+                       overlay_mode, native_menu).start()

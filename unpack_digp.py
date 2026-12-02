@@ -3,19 +3,13 @@ import struct
 import zlib
 from pathlib import Path
 import zipfile
-from pack_digp import validate
+from pack_digp import KEY, TABLES as DECODE_TABLES, encode, validate
 
-KEY = bytes.fromhex('df022f76cac10a0a53bec444b6d5165d27bff9685ee55d3fecd6f75a13d27a8a')
-DECODE_TABLES = tuple(bytes(i ^ KEY[k] for i in range(256)) for k in range(32))
 CHUNK_SIZE = 1024 * 1024
 
 def decode(data, offset):
-    # XOR phase is relative to the four-byte magic.
-    out = bytearray(data)
-    phase = (offset - 4) % 32
-    for j in range(32):
-        out[j::32] = out[j::32].translate(DECODE_TABLES[(phase+j)%32])
-    return bytes(out)
+    # XOR cipher is symmetric; phase is relative to the four-byte magic.
+    return bytes(encode(data, offset))
 
 def decoded_chunks(stream, pos, stored, chunk_size=CHUNK_SIZE):
     """Read and XOR-decode a payload without buffering the whole resource."""

@@ -1,6 +1,6 @@
 """Read-only runtime supervision; no injection or live archive modification."""
 import ctypes
-import logging, time, json, tomllib, os
+import logging, subprocess, time, json, tomllib, os
 from pathlib import Path
 LOG = logging.getLogger('modloader')
 # Steam may take a while to start the game after accepting the URI request.
@@ -9,10 +9,16 @@ PROCESS_TREE_QUIESCENCE = 0.5
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 SYNCHRONIZE = 0x00100000
 
-def _windows_processes():
-    """Return (pid -> (parent pid, executable name)) from Toolhelp."""
+_KERNEL32 = None
+_PROCESSENTRY32W = None
+
+def _win32_kernel32():
+    """Return a cached kernel32 WinDLL with configured Toolhelp/process signatures."""
+    global _KERNEL32, _PROCESSENTRY32W
     if os.name != 'nt':
         return None
+    if _KERNEL32 is not None:
+        return _KERNEL32
     from ctypes import wintypes
 
     class PROCESSENTRY32W(ctypes.Structure):
@@ -31,14 +37,31 @@ def _windows_processes():
     kernel32.Process32FirstW.restype = wintypes.BOOL
     kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
     kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _PROCESSENTRY32W = PROCESSENTRY32W
+    _KERNEL32 = kernel32
+    return _KERNEL32
+
+def _windows_processes():
+    """Return (pid -> (parent pid, executable name)) from Toolhelp."""
+    kernel32 = _win32_kernel32()
+    if kernel32 is None:
+        return None
     snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
     invalid = ctypes.c_void_p(-1).value
     if snapshot == invalid:
         raise ctypes.WinError(ctypes.get_last_error())
     result = {}
     try:
-        entry = PROCESSENTRY32W()
+        entry = _PROCESSENTRY32W()
         entry.dwSize = ctypes.sizeof(entry)
         ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
         while ok:
@@ -49,16 +72,11 @@ def _windows_processes():
     return result
 
 def _image_path(pid):
-    if os.name != 'nt':
+    kernel32 = _win32_kernel32()
+    if kernel32 is None:
         return None
     from ctypes import wintypes
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
         return None
     try:
@@ -110,15 +128,7 @@ class ProcessTree:
         if root_pid is not None:
             self.add_root(root_pid)
         if os.name == 'nt':
-            from ctypes import wintypes
-            self.kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-            self.kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-            self.kernel32.OpenProcess.restype = wintypes.HANDLE
-            self.kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-            self.kernel32.WaitForSingleObject.restype = wintypes.DWORD
-            self.kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-            self.kernel32.GetExitCodeProcess.restype = wintypes.BOOL
-            self.kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            self.kernel32 = _win32_kernel32()
 
     def add_root(self, pid):
         self.roots.add(pid)
@@ -296,7 +306,7 @@ def supervise(proc, root, initial, interval=2, heartbeat=30, game_executable=Non
                 next_scan=now+interval
             if root_running:
                 try: proc.wait(timeout=min(0.25, max(0.05, next_scan-time.monotonic())))
-                except __import__('subprocess').TimeoutExpired: pass
+                except subprocess.TimeoutExpired: pass
             else:
                 time.sleep(min(0.1, max(0.02, next_scan-time.monotonic())))
         if report.get('status') == 'startup_timeout':

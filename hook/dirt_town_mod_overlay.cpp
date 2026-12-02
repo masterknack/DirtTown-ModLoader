@@ -1,17 +1,22 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <windowsx.h>
 #include <bcrypt.h>
 
 #include "third_party/minhook/include/MinHook.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <cwctype>
 #include <cstdint>
+#include <limits>
+#include <deque>
 #include <mutex>
 #include <set>
 #include <string>
@@ -19,13 +24,15 @@
 #include <utility>
 #include <vector>
 
-namespace {
+#define ML_STRINGIFY_IMPL(x) #x
+#define ML_STRINGIFY(x) ML_STRINGIFY_IMPL(x)
+#ifdef MODLOADER_VERSION_RAW
+#define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
+#elif !defined(MODLOADER_VERSION)
+#define MODLOADER_VERSION "0.8.1"
+#endif
 
-constexpr int kBadgeWidth = 246;
-constexpr int kBadgeHeight = 48;
-constexpr int kPanelWidth = 560;
-constexpr int kPanelGap = 12;
-constexpr int kResourceRowHeight = 48;
+namespace {
 
 struct ActiveMod {
     std::wstring id;
@@ -35,6 +42,7 @@ struct ActiveMod {
     unsigned int errors = 0;
     unsigned int pending = 0;
     unsigned int observed = 0;
+    unsigned int parser_errors = 0;
 };
 
 struct ActiveResource {
@@ -46,6 +54,16 @@ struct ActiveResource {
     unsigned int attempts = 0;
     unsigned int successes = 0;
     unsigned int failures = 0;
+    unsigned int parser_errors = 0;
+    std::wstring source_relative;
+};
+
+struct ParserDiagnostic {
+    std::wstring path;
+    std::wstring mod_id;
+    std::wstring mod;
+    std::string message;
+    unsigned int occurrences = 1;
 };
 
 struct RuntimeCounts {
@@ -56,37 +74,75 @@ struct RuntimeCounts {
     unsigned int total = 0;
 };
 
+struct RuntimeEvent {
+    unsigned long long sequence = 0;
+    unsigned long long elapsed_ms = 0;
+    std::string type;
+    std::wstring path;
+    std::wstring mod_id;
+    std::wstring mod;
+    std::string result;
+    std::string source;
+    size_t bytes = 0;
+    std::string detail;
+};
+
 HMODULE g_module = nullptr;
 std::wstring g_log_path;
 std::wstring g_module_directory;
 std::wstring g_game_data_prefix;
+std::wstring g_mods_root;
+std::wstring g_mods_root_final;
 std::string g_session_id;
 std::string g_archive_hash;
+std::string g_overlay_mode = "ARCHIVE";
 std::vector<ActiveMod> g_mods;
 std::vector<ActiveResource> g_resources;
+std::vector<ParserDiagnostic> g_parser_diagnostics;
+std::deque<RuntimeEvent> g_api_events;
+unsigned long long g_next_event_sequence = 0;
+unsigned long long g_events_dropped = 0;
+ULONGLONG g_process_start_tick = 0;
 std::unordered_map<std::wstring, size_t> g_resource_index;
 std::mutex g_state_mutex;
 bool g_mod_data_valid = false;
 bool g_panel_open = false;
-int g_scroll_offset = 0;
+bool g_native_menu_requested = false;
+std::atomic<bool> g_native_menu_active{false};
+constexpr char kModListAction[] = "modloader.mod_list";
+std::atomic<unsigned long long> g_mod_list_presses{0};
+int g_status_filter = 0;
+bool g_prev_escape_down = false;
+bool g_prev_hotkey_down = false;
 bool g_runtime_status_valid = false;
+std::string g_resource_api_state = "INITIALIZING";
 std::string g_runtime_state = "INITIALIZING";
+std::string g_runtime_parser_hook_state = "NOT_MONITORED";
+unsigned int g_runtime_parser_errors = 0;
 RuntimeCounts g_runtime_counts;
 unsigned long long g_runtime_hook_calls = 0;
 unsigned long long g_runtime_mod_resource_calls = 0;
 std::string g_game_executable_hash;
+std::string g_parser_hook_state = "NOT_INSTALLED";
 std::atomic<unsigned long long> g_resource_open_calls{0};
 std::atomic<unsigned long long> g_mod_resource_open_calls{0};
 std::atomic<bool> g_resource_status_dirty{false};
 HANDLE g_resource_status_event = nullptr;
 
 constexpr uintptr_t kResourceOpenRva = 0x00D1B030;
+constexpr uintptr_t kGameMallocRva = 0x00123F298;
+constexpr uintptr_t kGameFreeRva = 0x00123F290;
+constexpr size_t kMaxDynamicResourceBytes = 256 * 1024 * 1024;
+constexpr size_t kMaxApiEvents = 128;
 constexpr char kSupportedGameSha256[] =
     "d8fddd701778b9c4e19ffeedc68243d49bac983c87e6900cc6d14f6997c0e898";
-constexpr char kResourceApiMagic[] = "DIRTTOWN_RESOURCE_API_V1";
+constexpr char kResourceApiMagic[] = "DIRTTOWN_RESOURCE_API_V3";
+constexpr char kMenuResourceApiMagic[] = "DIRTTOWN_RESOURCE_API_V4";
 
 using ResourceOpenFunction = uintptr_t(__fastcall*)(const void*, void**);
 ResourceOpenFunction g_original_resource_open = nullptr;
+using UcrtCommonVfprintfFunction = int(__cdecl*)(unsigned long long, FILE*, const char*, void*, va_list);
+UcrtCommonVfprintfFunction g_original_common_vfprintf = nullptr;
 
 void log_line(const char* level, const char* format, ...) {
     char message[512]{};
@@ -224,9 +280,17 @@ bool parse_u64(const std::string& text, unsigned long long& value) {
     if (text.empty() || !std::all_of(text.begin(), text.end(),
         [](unsigned char character) { return character >= '0' && character <= '9'; })) return false;
     char* end = nullptr;
+    errno = 0;
     const unsigned long long parsed = std::strtoull(text.c_str(), &end, 10);
-    if (!end || *end != '\0') return false;
+    if (errno == ERANGE || !end || *end != '\0') return false;
     value = parsed;
+    return true;
+}
+
+bool parse_u32(const std::string& text, unsigned int& value) {
+    unsigned long long parsed = 0;
+    if (!parse_u64(text, parsed) || parsed > 0xFFFFFFFFull) return false;
+    value = static_cast<unsigned int>(parsed);
     return true;
 }
 
@@ -314,6 +378,258 @@ bool sha256_file(const std::wstring& path, std::string& digest) {
     return true;
 }
 
+bool sha256_bytes(const std::vector<char>& bytes, std::string& digest) {
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    std::vector<UCHAR> hash_object;
+    DWORD object_length = 0;
+    DWORD result_length = 0;
+    bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(
+        &algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) &&
+        BCRYPT_SUCCESS(BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH,
+            reinterpret_cast<PUCHAR>(&object_length), sizeof(object_length), &result_length, 0));
+    if (ok) {
+        hash_object.resize(object_length);
+        ok = BCRYPT_SUCCESS(BCryptCreateHash(algorithm, &hash, hash_object.data(),
+            object_length, nullptr, 0, 0));
+    }
+    if (ok && !bytes.empty()) {
+        ok = BCRYPT_SUCCESS(BCryptHashData(hash,
+            reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),
+            static_cast<ULONG>(bytes.size()), 0));
+    }
+    UCHAR output[32]{};
+    if (ok) ok = BCRYPT_SUCCESS(BCryptFinishHash(hash, output, sizeof(output), 0));
+    if (hash) BCryptDestroyHash(hash);
+    if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+    if (!ok) return false;
+
+    static constexpr char digits[] = "0123456789abcdef";
+    digest.clear();
+    digest.reserve(sizeof(output) * 2);
+    for (const UCHAR byte : output) {
+        digest.push_back(digits[byte >> 4]);
+        digest.push_back(digits[byte & 0x0F]);
+    }
+    return true;
+}
+
+std::wstring final_path_for_handle(HANDLE handle) {
+    const DWORD required = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED);
+    if (!required || required > 32768) return {};
+    std::wstring path(required, L'\0');
+    const DWORD length = GetFinalPathNameByHandleW(handle, path.data(), required, FILE_NAME_NORMALIZED);
+    if (!length || length >= required) return {};
+    path.resize(length);
+    return path;
+}
+
+bool initialize_mods_root(const std::wstring& root, std::wstring& final_root) {
+    const DWORD attributes = GetFileAttributesW(root.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    HANDLE directory = CreateFileW(root.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (directory == INVALID_HANDLE_VALUE) return false;
+    final_root = final_path_for_handle(directory);
+    CloseHandle(directory);
+    if (final_root.empty()) return false;
+    if (final_root.back() != L'\\' && final_root.back() != L'/') final_root.push_back(L'\\');
+    return true;
+}
+
+bool read_dynamic_override(const ActiveResource& resource, std::vector<char>& bytes,
+                           std::string& failure) {
+    if (resource.source_relative.empty() || !valid_relative_path(resource.source_relative)) {
+        failure = "invalid manifest source path";
+        return false;
+    }
+    std::wstring source = g_mods_root + L"\\" + resource.source_relative;
+    std::replace(source.begin(), source.end(), L'/', L'\\');
+    HANDLE file = CreateFileW(source.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        failure = "source open failed (win32=" + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    const std::wstring final_file = final_path_for_handle(file);
+    if (final_file.empty() || final_file.size() <= g_mods_root_final.size() ||
+        CompareStringOrdinal(final_file.data(), static_cast<int>(g_mods_root_final.size()),
+            g_mods_root_final.data(), static_cast<int>(g_mods_root_final.size()), TRUE) != CSTR_EQUAL) {
+        CloseHandle(file);
+        failure = "source resolved outside mods directory";
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    LARGE_INTEGER size{};
+    const bool valid_file = GetFileInformationByHandle(file, &info) &&
+        !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+        GetFileSizeEx(file, &size) && size.QuadPart >= 0 &&
+        static_cast<unsigned long long>(size.QuadPart) <= kMaxDynamicResourceBytes;
+    if (!valid_file) {
+        CloseHandle(file);
+        failure = "source is not a regular file within the 256 MiB limit";
+        return false;
+    }
+    bytes.assign(static_cast<size_t>(size.QuadPart), '\0');
+    size_t offset = 0;
+    while (offset < bytes.size()) {
+        const DWORD amount = static_cast<DWORD>(std::min<size_t>(bytes.size() - offset, 1024 * 1024));
+        DWORD read = 0;
+        if (!ReadFile(file, bytes.data() + offset, amount, &read, nullptr) || read != amount) {
+            CloseHandle(file);
+            failure = "source read failed (win32=" + std::to_string(GetLastError()) + ")";
+            return false;
+        }
+        offset += read;
+    }
+    CloseHandle(file);
+    std::string actual_hash;
+    if (!sha256_bytes(bytes, actual_hash)) {
+        failure = "source hash calculation failed";
+        return false;
+    }
+    if (actual_hash != resource.sha256) {
+        failure = "source hash changed after activation";
+        return false;
+    }
+    return true;
+}
+
+struct GameByteString {
+    char* data = nullptr;
+    size_t size = 0;
+    union Storage {
+        size_t capacity;
+        char inline_data[16];
+        Storage() : capacity(0) {}
+    } storage;
+};
+static_assert(sizeof(GameByteString) == 32);
+
+bool memory_range_accessible(const void* pointer, size_t size, bool write) {
+    if (!pointer || !size) return false;
+    uintptr_t current = reinterpret_cast<uintptr_t>(pointer);
+    if (size > UINTPTR_MAX - current) return false;
+    const uintptr_t end = current + size;
+    while (current < end) {
+        MEMORY_BASIC_INFORMATION region{};
+        if (!VirtualQuery(reinterpret_cast<const void*>(current), &region, sizeof(region)) ||
+            region.State != MEM_COMMIT || (region.Protect & PAGE_GUARD) ||
+            (region.Protect & 0xFFu) == PAGE_NOACCESS) return false;
+        const DWORD protection = region.Protect & 0xFFu;
+        const bool writable = protection == PAGE_READWRITE || protection == PAGE_WRITECOPY ||
+            protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+        if (write && !writable) return false;
+        const uintptr_t region_end = reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize;
+        if (region_end <= current) return false;
+        current = std::min(end, region_end);
+    }
+    return true;
+}
+
+using GameMalloc = void*(__cdecl*)(size_t);
+using GameFree = void(__cdecl*)(void*);
+
+bool replace_game_bytes_with_allocator(void** output, const std::vector<char>& bytes,
+                                      std::string& failure, GameMalloc game_malloc,
+                                      GameFree game_free) {
+    if (!output || !memory_range_accessible(output, sizeof(GameByteString), true)) {
+        failure = "game output buffer is not writable";
+        return false;
+    }
+    auto* target = reinterpret_cast<GameByteString*>(output);
+    GameByteString current{};
+    std::memcpy(&current, target, sizeof(current));
+    char* const inline_pointer = target->storage.inline_data;
+    const bool was_inline = current.data == inline_pointer;
+    size_t old_capacity = 15;
+    if (was_inline) {
+        if (current.size > 15) {
+            failure = "invalid inline string size";
+            return false;
+        }
+    } else {
+        old_capacity = current.storage.capacity;
+        if (!current.data || current.size > old_capacity || old_capacity > kMaxDynamicResourceBytes ||
+            !memory_range_accessible(current.data, old_capacity + 1, false)) {
+            failure = "invalid game string allocation";
+            return false;
+        }
+    }
+
+    if (!game_malloc || !game_free) {
+        failure = "game allocator is unavailable";
+        return false;
+    }
+
+    if (bytes.size() <= 15) {
+        char inline_value[16]{};
+        if (!bytes.empty()) std::memcpy(inline_value, bytes.data(), bytes.size());
+        inline_value[bytes.size()] = '\0';
+        if (!was_inline) game_free(current.data);
+        std::memcpy(target->storage.inline_data, inline_value, sizeof(inline_value));
+        target->size = bytes.size();
+        target->data = target->storage.inline_data;
+        return true;
+    }
+
+    if (bytes.size() > kMaxDynamicResourceBytes) {
+        failure = "game string allocation would exceed the 256 MiB limit";
+        return false;
+    }
+    char* replacement = static_cast<char*>(game_malloc(bytes.size() + 1));
+    if (!replacement) {
+        failure = "game allocator could not reserve the override buffer";
+        return false;
+    }
+    std::memcpy(replacement, bytes.data(), bytes.size());
+    replacement[bytes.size()] = '\0';
+    if (!was_inline) game_free(current.data);
+    target->data = replacement;
+    target->size = bytes.size();
+    target->storage.capacity = bytes.size();
+    return true;
+}
+
+bool replace_game_bytes(void** output, const std::vector<char>& bytes, std::string& failure) {
+    HMODULE executable = GetModuleHandleW(nullptr);
+    if (!executable) {
+        failure = "game module base is unavailable";
+        return false;
+    }
+    auto game_malloc = reinterpret_cast<GameMalloc>(reinterpret_cast<uintptr_t>(executable) + kGameMallocRva);
+    auto game_free = reinterpret_cast<GameFree>(reinterpret_cast<uintptr_t>(executable) + kGameFreeRva);
+    return replace_game_bytes_with_allocator(output, bytes, failure, game_malloc, game_free);
+}
+
+size_t game_string_size(const void* output) {
+    if (!output || !memory_range_accessible(output, sizeof(GameByteString), false)) return 0;
+    GameByteString value{};
+    std::memcpy(&value, output, sizeof(value));
+    if (value.data != reinterpret_cast<const char*>(output) + offsetof(GameByteString, storage)) {
+        if (value.storage.capacity < value.size || value.storage.capacity > kMaxDynamicResourceBytes) return 0;
+    } else if (value.size > 15) {
+        return 0;
+    }
+    return value.size;
+}
+
+void append_event_locked(const ActiveResource& resource, const char* type,
+                         const char* result, const char* source, size_t bytes,
+                         const std::string& detail) {
+    if (g_next_event_sequence != std::numeric_limits<unsigned long long>::max()) ++g_next_event_sequence;
+    if (!g_next_event_sequence) g_next_event_sequence = 1;
+    if (g_api_events.size() >= kMaxApiEvents) {
+        g_api_events.pop_front();
+        if (g_events_dropped != std::numeric_limits<unsigned long long>::max()) ++g_events_dropped;
+    }
+    g_api_events.push_back({g_next_event_sequence, GetTickCount64() - g_process_start_tick,
+        type, resource.path, resource.mod_id, resource.mod, result, source, bytes, detail});
+}
+
 bool read_game_string_view(const void* address, std::string& output) {
     struct GameStringView {
         const char* data;
@@ -354,8 +670,8 @@ bool write_hook_ready(const std::wstring& directory) {
     const std::wstring destination = directory + L"\\hook-status." + std::to_wstring(pid) + L".tsv";
     const std::wstring temporary = destination + L"." + std::wstring(g_session_id.begin(), g_session_id.end()) + L".tmp";
     const std::string payload = "DIRTTOWN_HOOK_V1\nSESSION\t" + g_session_id +
-        "\nPID\t" + std::to_string(pid) + "\nSTATE\tREADY\nVERSION\t0.8.0\nRESOURCE_API\t" +
-        g_runtime_state + "\n";
+        "\nPID\t" + std::to_string(pid) + "\nSTATE\tREADY\nVERSION\t" MODLOADER_VERSION "\nRESOURCE_API\t" +
+        g_resource_api_state + "\n";
     HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
@@ -387,15 +703,21 @@ bool read_session_metadata() {
         lines.push_back(std::move(line));
         start = end + 1;
     }
-    if (lines.empty() || lines.front() != "DIRTTOWN_MODS_V3") return false;
+    if (lines.empty()) return false;
+    const bool manifest_v5 = lines.front() == "DIRTTOWN_MODS_V5";
+    const bool has_mode_and_sources = manifest_v5 || lines.front() == "DIRTTOWN_MODS_V4";
+    if (!has_mode_and_sources && lines.front() != "DIRTTOWN_MODS_V3") return false;
 
     std::vector<ActiveMod> parsed_mods;
     std::vector<ActiveResource> parsed_resources;
     std::wstring parsed_log_path;
     std::string parsed_session_id;
     std::string parsed_archive_hash;
+    std::string parsed_overlay_mode = "ARCHIVE";
     bool have_session = false;
     bool have_archive = false;
+    bool have_mode = false;
+    bool native_menu = false;
     bool have_log = false;
     std::set<std::wstring> seen_mods;
     std::set<std::wstring> seen_ids;
@@ -422,6 +744,18 @@ bool read_session_metadata() {
             have_archive = true;
             continue;
         }
+        if (fields[0] == "MODE") {
+            if (fields.size() != 2 || !has_mode_and_sources || have_mode ||
+                (fields[1] != "ARCHIVE" && fields[1] != "DYNAMIC")) return false;
+            parsed_overlay_mode = fields[1];
+            have_mode = true;
+            continue;
+        }
+        if (fields[0] == "NATIVE_MENU") {
+            if (!manifest_v5 || native_menu || fields.size() != 2 || fields[1] != "MOD_LIST") return false;
+            native_menu = true;
+            continue;
+        }
         if (fields[0] == "MOD") {
             std::wstring id;
             std::wstring name;
@@ -440,17 +774,34 @@ bool read_session_metadata() {
             std::wstring path;
             std::wstring id;
             std::wstring mod;
-            if (fields.size() != 5 || !decode_hex(fields[1], decoded) ||
+            std::string source_text;
+            std::wstring source_path;
+            if (fields.size() != (has_mode_and_sources ? 6u : 5u) || !decode_hex(fields[1], decoded) ||
                 !utf8_to_wide(decoded, path) || !valid_relative_path(path) ||
                 !seen_paths.insert(lower_key(path)).second || !decode_hex(fields[2], id_text) ||
                 !utf8_to_wide(id_text, id) || id.empty() || !decode_hex(fields[3], name_text) ||
-                !utf8_to_wide(name_text, mod) || mod.empty() || !valid_hex(fields[4], 64)) return false;
-            parsed_resources.push_back({std::move(path), std::move(id), std::move(mod), fields[4], "NOT_ACCESSED"});
+                !utf8_to_wide(name_text, mod) || mod.empty() || !valid_hex(fields[4], 64) ||
+                (has_mode_and_sources && (!decode_hex(fields[5], source_text) ||
+                    !utf8_to_wide(source_text, source_path) ||
+                    (!source_path.empty() && !valid_relative_path(source_path))))) return false;
+            if (parsed_overlay_mode == "DYNAMIC") {
+                const size_t separator = source_path.find(L'/');
+                if (source_path.empty() || separator == std::wstring::npos ||
+                    CompareStringOrdinal(source_path.data(), static_cast<int>(separator),
+                        mod.data(), static_cast<int>(mod.size()), TRUE) != CSTR_EQUAL) return false;
+            }
+            parsed_resources.push_back({std::move(path), std::move(id), std::move(mod),
+                                        fields[4], "NOT_ACCESSED", 0, 0, 0, 0,
+                                        std::move(source_path)});
         } else {
             return false;
         }
     }
-    if (!have_session || !have_archive || !have_log) return false;
+    if (!have_session || !have_archive || !have_log || (has_mode_and_sources && !have_mode) ||
+        (manifest_v5 && !native_menu)) return false;
+    if (parsed_overlay_mode == "DYNAMIC" &&
+        std::any_of(parsed_resources.begin(), parsed_resources.end(),
+            [](const ActiveResource& resource) { return resource.source_relative.empty(); })) return false;
     const std::wstring log_prefix = directory + L"\\logs\\";
     if (parsed_log_path.size() <= log_prefix.size() ||
         CompareStringOrdinal(parsed_log_path.data(), static_cast<int>(log_prefix.size()),
@@ -483,8 +834,19 @@ bool read_session_metadata() {
     if (separator == std::wstring::npos) return false;
     game_root.resize(separator);
     g_game_data_prefix = game_root + L"\\data\\";
+    g_mods_root = game_root + L"\\mods";
+    g_mods_root_final.clear();
+    if (parsed_overlay_mode == "DYNAMIC" && !initialize_mods_root(g_mods_root, g_mods_root_final)) {
+        return false;
+    }
     g_session_id = std::move(parsed_session_id);
     g_archive_hash = std::move(parsed_archive_hash);
+    g_overlay_mode = std::move(parsed_overlay_mode);
+    g_native_menu_requested = native_menu;
+    g_process_start_tick = GetTickCount64();
+    for (ActiveMod& mod : parsed_mods) {
+        mod.pending = mod.overrides;
+    }
     g_mods = std::move(parsed_mods);
     g_resources = std::move(parsed_resources);
     g_resource_index.clear();
@@ -492,8 +854,9 @@ bool read_session_metadata() {
         g_resource_index.emplace(lower_key(g_resources[index].path), index);
     }
     g_mod_data_valid = true;
-    log_line("INFO", "session metadata loaded (session=%s, %u active mods, archive sha256=%s)",
-             g_session_id.c_str(), static_cast<unsigned int>(g_mods.size()), g_archive_hash.c_str());
+    log_line("INFO", "session metadata loaded (session=%s, %u active mods, mode=%s, archive sha256=%s)",
+             g_session_id.c_str(), static_cast<unsigned int>(g_mods.size()),
+             g_overlay_mode.c_str(), g_archive_hash.c_str());
     return true;
 }
 
@@ -503,16 +866,32 @@ std::wstring resource_api_status_path() {
 }
 
 bool write_resource_api_status() {
-    std::string payload = std::string(kResourceApiMagic) + "\nSESSION\t" + g_session_id +
-        "\nPID\t" + std::to_string(GetCurrentProcessId()) + "\nSTATE\t" + g_runtime_state +
+    // Load mod_calls before hook_calls with acquire semantics to match the
+    // release stores in resource_open_detour/record_resource_open so
+    // mod_calls can never be observed greater than hook_calls.
+    const unsigned long long mod_calls = g_mod_resource_open_calls.load(std::memory_order_acquire);
+    unsigned long long hook_calls = g_resource_open_calls.load(std::memory_order_acquire);
+    if (hook_calls < mod_calls) hook_calls = mod_calls;
+    std::string payload = std::string(g_native_menu_requested ? kMenuResourceApiMagic : kResourceApiMagic) + "\nSESSION\t" + g_session_id +
+        "\nPID\t" + std::to_string(GetCurrentProcessId()) + "\nSTATE\t" + g_resource_api_state +
         "\nARCHIVE\t" + g_archive_hash + "\nGAME\t" + g_game_executable_hash +
-        "\nHOOK_CALLS\t" + std::to_string(g_resource_open_calls.load()) +
-        "\nMOD_RESOURCE_CALLS\t" + std::to_string(g_mod_resource_open_calls.load()) + "\n";
+        "\nHOOK_CALLS\t" + std::to_string(hook_calls) +
+        "\nMOD_RESOURCE_CALLS\t" + std::to_string(mod_calls) +
+        "\nPARSER_HOOK\t" + g_parser_hook_state + "\nMODE\t" + g_overlay_mode + "\n";
+    if (g_native_menu_requested) {
+        const auto presses = g_mod_list_presses.load();
+        const char* state = "UNAVAILABLE";
+        if (g_native_menu_active.load()) state = "ACTIVE";
+        else if (g_resource_api_state == "UNSUPPORTED_BUILD") state = "UNSUPPORTED_BUILD";
+        payload += std::string("NATIVE_MENU\t") + kModListAction + "\t" + state +
+            "\t" + std::to_string(presses) + "\n";
+    }
 
     std::vector<RuntimeCounts> mod_counts(g_mods.size());
     RuntimeCounts summary;
     {
         std::lock_guard<std::mutex> guard(g_state_mutex);
+        payload += "EVENTS_DROPPED\t" + std::to_string(g_events_dropped) + "\n";
         for (const ActiveResource& resource : g_resources) {
             const auto mod = std::find_if(g_mods.begin(), g_mods.end(),
                 [&resource](const ActiveMod& item) {
@@ -557,6 +936,28 @@ bool write_resource_api_status() {
                 std::to_string(resource.attempts) + "\t" + std::to_string(resource.successes) + "\t" +
                 std::to_string(resource.failures) + "\n";
         }
+        for (const ParserDiagnostic& diagnostic : g_parser_diagnostics) {
+            std::string path;
+            std::string id;
+            std::string name;
+            if (!wide_to_utf8(diagnostic.path, path) || !wide_to_utf8(diagnostic.mod_id, id) ||
+                !wide_to_utf8(diagnostic.mod, name)) return false;
+            payload += "PARSER_ERROR\t" + encode_hex(path) + "\t" + encode_hex(id) + "\t" +
+                encode_hex(name) + "\t" + encode_hex(diagnostic.message) + "\t" +
+                std::to_string(diagnostic.occurrences) + "\n";
+        }
+        for (const RuntimeEvent& event : g_api_events) {
+            std::string path;
+            std::string id;
+            std::string name;
+            if (!wide_to_utf8(event.path, path) || !wide_to_utf8(event.mod_id, id) ||
+                !wide_to_utf8(event.mod, name)) return false;
+            payload += "EVENT\t" + std::to_string(event.sequence) + "\t" +
+                std::to_string(event.elapsed_ms) + "\t" + event.type + "\t" +
+                encode_hex(path) + "\t" + encode_hex(id) + "\t" + encode_hex(name) + "\t" +
+                event.result + "\t" + event.source + "\t" + std::to_string(event.bytes) + "\t" +
+                encode_hex(event.detail) + "\n";
+        }
     }
 
     const std::wstring destination = resource_api_status_path();
@@ -583,49 +984,229 @@ std::string resource_state(const ActiveResource& resource) {
     return "NOT_ACCESSED";
 }
 
-void record_resource_open(const void* game_path, bool success) {
-    g_resource_open_calls.fetch_add(1, std::memory_order_relaxed);
-    std::string raw;
-    std::wstring relative;
-    if (!read_game_string_view(game_path, raw) || !resource_relative_path(raw, relative)) return;
-    const auto found = g_resource_index.find(lower_key(relative));
-    if (found == g_resource_index.end()) return;
-    g_mod_resource_open_calls.fetch_add(1, std::memory_order_relaxed);
+void refresh_mod_counts_locked() {
+    for (ActiveMod& mod : g_mods) {
+        mod.confirmed = 0;
+        mod.errors = 0;
+        mod.pending = 0;
+        mod.observed = 0;
+    }
+    for (const ActiveResource& resource : g_resources) {
+        const auto mod = std::find_if(g_mods.begin(), g_mods.end(),
+            [&resource](const ActiveMod& item) {
+                return item.name == resource.mod && item.id == resource.mod_id;
+            });
+        if (mod == g_mods.end()) continue;
+        if (resource.successes) ++mod->confirmed;
+        if (resource.failures) ++mod->errors;
+        if (!resource.attempts) ++mod->pending;
+        else ++mod->observed;
+    }
+}
 
+void record_resource_open(size_t resource_index, bool success, const char* result,
+                          const char* source, size_t bytes, const std::string& detail) {
+    g_mod_resource_open_calls.fetch_add(1, std::memory_order_release);
     {
         std::lock_guard<std::mutex> guard(g_state_mutex);
-        ActiveResource& resource = g_resources[found->second];
+        ActiveResource& resource = g_resources[resource_index];
         ++resource.attempts;
         if (success) ++resource.successes;
         else ++resource.failures;
         resource.state = resource_state(resource);
+        refresh_mod_counts_locked();
+        append_event_locked(resource, "RESOURCE_OPEN", result, source, bytes, detail);
     }
-    g_resource_status_dirty.store(true, std::memory_order_relaxed);
+    g_resource_status_dirty.store(true, std::memory_order_release);
     if (g_resource_status_event) SetEvent(g_resource_status_event);
 }
 
 uintptr_t __fastcall resource_open_detour(const void* game_path, void** output) {
-    const uintptr_t result = g_original_resource_open(game_path, output);
-    record_resource_open(game_path, (result & 0xFFu) != 0);
+    uintptr_t result = g_original_resource_open(game_path, output);
+    g_resource_open_calls.fetch_add(1, std::memory_order_release);
+    if (!g_mod_data_valid) return result;
+
+    std::string raw;
+    std::wstring relative;
+    if (!read_game_string_view(game_path, raw) || !resource_relative_path(raw, relative)) return result;
+    const auto found = g_resource_index.find(lower_key(relative));
+    if (found == g_resource_index.end()) return result;
+
+    const bool archive_success = (result & 0xFFu) != 0;
+    bool final_success = archive_success;
+    const char* event_result = archive_success ? "READ_OK" : "READ_ERROR";
+    const char* event_source = archive_success ? "PACK" : "NONE";
+    size_t event_bytes = archive_success ? game_string_size(output) : 0;
+    std::string event_detail;
+    bool override_applied = false;
+
+    if (g_overlay_mode == "DYNAMIC") {
+        try {
+            const ActiveResource& resource = g_resources[found->second];
+            std::vector<char> replacement;
+            std::string failure;
+            if (read_dynamic_override(resource, replacement, failure)) {
+                std::string replace_failure;
+                if (replace_game_bytes(output, replacement, replace_failure)) {
+                    result = 1;
+                    final_success = true;
+                    event_result = "OVERRIDDEN";
+                    event_source = "MOD";
+                    event_bytes = replacement.size();
+                    override_applied = true;
+                } else {
+                    event_detail = "override rejected: " + replace_failure;
+                }
+            } else {
+                event_detail = std::move(failure);
+            }
+        } catch (...) {
+            event_detail = "unexpected exception while applying dynamic override";
+        }
+        if (!override_applied) {
+            if (archive_success) {
+                event_result = "FALLBACK";
+                event_source = "PACK_FALLBACK";
+            } else {
+                final_success = false;
+                event_result = "READ_ERROR";
+                event_source = "NONE";
+                event_bytes = 0;
+            }
+        }
+    }
+    record_resource_open(found->second, final_success, event_result, event_source,
+                         event_bytes, event_detail);
     return result;
+}
+
+std::string normalize_resource_text(std::string value) {
+    for (char& character : value) {
+        if (character == '\\') character = '/';
+        else character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+    }
+    return value;
+}
+
+void record_parser_diagnostic(const char* message) {
+    if (!message || !g_mod_data_valid) return;
+    std::string text(message);
+    if (text.empty() || text.size() > 4096) text.resize(std::min<size_t>(text.size(), 4096));
+    std::string normalized_message = normalize_resource_text(text);
+    if (normalized_message.find("fatal:") == std::string::npos) return;
+    for (char& character : text) {
+        const unsigned char byte = static_cast<unsigned char>(character);
+        if (byte < 32) character = ' ';
+    }
+    std::wstring decoded;
+    if (!utf8_to_wide(text, decoded)) {
+        std::string printable;
+        printable.reserve(text.size());
+        for (unsigned char byte : text) printable.push_back(byte >= 32 && byte < 127 ? static_cast<char>(byte) : '?');
+        text = std::move(printable);
+        if (!utf8_to_wide(text, decoded)) return;
+    }
+
+    std::lock_guard<std::mutex> guard(g_state_mutex);
+    size_t matched = g_resources.size();
+    size_t match_count = 0;
+    for (size_t index = 0; index < g_resources.size(); ++index) {
+        std::string path;
+        if (!wide_to_utf8(g_resources[index].path, path)) continue;
+        path = normalize_resource_text(std::move(path));
+        if (!path.empty() && normalized_message.find(path) != std::string::npos) {
+            matched = index;
+            ++match_count;
+        }
+    }
+    if (match_count != 1) return;
+
+    ActiveResource& resource = g_resources[matched];
+    auto existing = std::find_if(g_parser_diagnostics.begin(), g_parser_diagnostics.end(),
+        [&resource, &text](const ParserDiagnostic& item) {
+            return item.path == resource.path && item.message == text;
+        });
+    if (existing != g_parser_diagnostics.end()) {
+        if (existing->occurrences < 1'000'000) ++existing->occurrences;
+    } else {
+        if (g_parser_diagnostics.size() >= 256) return;
+        g_parser_diagnostics.push_back({resource.path, resource.mod_id, resource.mod, text, 1});
+    }
+    ++resource.parser_errors;
+    const auto mod = std::find_if(g_mods.begin(), g_mods.end(), [&resource](const ActiveMod& item) {
+        return item.name == resource.mod && item.id == resource.mod_id;
+    });
+    if (mod != g_mods.end()) ++mod->parser_errors;
+    append_event_locked(resource, "PARSER_ERROR", "ERROR", "GAME", 0, text);
+    g_resource_status_dirty.store(true, std::memory_order_relaxed);
+    if (g_resource_status_event) SetEvent(g_resource_status_event);
+}
+
+int __cdecl common_vfprintf_detour(unsigned long long options, FILE* stream,
+                                   const char* format, void* locale, va_list arguments) {
+    if (format && std::strstr(format, "fatal:") != nullptr) {
+        char message[4096]{};
+        va_list copy;
+        va_copy(copy, arguments);
+        const int length = std::vsnprintf(message, sizeof(message), format, copy);
+        va_end(copy);
+        if (length >= 0) record_parser_diagnostic(message);
+    }
+    return g_original_common_vfprintf
+        ? g_original_common_vfprintf(options, stream, format, locale, arguments)
+        : -1;
+}
+
+bool install_parser_diagnostic_hook() {
+    HMODULE ucrt = GetModuleHandleW(L"ucrtbase.dll");
+    if (!ucrt) ucrt = LoadLibraryW(L"ucrtbase.dll");
+    if (!ucrt) {
+        g_parser_hook_state = "HOOK_FAILED";
+        log_line("WARN", "could not load the Universal CRT for parser diagnostics (%lu)", GetLastError());
+        return false;
+    }
+    void* target = reinterpret_cast<void*>(GetProcAddress(ucrt, "__stdio_common_vfprintf"));
+    if (!target) {
+        g_parser_hook_state = "HOOK_FAILED";
+        log_line("WARN", "Universal CRT formatted-output entry point was not found (%lu)", GetLastError());
+        return false;
+    }
+    const MH_STATUS created = MH_CreateHook(target, reinterpret_cast<void*>(&common_vfprintf_detour),
+        reinterpret_cast<void**>(&g_original_common_vfprintf));
+    if (created != MH_OK) {
+        g_parser_hook_state = "HOOK_FAILED";
+        log_line("WARN", "parser diagnostic hook creation failed (%d)", static_cast<int>(created));
+        return false;
+    }
+    const MH_STATUS enabled = MH_EnableHook(target);
+    if (enabled != MH_OK) {
+        MH_RemoveHook(target);
+        g_original_common_vfprintf = nullptr;
+        g_parser_hook_state = "HOOK_FAILED";
+        log_line("WARN", "parser diagnostic hook activation failed (%d)", static_cast<int>(enabled));
+        return false;
+    }
+    g_parser_hook_state = "ACTIVE";
+    log_line("INFO", "parser diagnostic hook active (matched fatal messages are linked by resource path)");
+    return true;
 }
 
 bool install_resource_api() {
     std::wstring executable(32768, L'\0');
     const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
     if (!length || length >= executable.size()) {
-        g_runtime_state = "HOOK_FAILED";
+        g_resource_api_state = "HOOK_FAILED";
         log_line("ERROR", "could not resolve the game executable path for resource API");
         return false;
     }
     executable.resize(length);
     if (!sha256_file(executable, g_game_executable_hash)) {
-        g_runtime_state = "UNSUPPORTED_BUILD";
+        g_resource_api_state = "UNSUPPORTED_BUILD";
         log_line("WARN", "could not verify the game executable; resource API was not installed");
         return false;
     }
     if (g_game_executable_hash != kSupportedGameSha256) {
-        g_runtime_state = "UNSUPPORTED_BUILD";
+        g_resource_api_state = "UNSUPPORTED_BUILD";
         log_line("WARN", "unsupported game executable SHA-256=%s; resource API was not installed",
                  g_game_executable_hash.c_str());
         return false;
@@ -635,27 +1216,261 @@ bool install_resource_api() {
     void* target = reinterpret_cast<void*>(base + kResourceOpenRva);
     MH_STATUS status = MH_Initialize();
     if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED) {
-        g_runtime_state = "HOOK_FAILED";
+        g_resource_api_state = "HOOK_FAILED";
         log_line("ERROR", "MinHook initialization failed (%d)", static_cast<int>(status));
         return false;
     }
     status = MH_CreateHook(target, reinterpret_cast<void*>(&resource_open_detour),
         reinterpret_cast<void**>(&g_original_resource_open));
     if (status != MH_OK) {
-        g_runtime_state = "HOOK_FAILED";
+        g_resource_api_state = "HOOK_FAILED";
         log_line("ERROR", "resource API hook creation failed (%d)", static_cast<int>(status));
         return false;
     }
     status = MH_EnableHook(target);
     if (status != MH_OK) {
         MH_RemoveHook(target);
-        g_runtime_state = "HOOK_FAILED";
+        g_resource_api_state = "HOOK_FAILED";
         log_line("ERROR", "resource API hook activation failed (%d)", static_cast<int>(status));
         return false;
     }
-    g_runtime_state = "ACTIVE";
+    g_resource_api_state = "ACTIVE";
     log_line("INFO", "resource API active (function RVA=0x%08llX, game SHA-256=%s)",
              static_cast<unsigned long long>(kResourceOpenRva), g_game_executable_hash.c_str());
+    return true;
+}
+
+struct ImVec2 {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+static_assert(sizeof(ImVec2) == 8);
+
+uint64_t pack_vec2(ImVec2 value) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+ImVec2 unpack_vec2(uint64_t bits) {
+    ImVec2 value{};
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+constexpr uint32_t colorref_to_imcol32(COLORREF color, uint8_t alpha = 255) {
+    return (static_cast<uint32_t>(color) & 0x00FFFFFFu) | (static_cast<uint32_t>(alpha) << 24);
+}
+
+constexpr uint32_t im_col32(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
+    return static_cast<uint32_t>(r) |
+           (static_cast<uint32_t>(g) << 8) |
+           (static_cast<uint32_t>(b) << 16) |
+           (static_cast<uint32_t>(a) << 24);
+}
+
+// On the verified build the main menu submits Settings and Quit to the same widget.
+// Only the Quit call in that menu gets a sibling MODS button, and when opened,
+// the Mod List panel is rendered natively inside the game's Dear ImGui UI.
+using MenuButton = bool(*)(const char*, int, bool, float, const char*);
+using MenuSameLine = void(*)(float, float);
+using SettingsWindowSetup = uint32_t(*)();
+using ImGuiBeginFn = bool(*)(const char*, bool*, int);
+using ImGuiEndFn = void(*)();
+using ImGuiBeginChildFn = bool(*)(const char*, const ImVec2*, int, int);
+using ImGuiEndChildFn = void(*)();
+using PanelFrameBeginFn = void(*)(void*, int, float, bool, bool);
+using PanelFrameEndFn = void(*)(void*);
+using PanelThemeKindFn = int(*)();
+using PanelHeaderFn = void(*)(const char*, float, const char*, int, float, int);
+using CloseButtonFn = bool(*)(const char*);
+using MeasureStyledTextFn = uint64_t(*)(int, const char*, float);
+using DrawStyledTextFn = void(*)(int, uint64_t, const char*, float, uint32_t);
+using PanelFooterFn = void(*)(const char*);
+using GetWindowDrawListFn = void*(*)();
+using GetFontSizeFn = float(*)();
+using GetCursorScreenPosFn = uint64_t(*)();
+using SetCursorScreenPosFn = void(*)(const ImVec2*);
+using GetContentRegionAvailFn = uint64_t(*)();
+using ImGuiDummyFn = void(*)(const ImVec2*);
+using AddRectFilledFn = void(*)(void*, const ImVec2*, const ImVec2*, uint32_t, float, int);
+
+struct NativeUiApi {
+    SettingsWindowSetup settings_setup = nullptr;
+    ImGuiBeginFn imgui_begin = nullptr;
+    ImGuiEndFn imgui_end = nullptr;
+    ImGuiBeginChildFn begin_child = nullptr;
+    ImGuiEndChildFn end_child = nullptr;
+    PanelFrameBeginFn panel_frame_begin = nullptr;
+    PanelFrameEndFn panel_frame_end = nullptr;
+    PanelThemeKindFn panel_theme_kind = nullptr;
+    PanelHeaderFn panel_header = nullptr;
+    CloseButtonFn close_button = nullptr;
+    MeasureStyledTextFn measure_text = nullptr;
+    DrawStyledTextFn draw_text = nullptr;
+    PanelFooterFn panel_footer = nullptr;
+    GetWindowDrawListFn get_window_draw_list = nullptr;
+    GetFontSizeFn get_font_size = nullptr;
+    GetCursorScreenPosFn get_cursor_screen_pos = nullptr;
+    SetCursorScreenPosFn set_cursor_screen_pos = nullptr;
+    GetContentRegionAvailFn get_content_region_avail = nullptr;
+    ImGuiDummyFn dummy = nullptr;
+    AddRectFilledFn add_rect_filled = nullptr;
+};
+
+MenuButton g_game_menu_button = nullptr;
+MenuSameLine g_menu_same_line = nullptr;
+const void* g_main_menu_quit_return = nullptr;
+NativeUiApi g_ui{};
+
+void render_native_mods_panel();
+
+bool is_game_foreground() {
+    HWND foreground = GetForegroundWindow();
+    if (!foreground) return false;
+    DWORD foreground_pid = 0;
+    GetWindowThreadProcessId(foreground, &foreground_pid);
+    return foreground_pid == GetCurrentProcessId();
+}
+
+bool draw_menu_button(const char* label, int style, bool flag, float scale, const char* extra) {
+    const bool quit_slot = __builtin_return_address(0) == g_main_menu_quit_return;
+    const bool pressed = g_game_menu_button(label, style, flag, scale, extra);
+    if (pressed && g_panel_open && label && std::strcmp(label, "settings") == 0) {
+        g_panel_open = false;
+    }
+    if (quit_slot && !pressed && g_native_menu_active.load(std::memory_order_acquire)) {
+        g_menu_same_line(0.0f, -1.0f);
+        if (g_game_menu_button("mods##modloader.mod_list", style, g_panel_open, scale, nullptr)) {
+            g_panel_open = !g_panel_open;
+            const auto presses = g_mod_list_presses.fetch_add(1, std::memory_order_release) + 1;
+            log_line("INFO", "UI_BUTTON_PRESSED action=%s session=%s pid=%lu seq=%llu open=%d",
+                     kModListAction, g_session_id.c_str(), GetCurrentProcessId(), presses,
+                     g_panel_open ? 1 : 0);
+            g_resource_status_dirty.store(true, std::memory_order_release);
+            if (g_resource_status_event) SetEvent(g_resource_status_event);
+        }
+
+        const bool game_fg = is_game_foreground();
+        const bool hotkey_down = game_fg &&
+            (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 &&
+            (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+        if (hotkey_down && !g_prev_hotkey_down) {
+            g_panel_open = !g_panel_open;
+        }
+        g_prev_hotkey_down = hotkey_down;
+
+        const bool esc_down = game_fg && (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+        if (esc_down && !g_prev_escape_down && g_panel_open) {
+            g_panel_open = false;
+        }
+        g_prev_escape_down = esc_down;
+
+        if (g_panel_open) {
+            render_native_mods_panel();
+        }
+    }
+    return pressed;
+}
+
+template <size_t N>
+bool verify_signature(const unsigned char* base, uintptr_t rva, const unsigned char (&expected)[N]) {
+    return std::memcmp(base + rva, expected, N) == 0;
+}
+
+bool install_native_menu() {
+    if (g_game_executable_hash != kSupportedGameSha256) return false;
+    auto* base = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
+    if (!base) return false;
+
+    constexpr unsigned char sig_menu_button[] = {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54};
+    constexpr unsigned char sig_same_line[] = {0x48,0x8B,0x15,0xE1,0x9E,0xCB,0x00,0x48};
+    constexpr unsigned char sig_quit_branch[] = {0xE8,0xCA,0xDF,0x04,0x00,0x84,0xC0,0x74,0x0E};
+    constexpr unsigned char sig_settings_setup[] = {0x56,0x53,0x48,0x83,0xEC,0x48,0xC5,0xF8};
+    constexpr unsigned char sig_imgui_begin[] = {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54};
+    constexpr unsigned char sig_imgui_end[] = {0x57,0x56,0x53,0x48,0x83,0xEC,0x30,0x48};
+    constexpr unsigned char sig_begin_child[] = {0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83};
+    constexpr unsigned char sig_end_child[] = {0x57,0x56,0x53,0x48,0x81,0xEC,0xA0,0x00};
+    constexpr unsigned char sig_panel_frame_begin[] = {0x53,0x48,0x83,0xEC,0x20,0x83,0x05,0x18};
+    constexpr unsigned char sig_panel_frame_end[] = {0x48,0x83,0xEC,0x28,0x80,0x39,0x00,0xC6};
+    constexpr unsigned char sig_panel_theme_kind[] = {0x8B,0x05,0x2E,0xF8,0xF0,0x00,0x85,0xC0};
+    constexpr unsigned char sig_panel_header[] = {0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57};
+    constexpr unsigned char sig_close_button[] = {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54};
+    constexpr unsigned char sig_measure_text[] = {0x53,0x48,0x83,0xEC,0x50,0x48,0x89,0xD3};
+    constexpr unsigned char sig_draw_text[] = {0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83};
+    constexpr unsigned char sig_panel_footer[] = {0x56,0x53,0x48,0x81,0xEC,0xE8,0x00,0x00};
+    constexpr unsigned char sig_get_draw_list[] = {0x48,0x8B,0x05,0x51,0xF2,0xCB,0x00,0x48};
+    constexpr unsigned char sig_get_font_size[] = {0x48,0x8B,0x05,0xF1,0xF1,0xCB,0x00,0xF3};
+    constexpr unsigned char sig_get_cursor[] = {0x48,0x8B,0x05,0x11,0x9E,0xCB,0x00,0x48};
+    constexpr unsigned char sig_set_cursor[] = {0x48,0x8B,0x05,0xF1,0x9D,0xCB,0x00,0x48};
+    constexpr unsigned char sig_get_avail[] = {0x48,0x8B,0x15,0xB1,0x92,0xCB,0x00,0x48};
+    constexpr unsigned char sig_dummy[] = {0x48,0x83,0xEC,0x38,0x48,0x8B,0x05,0x35};
+    constexpr unsigned char sig_add_rect_filled[] = {0x53,0x48,0x83,0xEC,0x30,0x48,0x89,0xCB};
+
+    const bool signatures_ok =
+        verify_signature(base, 0x00CDAD80, sig_menu_button) &&
+        verify_signature(base, 0x0114E600, sig_same_line) &&
+        verify_signature(base, 0x00C8CDB1, sig_quit_branch) &&
+        verify_signature(base, 0x00CB7A00, sig_settings_setup) &&
+        verify_signature(base, 0x01170050, sig_imgui_begin) &&
+        verify_signature(base, 0x0117C970, sig_imgui_end) &&
+        verify_signature(base, 0x0117FB90, sig_begin_child) &&
+        verify_signature(base, 0x0117CE00, sig_end_child) &&
+        verify_signature(base, 0x00CD8CD0, sig_panel_frame_begin) &&
+        verify_signature(base, 0x00CDA600, sig_panel_frame_end) &&
+        verify_signature(base, 0x00CD86C0, sig_panel_theme_kind) &&
+        verify_signature(base, 0x00CB97D0, sig_panel_header) &&
+        verify_signature(base, 0x00CDBB40, sig_close_button) &&
+        verify_signature(base, 0x00CB9640, sig_measure_text) &&
+        verify_signature(base, 0x00CB9730, sig_draw_text) &&
+        verify_signature(base, 0x00CBA150, sig_panel_footer) &&
+        verify_signature(base, 0x01149290, sig_get_draw_list) &&
+        verify_signature(base, 0x011492F0, sig_get_font_size) &&
+        verify_signature(base, 0x0114E6D0, sig_get_cursor) &&
+        verify_signature(base, 0x0114E6F0, sig_set_cursor) &&
+        verify_signature(base, 0x0114F230, sig_get_avail) &&
+        verify_signature(base, 0x011DE9D0, sig_dummy) &&
+        verify_signature(base, 0x011A8720, sig_add_rect_filled);
+    if (!signatures_ok) {
+        log_line("WARN", "native MODS menu unavailable: game UI signature mismatch");
+        return false;
+    }
+
+    g_menu_same_line = reinterpret_cast<MenuSameLine>(base + 0x0114E600);
+    g_main_menu_quit_return = base + 0x00C8CDB1 + 5;
+    g_ui.settings_setup = reinterpret_cast<SettingsWindowSetup>(base + 0x00CB7A00);
+    g_ui.imgui_begin = reinterpret_cast<ImGuiBeginFn>(base + 0x01170050);
+    g_ui.imgui_end = reinterpret_cast<ImGuiEndFn>(base + 0x0117C970);
+    g_ui.begin_child = reinterpret_cast<ImGuiBeginChildFn>(base + 0x0117FB90);
+    g_ui.end_child = reinterpret_cast<ImGuiEndChildFn>(base + 0x0117CE00);
+    g_ui.panel_frame_begin = reinterpret_cast<PanelFrameBeginFn>(base + 0x00CD8CD0);
+    g_ui.panel_frame_end = reinterpret_cast<PanelFrameEndFn>(base + 0x00CDA600);
+    g_ui.panel_theme_kind = reinterpret_cast<PanelThemeKindFn>(base + 0x00CD86C0);
+    g_ui.panel_header = reinterpret_cast<PanelHeaderFn>(base + 0x00CB97D0);
+    g_ui.close_button = reinterpret_cast<CloseButtonFn>(base + 0x00CDBB40);
+    g_ui.measure_text = reinterpret_cast<MeasureStyledTextFn>(base + 0x00CB9640);
+    g_ui.draw_text = reinterpret_cast<DrawStyledTextFn>(base + 0x00CB9730);
+    g_ui.panel_footer = reinterpret_cast<PanelFooterFn>(base + 0x00CBA150);
+    g_ui.get_window_draw_list = reinterpret_cast<GetWindowDrawListFn>(base + 0x01149290);
+    g_ui.get_font_size = reinterpret_cast<GetFontSizeFn>(base + 0x011492F0);
+    g_ui.get_cursor_screen_pos = reinterpret_cast<GetCursorScreenPosFn>(base + 0x0114E6D0);
+    g_ui.set_cursor_screen_pos = reinterpret_cast<SetCursorScreenPosFn>(base + 0x0114E6F0);
+    g_ui.get_content_region_avail = reinterpret_cast<GetContentRegionAvailFn>(base + 0x0114F230);
+    g_ui.dummy = reinterpret_cast<ImGuiDummyFn>(base + 0x011DE9D0);
+    g_ui.add_rect_filled = reinterpret_cast<AddRectFilledFn>(base + 0x011A8720);
+
+    void* const button = base + 0x00CDAD80;
+    MH_STATUS status = MH_CreateHook(button, reinterpret_cast<void*>(&draw_menu_button),
+                                     reinterpret_cast<void**>(&g_game_menu_button));
+    if (status == MH_OK) {
+        status = MH_EnableHook(button);
+        if (status != MH_OK) MH_RemoveHook(button);
+    }
+    if (status != MH_OK) {
+        log_line("WARN", "native MODS menu unavailable (status=%d)", static_cast<int>(status));
+        return false;
+    }
+    log_line("INFO", "native MODS menu active (action=%s)", kModListAction);
     return true;
 }
 
@@ -694,15 +1509,20 @@ bool read_resource_api_status() {
         lines.push_back(std::move(line));
         start = end + 1;
     }
-    if (lines.empty() || lines.front() != kResourceApiMagic) return false;
+    if (lines.empty() || lines.front() != (g_native_menu_requested ? kMenuResourceApiMagic : kResourceApiMagic)) return false;
 
     std::string state;
+    std::string parser_hook_state;
+    std::string mode;
     std::string session_id;
     std::string archive_hash;
     std::string game_hash;
     unsigned int status_pid = 0;
+    unsigned long long events_dropped = 0;
+    unsigned long long previous_event_sequence = 0;
     unsigned long long hook_calls = 0;
     unsigned long long mod_resource_calls = 0;
+    unsigned int event_count = 0;
     RuntimeCounts summary;
     unsigned int session_errors = 0;
     bool have_session = false;
@@ -713,6 +1533,11 @@ bool read_resource_api_status() {
     bool have_calls = false;
     bool have_mod_resource_calls = false;
     bool have_summary = false;
+    bool have_parser_hook = false;
+    bool have_mode = false;
+    bool have_events_dropped = false;
+    bool have_native_menu = false;
+    bool menu_active = false;
     std::vector<RuntimeCounts> parsed_mods(g_mods.size());
     std::vector<bool> seen_mods(g_mods.size(), false);
     std::vector<std::string> resource_states(g_resources.size());
@@ -720,6 +1545,9 @@ bool read_resource_api_status() {
     std::vector<unsigned int> successes(g_resources.size(), 0);
     std::vector<unsigned int> failures(g_resources.size(), 0);
     std::vector<bool> seen_resources(g_resources.size(), false);
+    std::vector<unsigned int> parser_errors_by_resource(g_resources.size(), 0);
+    std::vector<unsigned int> parser_errors_by_mod(g_mods.size(), 0);
+    std::set<std::string> seen_parser_errors;
     for (size_t index = 1; index < lines.size(); ++index) {
         if (lines[index].empty()) continue;
         const std::vector<std::string> fields = split_fields(lines[index]);
@@ -728,7 +1556,7 @@ bool read_resource_api_status() {
             session_id = fields[1];
             have_session = true;
         } else if (fields[0] == "PID") {
-            if (fields.size() != 2 || have_pid || !parse_count(fields[1], status_pid)) return false;
+            if (fields.size() != 2 || have_pid || !parse_u32(fields[1], status_pid) || status_pid == 0) return false;
             have_pid = true;
         } else if (fields[0] == "STATE") {
             if (fields.size() != 2 || have_state) return false;
@@ -749,6 +1577,26 @@ bool read_resource_api_status() {
         } else if (fields[0] == "MOD_RESOURCE_CALLS") {
             if (fields.size() != 2 || have_mod_resource_calls || !parse_u64(fields[1], mod_resource_calls)) return false;
             have_mod_resource_calls = true;
+        } else if (fields[0] == "PARSER_HOOK") {
+            if (fields.size() != 2 || have_parser_hook) return false;
+            parser_hook_state = fields[1];
+            if (parser_hook_state != "ACTIVE" && parser_hook_state != "HOOK_FAILED" &&
+                parser_hook_state != "UNSUPPORTED_BUILD" && parser_hook_state != "NOT_INSTALLED" &&
+                parser_hook_state != "NOT_MONITORED") return false;
+            have_parser_hook = true;
+        } else if (fields[0] == "MODE") {
+            if (fields.size() != 2 || have_mode ||
+                (fields[1] != "ARCHIVE" && fields[1] != "DYNAMIC") || fields[1] != g_overlay_mode) return false;
+            mode = fields[1];
+            have_mode = true;
+        } else if (fields[0] == "NATIVE_MENU") {
+            unsigned long long presses = 0;
+            if (!g_native_menu_requested || have_native_menu || fields.size() != 4 ||
+                fields[1] != kModListAction ||
+                (fields[2] != "ACTIVE" && fields[2] != "UNAVAILABLE" && fields[2] != "UNSUPPORTED_BUILD") ||
+                !parse_u64(fields[3], presses) || (presses && fields[2] != "ACTIVE")) return false;
+            have_native_menu = true;
+            menu_active = fields[2] == "ACTIVE";
         } else if (fields[0] == "SUMMARY") {
             if (fields.size() != 7 || have_summary ||
                 !parse_count(fields[1], summary.confirmed) ||
@@ -758,6 +1606,10 @@ bool read_resource_api_status() {
                 !parse_count(fields[5], summary.total) ||
                 !parse_count(fields[6], session_errors)) return false;
             have_summary = true;
+        } else if (fields[0] == "EVENTS_DROPPED") {
+            if (fields.size() != 2 || have_events_dropped ||
+                !parse_u64(fields[1], events_dropped)) return false;
+            have_events_dropped = true;
         } else if (fields[0] == "MOD") {
             if (fields.size() != 8) return false;
             std::string decoded_id;
@@ -809,6 +1661,74 @@ bool read_resource_api_status() {
             if (fields[5] != expected_state) return false;
             seen_resources[resource_index] = true;
             resource_states[resource_index] = fields[5];
+        } else if (fields[0] == "PARSER_ERROR") {
+            if (fields.size() != 6) return false;
+            std::string decoded_path;
+            std::string decoded_id;
+            std::string decoded_name;
+            std::string decoded_message;
+            std::wstring path;
+            std::wstring id;
+            std::wstring mod;
+            unsigned int occurrences = 0;
+            if (!decode_hex(fields[1], decoded_path) || !utf8_to_wide(decoded_path, path) ||
+                !decode_hex(fields[2], decoded_id) || !utf8_to_wide(decoded_id, id) ||
+                !decode_hex(fields[3], decoded_name) || !utf8_to_wide(decoded_name, mod) ||
+                !decode_hex(fields[4], decoded_message) || decoded_message.empty() ||
+                decoded_message.size() > 4096 || !parse_count(fields[5], occurrences) || occurrences == 0 ||
+                !valid_relative_path(path)) return false;
+            const std::string event_key = fields[1] + "\t" + fields[4];
+            if (!seen_parser_errors.insert(event_key).second) return false;
+            const auto found = std::find_if(g_resources.begin(), g_resources.end(),
+                [&path, &id, &mod](const ActiveResource& resource) {
+                    return resource.path == path && resource.mod_id == id && resource.mod == mod;
+                });
+            if (found == g_resources.end()) return false;
+            const size_t resource_index = static_cast<size_t>(found - g_resources.begin());
+            const auto owner = std::find_if(g_mods.begin(), g_mods.end(),
+                [&id, &mod](const ActiveMod& item) { return item.id == id && item.name == mod; });
+            if (owner == g_mods.end()) return false;
+            const size_t mod_index = static_cast<size_t>(owner - g_mods.begin());
+            if (parser_errors_by_resource[resource_index] > 1'000'000 - occurrences ||
+                parser_errors_by_mod[mod_index] > 1'000'000 - occurrences) return false;
+            parser_errors_by_resource[resource_index] += occurrences;
+            parser_errors_by_mod[mod_index] += occurrences;
+        } else if (fields[0] == "EVENT") {
+            if (fields.size() != 11 || event_count >= kMaxApiEvents) return false;
+            unsigned long long sequence = 0;
+            unsigned long long elapsed_ms = 0;
+            unsigned long long bytes = 0;
+            std::string decoded_path;
+            std::string decoded_id;
+            std::string decoded_name;
+            std::string decoded_detail;
+            std::wstring path;
+            std::wstring id;
+            std::wstring name;
+            if (!parse_u64(fields[1], sequence) || sequence == 0 || sequence <= previous_event_sequence ||
+                !parse_u64(fields[2], elapsed_ms) || !parse_u64(fields[9], bytes) ||
+                bytes > static_cast<unsigned long long>(std::numeric_limits<size_t>::max()) ||
+                !decode_hex(fields[4], decoded_path) || !utf8_to_wide(decoded_path, path) ||
+                !valid_relative_path(path) || !decode_hex(fields[5], decoded_id) ||
+                !utf8_to_wide(decoded_id, id) || id.empty() || !decode_hex(fields[6], decoded_name) ||
+                !utf8_to_wide(decoded_name, name) || name.empty() ||
+                !decode_hex(fields[10], decoded_detail) || decoded_detail.size() > 4096) return false;
+            const bool resource_open_event = fields[3] == "RESOURCE_OPEN" &&
+                ((fields[7] == "OVERRIDDEN" && fields[8] == "MOD") ||
+                 (fields[7] == "FALLBACK" && fields[8] == "PACK_FALLBACK") ||
+                 (fields[7] == "READ_OK" && fields[8] == "PACK") ||
+                 (fields[7] == "READ_ERROR" && fields[8] == "NONE"));
+            const bool parser_error_event = fields[3] == "PARSER_ERROR" &&
+                fields[7] == "ERROR" && fields[8] == "GAME" && bytes == 0 &&
+                !decoded_detail.empty();
+            if (!resource_open_event && !parser_error_event) return false;
+            const auto found = std::find_if(g_resources.begin(), g_resources.end(),
+                [&path, &id, &name](const ActiveResource& resource) {
+                    return resource.path == path && resource.mod_id == id && resource.mod == name;
+                });
+            if (found == g_resources.end()) return false;
+            previous_event_sequence = sequence;
+            ++event_count;
         } else {
             return false;
         }
@@ -816,7 +1736,12 @@ bool read_resource_api_status() {
 
     if (!have_session || session_id != g_session_id || !have_pid ||
         status_pid != GetCurrentProcessId() || !have_state || !have_archive ||
-        archive_hash != g_archive_hash || !have_game || !have_calls || !have_mod_resource_calls || !have_summary) return false;
+        archive_hash != g_archive_hash || !have_game || !have_calls || !have_mod_resource_calls ||
+        !have_summary || !have_parser_hook || !have_mode || mode != g_overlay_mode ||
+        !have_events_dropped || have_native_menu != g_native_menu_requested ||
+        (menu_active && state != "ACTIVE")) return false;
+    if (std::any_of(parser_errors_by_resource.begin(), parser_errors_by_resource.end(),
+            [](unsigned int count) { return count != 0; }) && parser_hook_state != "ACTIVE") return false;
     std::vector<RuntimeCounts> derived(g_mods.size());
     for (size_t index = 0; index < g_resources.size(); ++index) {
         if (!seen_resources[index]) return false;
@@ -838,6 +1763,7 @@ bool read_resource_api_status() {
     unsigned int pending = 0;
     unsigned int observed = 0;
     unsigned int total = 0;
+    unsigned int parser_error_total = 0;
     for (size_t index = 0; index < g_mods.size(); ++index) {
         const RuntimeCounts& row = parsed_mods[index];
         const RuntimeCounts& actual = derived[index];
@@ -848,6 +1774,7 @@ bool read_resource_api_status() {
         pending += actual.pending;
         observed += actual.observed;
         total += actual.total;
+        parser_error_total += parser_errors_by_mod[index];
     }
     if (confirmed != summary.confirmed || errors != summary.errors || pending != summary.pending ||
         observed != summary.observed || total != summary.total || session_errors != 0) return false;
@@ -861,22 +1788,30 @@ bool read_resource_api_status() {
     for (size_t index = 0; index < g_mods.size(); ++index) {
         changed = changed || g_mods[index].confirmed != derived[index].confirmed ||
             g_mods[index].errors != derived[index].errors || g_mods[index].pending != derived[index].pending ||
-            g_mods[index].observed != derived[index].observed;
+            g_mods[index].observed != derived[index].observed ||
+            g_mods[index].parser_errors != parser_errors_by_mod[index];
         g_mods[index].confirmed = derived[index].confirmed;
         g_mods[index].errors = derived[index].errors;
         g_mods[index].pending = derived[index].pending;
         g_mods[index].observed = derived[index].observed;
+        g_mods[index].parser_errors = parser_errors_by_mod[index];
     }
     for (size_t index = 0; index < g_resources.size(); ++index) {
         changed = changed || g_resources[index].state != resource_states[index] ||
             g_resources[index].attempts != attempts[index] || g_resources[index].successes != successes[index] ||
-            g_resources[index].failures != failures[index];
+            g_resources[index].failures != failures[index] ||
+            g_resources[index].parser_errors != parser_errors_by_resource[index];
         g_resources[index].state = std::move(resource_states[index]);
         g_resources[index].attempts = attempts[index];
         g_resources[index].successes = successes[index];
         g_resources[index].failures = failures[index];
+        g_resources[index].parser_errors = parser_errors_by_resource[index];
     }
     g_runtime_state = std::move(state);
+    changed = changed || g_runtime_parser_hook_state != parser_hook_state ||
+        g_runtime_parser_errors != parser_error_total;
+    g_runtime_parser_hook_state = std::move(parser_hook_state);
+    g_runtime_parser_errors = parser_error_total;
     g_runtime_counts = summary;
     g_runtime_hook_calls = hook_calls;
     g_runtime_mod_resource_calls = mod_resource_calls;
@@ -884,416 +1819,403 @@ bool read_resource_api_status() {
     return changed;
 }
 
-void draw_fill(HDC dc, const RECT& rect, COLORREF color, int radius = 8) {
-    HBRUSH brush = CreateSolidBrush(color);
-    HPEN pen = CreatePen(PS_SOLID, 1, color);
-    HGDIOBJ old_brush = SelectObject(dc, brush);
-    HGDIOBJ old_pen = SelectObject(dc, pen);
-    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
-    SelectObject(dc, old_brush);
-    SelectObject(dc, old_pen);
-    DeleteObject(brush);
-    DeleteObject(pen);
-}
-
-void draw_text(HDC dc, const std::wstring& text, RECT rect, COLORREF color,
-               int font_height, int weight, UINT flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS) {
-    HFONT font = CreateFontW(-font_height, 0, 0, 0, weight, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    HGDIOBJ old_font = SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, color);
-    DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &rect, flags);
-    SelectObject(dc, old_font);
-    DeleteObject(font);
-}
-
-RECT badge_rect(int width) {
-    const int badge_width = std::min(kBadgeWidth, width);
-    return {width - badge_width, 0, width, kBadgeHeight};
-}
-
-RECT panel_rect(int width, int height) {
-    return {0, kBadgeHeight + kPanelGap, width, height};
-}
-
-int tracked_row_count() {
-    return static_cast<int>(g_mods.size() + g_resources.size());
-}
-
-int visible_status_rows(const RECT& panel) {
-    const int row_top = panel.top + 82;
-    const int footer_top = panel.bottom - 54;
-    return std::max(0, (footer_top - row_top) / kResourceRowHeight);
-}
-
-void draw_overlay(HDC dc, int width, int height) {
-    std::lock_guard<std::mutex> guard(g_state_mutex);
-    RECT all{0, 0, width, height};
-    HBRUSH background = CreateSolidBrush(RGB(18, 27, 43));
-    FillRect(dc, &all, background);
-    DeleteObject(background);
-
-    const RECT badge = badge_rect(width);
-    draw_fill(dc, badge, RGB(24, 34, 53), 9);
-    RECT badge_label{badge.left + 14, badge.top + 2, badge.right - 84, badge.bottom - 2};
-    draw_text(dc, L"MOD LIST", badge_label, RGB(223, 232, 245), 17, FW_SEMIBOLD);
-    RECT count_rect{badge.right - 78, badge.top + 2, badge.right - 12, badge.bottom - 2};
-    const std::wstring count = g_mod_data_valid ? std::to_wstring(g_mods.size()) : L"?";
-    draw_text(dc, L"MODS " + count, count_rect, RGB(99, 218, 204), 14, FW_BOLD,
-              DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-
-    if (!g_panel_open) return;
-    const RECT panel = panel_rect(width, height);
-    draw_fill(dc, panel, RGB(24, 34, 53), 11);
-    RECT title{panel.left + 18, panel.top + 10, panel.right - 58, panel.top + 42};
-    draw_text(dc, L"MOD TRACKING", title, RGB(243, 247, 252), 21, FW_BOLD);
-    RECT close{panel.right - 44, panel.top + 8, panel.right - 10, panel.top + 42};
-    draw_fill(dc, close, RGB(42, 56, 79), 7);
-    draw_text(dc, L"X", close, RGB(220, 228, 239), 15, FW_BOLD);
-
-    std::wstring subtitle;
-    COLORREF subtitle_color = RGB(161, 178, 199);
-    if (!g_mod_data_valid) {
-        subtitle = L"Mod session information is unavailable";
-    } else if (!g_runtime_status_valid) {
-        subtitle = L"Waiting for the game's resource API...";
-        subtitle_color = RGB(235, 190, 111);
-    } else if (g_runtime_state == "UNSUPPORTED_BUILD") {
-        subtitle = L"Resource API does not support this game executable";
-        subtitle_color = RGB(235, 190, 111);
-    } else if (g_runtime_state == "HOOK_FAILED") {
-        subtitle = L"Resource API hook failed; archive contents remain verified";
-        subtitle_color = RGB(235, 190, 111);
-    } else {
-        subtitle = L"Resource API active | read ok " + std::to_wstring(g_runtime_counts.confirmed) +
-            L" | read errors " + std::to_wstring(g_runtime_counts.errors) +
-            L" | not requested " + std::to_wstring(g_runtime_counts.pending) + L" / " +
-            std::to_wstring(g_runtime_counts.total) + L" | mod resource calls " +
-            std::to_wstring(g_runtime_mod_resource_calls);
-        if (g_runtime_counts.errors > 0) subtitle_color = RGB(255, 126, 126);
-        else if (g_runtime_counts.pending > 0) subtitle_color = RGB(235, 190, 111);
-        else subtitle_color = RGB(119, 220, 165);
+std::string to_utf8_lossy(const std::wstring& value) {
+    std::string output;
+    if (wide_to_utf8(value, output)) return output;
+    output.reserve(value.size());
+    for (wchar_t character : value) {
+        output.push_back(character >= 32 && character < 127 ? static_cast<char>(character) : '?');
     }
-    RECT subtitle_rect{panel.left + 18, panel.top + 46, panel.right - 14, panel.top + 72};
-    draw_text(dc, subtitle, subtitle_rect, subtitle_color, 13, FW_NORMAL);
-
-    const int row_top = panel.top + 82;
-    const int footer_top = panel.bottom - 54;
-    const int row_count = tracked_row_count();
-    const int rows_visible = visible_status_rows(panel);
-    if (g_mod_data_valid && row_count == 0) {
-        RECT empty_rect{panel.left + 18, row_top, panel.right - 16, footer_top};
-        draw_text(dc, L"No active mods for this session.", empty_rect,
-            RGB(224, 231, 241), 15, FW_NORMAL, DT_LEFT | DT_TOP | DT_WORDBREAK);
-    } else if (g_mod_data_valid) {
-        const int maximum = std::max(0, row_count - rows_visible);
-        g_scroll_offset = std::clamp(g_scroll_offset, 0, maximum);
-        const int end = std::min(row_count, g_scroll_offset + rows_visible);
-        int y = row_top;
-        for (int index = g_scroll_offset; index < end; ++index, y += kResourceRowHeight) {
-            RECT row{panel.left + 10, y, panel.right - 10, y + 44};
-            if (index < static_cast<int>(g_mods.size())) {
-                const ActiveMod& mod = g_mods[static_cast<size_t>(index)];
-                draw_fill(dc, row, RGB(39, 53, 76), 7);
-                RECT name_rect{row.left + 12, row.top + 2, row.right - 10, row.top + 22};
-                draw_text(dc, mod.name + L" [" + mod.id + L"]", name_rect,
-                    RGB(243, 247, 252), 13, FW_SEMIBOLD);
-                RECT detail_rect{row.left + 12, row.top + 22, row.right - 10, row.bottom - 2};
-                std::wstring details;
-                COLORREF detail_color = RGB(161, 178, 199);
-                if (!g_runtime_status_valid) {
-                    details = L"loaded in active data.pack; waiting for resource API";
-                } else if (g_runtime_state != "ACTIVE") {
-                    details = L"loaded in active data.pack; runtime resource API unavailable";
-                } else if (mod.overrides == 0) {
-                    details = L"active mod tracked; no effective resource overrides";
-                } else {
-                    details = L"loaded in active data.pack: " + std::to_wstring(mod.overrides) +
-                        L" | game read ok " + std::to_wstring(mod.confirmed) +
-                        L" | read errors " + std::to_wstring(mod.errors) +
-                        L" | not requested " + std::to_wstring(mod.pending);
-                    if (mod.errors > 0) detail_color = RGB(255, 126, 126);
-                    else if (mod.pending > 0) detail_color = RGB(235, 190, 111);
-                    else detail_color = RGB(119, 220, 165);
-                }
-                draw_text(dc, details, detail_rect, detail_color, 11, FW_NORMAL);
-            } else {
-                const ActiveResource& resource = g_resources[static_cast<size_t>(index) - g_mods.size()];
-                draw_fill(dc, row, RGB(32, 45, 67), 7);
-                RECT path_rect{row.left + 12, row.top + 2, row.right - 10, row.top + 22};
-                draw_text(dc, resource.path, path_rect, RGB(243, 247, 252), 13, FW_SEMIBOLD);
-                RECT detail_rect{row.left + 12, row.top + 22, row.right - 10, row.bottom - 2};
-                std::wstring details = resource.mod + L" [" + resource.mod_id + L"] | ";
-                COLORREF detail_color = RGB(161, 178, 199);
-                if (!g_runtime_status_valid) {
-                    details += L"loaded in active data.pack; waiting for resource API";
-                } else if (g_runtime_state != "ACTIVE") {
-                    details += L"loaded in active data.pack; runtime resource API unavailable";
-                } else if (resource.state == "READ_OK") {
-                    details += L"loaded in active data.pack; game resource read succeeded";
-                    detail_color = RGB(119, 220, 165);
-                } else if (resource.state == "READ_ERROR") {
-                    details += L"loaded in active data.pack; game resource read failed";
-                    detail_color = RGB(255, 126, 126);
-                } else if (resource.state == "READ_OK_WITH_ERRORS") {
-                    details += L"loaded in active data.pack; reads both succeeded and failed";
-                    detail_color = RGB(235, 190, 111);
-                } else {
-                    details += L"loaded in active data.pack; not requested by the game yet";
-                }
-                details += L" | attempts " + std::to_wstring(resource.attempts) +
-                    L" (ok " + std::to_wstring(resource.successes) +
-                    L", errors " + std::to_wstring(resource.failures) + L")";
-                draw_text(dc, details, detail_rect, detail_color, 11, FW_NORMAL);
-            }
-        }
-    }
-
-    RECT footer{panel.left + 14, footer_top, panel.right - 12, panel.bottom - 10};
-    draw_text(dc, L"Archive hashes were verified before launch; runtime results come from the game's resource API.",
-        footer, RGB(128, 151, 176), 11, FW_NORMAL, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+    return output;
 }
 
-void render_overlay(HWND window) {
-    RECT client{};
-    if (!GetClientRect(window, &client)) return;
-    const int width = client.right - client.left;
-    const int height = client.bottom - client.top;
-    if (width <= 0 || height <= 0) return;
-    InvalidateRect(window, nullptr, TRUE);
-    UpdateWindow(window);
-}
-
-void update_overlay_bounds(HWND window) {
-    HWND parent = GetWindow(window, GW_OWNER);
-    if (!parent || !IsWindow(parent)) return;
-    RECT target{};
-    GetClientRect(parent, &target);
-    RECT current{};
-    GetWindowRect(window, &current);
-    const int owner_width = target.right - target.left;
-    const int owner_height = target.bottom - target.top;
-    if (owner_width <= 0 || owner_height <= 0) return;
-    POINT origin{0, 0};
-    ClientToScreen(parent, &origin);
-    const int width = g_panel_open ? kPanelWidth : kBadgeWidth;
-    const int desired_panel_height = 164 + std::min(tracked_row_count(), 7) * kResourceRowHeight;
-    const int maximum_panel_height = std::max(190, owner_height - kBadgeHeight - kPanelGap - 18);
-    const int panel_height = std::max(190, std::min(desired_panel_height, maximum_panel_height));
-    const int height = g_panel_open ? kBadgeHeight + kPanelGap + panel_height : kBadgeHeight;
-    const int x = origin.x + owner_width - width - 18;
-    const int y = origin.y + 18;
-    if (current.left != x || current.top != y ||
-        current.right - current.left != width || current.bottom - current.top != height) {
-        SetWindowPos(window, HWND_TOP, x, y, width, height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        render_overlay(window);
-    }
-    HWND foreground = GetForegroundWindow();
-    DWORD foreground_process = 0;
-    if (foreground) GetWindowThreadProcessId(foreground, &foreground_process);
-    const bool game_active = foreground == parent || IsChild(parent, foreground) ||
-        foreground_process == GetCurrentProcessId();
-    if (IsIconic(parent) || !game_active) {
-        if (IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
-    } else if (!IsWindowVisible(window)) {
-        ShowWindow(window, SW_SHOWNA);
-        render_overlay(window);
-    }
-}
-
-LRESULT CALLBACK overlay_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
-    switch (message) {
-    case WM_CREATE:
-        log_line("INFO", "badge window received WM_CREATE");
-        if (!RegisterHotKey(window, 1, MOD_CONTROL | MOD_NOREPEAT, VK_F10))
-            log_line("WARN", "Ctrl+F10 hotkey registration failed (%lu)", GetLastError());
-        SetTimer(window, 1, 250, nullptr);
-        return 0;
-    case WM_PAINT: {
-        PAINTSTRUCT paint{};
-        HDC dc = BeginPaint(window, &paint);
-        RECT client{};
-        GetClientRect(window, &client);
-        draw_overlay(dc, client.right - client.left, client.bottom - client.top);
-        EndPaint(window, &paint);
-        return 0;
-    }
-    case WM_TIMER:
-        if (read_resource_api_status()) render_overlay(window);
-        update_overlay_bounds(window);
-        return 0;
-    case WM_HOTKEY:
-        if (wparam == 1) {
-            g_panel_open = !g_panel_open;
-            update_overlay_bounds(window);
-            render_overlay(window);
-        }
-        return 0;
-    case WM_LBUTTONUP: {
-        const int x = GET_X_LPARAM(lparam);
-        const int y = GET_Y_LPARAM(lparam);
-        RECT client{};
-        GetClientRect(window, &client);
-        const RECT badge = badge_rect(client.right);
-        if (x >= badge.left && x < badge.right && y >= badge.top && y < badge.bottom) {
-            g_panel_open = !g_panel_open;
-            update_overlay_bounds(window);
-            render_overlay(window);
-            return 0;
-        }
-        if (g_panel_open) {
-            const RECT panel = panel_rect(client.right, client.bottom);
-            const RECT close{panel.right - 48, panel.top + 10, panel.right - 12, panel.top + 46};
-            if (x >= close.left && x < close.right && y >= close.top && y < close.bottom) {
-                g_panel_open = false;
-                update_overlay_bounds(window);
-                render_overlay(window);
-            }
-        }
-        return 0;
-    }
-    case WM_MOUSEWHEEL:
-        if (g_panel_open) {
-            const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
-            g_scroll_offset = std::max(0, g_scroll_offset - delta / WHEEL_DELTA);
-            render_overlay(window);
-        }
-        return 0;
-    case WM_ERASEBKGND:
-        return 1;
-    case WM_DESTROY:
-        KillTimer(window, 1);
-        UnregisterHotKey(window, 1);
-        PostQuitMessage(0);
-        return 0;
-    default:
-        return DefWindowProcW(window, message, wparam, lparam);
-    }
-}
-
-struct GameWindowSearch {
-    DWORD process_id;
-    HWND best_window;
-    long long best_area;
+struct LiveResourceSnapshot {
+    ActiveResource resource;
+    bool has_event = false;
+    RuntimeEvent latest_event;
 };
 
-BOOL CALLBACK find_game_window_callback(HWND window, LPARAM parameter) {
-    auto* search = reinterpret_cast<GameWindowSearch*>(parameter);
-    DWORD process_id = 0;
-    if (!search || !IsWindowVisible(window) || GetWindow(window, GW_OWNER) ||
-        GetWindowThreadProcessId(window, &process_id) == 0 || process_id != search->process_id) {
-        return TRUE;
-    }
-    const LONG_PTR extended_style = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    if ((extended_style & WS_EX_TOOLWINDOW) != 0) return TRUE;
+struct LiveUiSnapshot {
+    bool mod_data_valid = false;
+    std::string api_state;
+    std::string parser_hook_state;
+    std::string overlay_mode;
+    unsigned long long mod_resource_calls = 0;
+    RuntimeCounts counts;
+    unsigned int parser_errors_total = 0;
+    std::vector<ActiveMod> mods;
+    std::vector<LiveResourceSnapshot> resources;
+};
 
-    RECT bounds{};
-    if (!GetWindowRect(window, &bounds)) return TRUE;
-    const long long width = bounds.right - bounds.left;
-    const long long height = bounds.bottom - bounds.top;
-    if (width < 160 || height < 100) return TRUE;
-    const long long area = width * height;
-    if (area > search->best_area) {
-        search->best_window = window;
-        search->best_area = area;
+const RuntimeEvent* latest_resource_event_locked(const ActiveResource& resource) {
+    for (auto event = g_api_events.rbegin(); event != g_api_events.rend(); ++event) {
+        if (event->path == resource.path && event->mod_id == resource.mod_id &&
+            event->mod == resource.mod) return &*event;
     }
-    return TRUE;
+    return nullptr;
 }
 
-HWND find_game_window() {
-    GameWindowSearch search{GetCurrentProcessId(), nullptr, 0};
-    EnumWindows(find_game_window_callback, reinterpret_cast<LPARAM>(&search));
-    return search.best_window;
+std::wstring runtime_event_text(const RuntimeEvent* event) {
+    if (!event) return L"No runtime event recorded for this resource yet";
+
+    const auto widen = [](const std::string& value) {
+        std::wstring converted;
+        if (!utf8_to_wide(value, converted)) converted = L"?";
+        return converted;
+    };
+    std::wstring text = L"#" + std::to_wstring(event->sequence) + L" " + widen(event->type) +
+        L" | " + widen(event->result) + L" / " + widen(event->source) + L" | " +
+        std::to_wstring(event->bytes) + L" B | t+" +
+        std::to_wstring(event->elapsed_ms / 1000) + L"s";
+    if (!event->detail.empty()) {
+        std::wstring detail = widen(event->detail);
+        for (wchar_t& character : detail) {
+            if (character < 32) character = L' ';
+        }
+        text += L" | " + detail;
+    }
+    return text;
 }
 
-DWORD WINAPI overlay_thread(void*) {
-    log_line("INFO", "overlay window thread started");
-    HWND parent = nullptr;
-    for (int attempt = 0; attempt < 200 && !parent; ++attempt) {
-        parent = find_game_window();
-        if (!parent) Sleep(100);
-    }
-    if (parent) log_line("INFO", "overlay worker found game window %p", parent);
-    if (!parent || !IsWindow(parent)) {
-        log_line("WARN", "game window was not available for the mod list overlay");
-        return 1;
-    }
+COLORREF runtime_event_color(const RuntimeEvent* event) {
+    if (!event) return RGB(128, 151, 176);
+    if (event->result == "OVERRIDDEN" || event->result == "READ_OK")
+        return RGB(119, 220, 165);
+    if (event->result == "FALLBACK") return RGB(235, 190, 111);
+    if (event->result == "READ_ERROR" || event->result == "ERROR")
+        return RGB(255, 126, 126);
+    return RGB(161, 178, 199);
+}
 
-    const wchar_t* class_name = L"DirtTownModListOverlayWindow";
-    WNDCLASSEXW window_class{};
-    window_class.cbSize = sizeof(window_class);
-    window_class.lpfnWndProc = overlay_window_proc;
-    window_class.hInstance = g_module;
-    window_class.lpszClassName = class_name;
-    if (!RegisterClassExW(&window_class) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-        log_line("ERROR", "RegisterClassExW failed (%lu)", GetLastError());
-        return 2;
+LiveUiSnapshot capture_live_ui_snapshot() {
+    LiveUiSnapshot snapshot;
+    snapshot.mod_resource_calls = g_mod_resource_open_calls.load(std::memory_order_acquire);
+    std::lock_guard<std::mutex> guard(g_state_mutex);
+    snapshot.mod_data_valid = g_mod_data_valid;
+    snapshot.api_state = g_resource_api_state;
+    snapshot.parser_hook_state = g_parser_hook_state;
+    snapshot.overlay_mode = g_overlay_mode;
+    snapshot.mods = g_mods;
+    for (ActiveMod& mod : snapshot.mods) {
+        mod.confirmed = 0;
+        mod.errors = 0;
+        mod.pending = 0;
+        mod.observed = 0;
+        mod.parser_errors = 0;
     }
-    log_line("INFO", "overlay window class registered");
+    snapshot.resources.reserve(g_resources.size());
+    for (const ActiveResource& resource : g_resources) {
+        LiveResourceSnapshot entry;
+        entry.resource = resource;
+        if (const RuntimeEvent* latest = latest_resource_event_locked(resource)) {
+            entry.has_event = true;
+            entry.latest_event = *latest;
+        }
+        snapshot.resources.push_back(std::move(entry));
 
-    log_line("INFO", "creating mod list badge for game window %p", parent);
-    SetLastError(ERROR_SUCCESS);
-    HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        class_name, L"Dirt Town Mod List", WS_POPUP | WS_VISIBLE,
-        0, 0, kBadgeWidth, kBadgeHeight, parent, nullptr, g_module, nullptr);
-    if (!window) {
-        const DWORD error = GetLastError();
-        log_line("ERROR", "CreateWindowExW for mod list failed (%lu)", error);
-        UnregisterClassW(class_name, g_module);
-        return 3;
-    }
-    log_line("INFO", "badge window created");
-    update_overlay_bounds(window);
-    render_overlay(window);
-    log_line("INFO", "mod list overlay attached to game window");
+        ++snapshot.counts.total;
+        if (resource.successes) ++snapshot.counts.confirmed;
+        if (resource.failures) ++snapshot.counts.errors;
+        if (!resource.attempts) ++snapshot.counts.pending;
+        else ++snapshot.counts.observed;
+        snapshot.parser_errors_total += resource.parser_errors;
 
-    MSG message{};
-    int result = 0;
-    while ((result = GetMessageW(&message, nullptr, 0, 0)) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+        const auto mod = std::find_if(snapshot.mods.begin(), snapshot.mods.end(),
+            [&resource](const ActiveMod& item) {
+                return item.name == resource.mod && item.id == resource.mod_id;
+            });
+        if (mod != snapshot.mods.end()) {
+            if (resource.successes) ++mod->confirmed;
+            if (resource.failures) ++mod->errors;
+            if (!resource.attempts) ++mod->pending;
+            else ++mod->observed;
+            mod->parser_errors += resource.parser_errors;
+        }
     }
-    if (IsWindow(window)) DestroyWindow(window);
-    UnregisterClassW(class_name, g_module);
-    return result < 0 ? 4 : 0;
+    return snapshot;
+}
+
+bool snapshot_resource_matches_filter(const LiveUiSnapshot& snapshot, const ActiveResource& resource, int filter) {
+    if (filter != 0 && snapshot.api_state != "ACTIVE") return false;
+    switch (filter) {
+    case 1: return resource.state == "READ_ERROR" || resource.state == "READ_OK_WITH_ERRORS" ||
+        resource.parser_errors > 0;
+    case 2: return resource.state == "NOT_ACCESSED";
+    case 3: return resource.state == "READ_OK" || resource.state == "READ_OK_WITH_ERRORS";
+    default: return true;
+    }
+}
+
+bool snapshot_mod_matches_filter(const LiveUiSnapshot& snapshot, const ActiveMod& mod, int filter) {
+    if (filter != 0 && snapshot.api_state != "ACTIVE") return false;
+    switch (filter) {
+    case 1: return mod.errors > 0 || mod.parser_errors > 0;
+    case 2: return mod.pending > 0;
+    case 3: return mod.confirmed > 0;
+    default: return true;
+    }
+}
+
+std::vector<int> filtered_snapshot_rows(const LiveUiSnapshot& snapshot, int filter) {
+    std::vector<int> rows;
+    for (size_t mod_index = 0; mod_index < snapshot.mods.size(); ++mod_index) {
+        const ActiveMod& mod = snapshot.mods[mod_index];
+        if (snapshot_mod_matches_filter(snapshot, mod, filter)) {
+            rows.push_back(static_cast<int>(mod_index));
+        }
+        for (size_t resource_index = 0; resource_index < snapshot.resources.size(); ++resource_index) {
+            const ActiveResource& resource = snapshot.resources[resource_index].resource;
+            if (resource.mod_id == mod.id && resource.mod == mod.name &&
+                snapshot_resource_matches_filter(snapshot, resource, filter)) {
+                rows.push_back(static_cast<int>(snapshot.mods.size() + resource_index));
+            }
+        }
+    }
+    return rows;
+}
+
+void draw_wrapped_line(int font_style, const std::string& text, float wrap_width,
+                       uint32_t color, float bottom_gap) {
+    const ImVec2 cursor = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const ImVec2 measured = unpack_vec2(g_ui.measure_text(font_style, text.c_str(), wrap_width));
+    g_ui.draw_text(font_style, pack_vec2(cursor), text.c_str(), wrap_width, color);
+    const ImVec2 advance{std::max(1.0f, wrap_width), std::max(12.0f, measured.y) + bottom_gap};
+    g_ui.dummy(&advance);
+}
+
+void render_native_mods_panel() {
+    try {
+        const uint32_t flags = g_ui.settings_setup();
+        const bool visible = g_ui.imgui_begin("mods##modloader.mods_panel", nullptr, static_cast<int>(flags));
+        if (visible) {
+            alignas(16) unsigned char frame_state[128]{};
+            g_ui.panel_frame_begin(frame_state, 0, 0.6f, true, false);
+
+            const LiveUiSnapshot snapshot = capture_live_ui_snapshot();
+            const ImVec2 avail = unpack_vec2(g_ui.get_content_region_avail());
+            const float avail_w = std::max(260.0f, avail.x);
+            const float font_sz = std::max(12.0f, g_ui.get_font_size());
+            const ImVec2 header_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+
+            const std::string mode_label = snapshot.overlay_mode == "DYNAMIC" ? "DYNAMIC OVERLAY" : "ARCHIVE MODE";
+            const std::string header_sub = snapshot.mod_data_valid
+                ? (mode_label + " | " + std::to_string(snapshot.mods.size()) + " MODS")
+                : "SESSION UNAVAILABLE";
+            g_ui.panel_header("MODS", avail_w, header_sub.c_str(), 0, font_sz * 1.4f, 4);
+            const ImVec2 after_header = unpack_vec2(g_ui.get_cursor_screen_pos());
+
+            const ImVec2 close_pos{header_pos.x + avail_w - font_sz * 1.35f, header_pos.y};
+            g_ui.set_cursor_screen_pos(&close_pos);
+            if (g_ui.close_button("close##modloader.mods_close")) {
+                g_panel_open = false;
+            }
+            g_ui.set_cursor_screen_pos(&after_header);
+
+            std::string subtitle;
+            uint32_t subtitle_color = im_col32(161, 178, 199);
+            if (!snapshot.mod_data_valid) {
+                subtitle = "Mod session information is unavailable.";
+            } else if (snapshot.api_state == "UNSUPPORTED_BUILD") {
+                subtitle = "Resource API does not support this game executable.";
+                subtitle_color = im_col32(235, 190, 111);
+            } else if (snapshot.api_state != "ACTIVE") {
+                subtitle = "Resource API unavailable (" + snapshot.api_state + ").";
+                subtitle_color = im_col32(235, 190, 111);
+            } else {
+                subtitle = "API active | read OK " + std::to_string(snapshot.counts.confirmed) +
+                    " | errors " + std::to_string(snapshot.counts.errors) +
+                    " | pending " + std::to_string(snapshot.counts.pending) + "/" +
+                    std::to_string(snapshot.counts.total) + " | mod calls " +
+                    std::to_string(snapshot.mod_resource_calls) + " | parser errors " +
+                    std::to_string(snapshot.parser_errors_total);
+                if (snapshot.counts.errors > 0 || snapshot.parser_errors_total > 0)
+                    subtitle_color = im_col32(255, 126, 126);
+                else if (snapshot.counts.pending > 0)
+                    subtitle_color = im_col32(235, 190, 111);
+                else
+                    subtitle_color = im_col32(119, 220, 165);
+            }
+            draw_wrapped_line(4, subtitle, avail_w, subtitle_color, font_sz * 0.45f);
+
+            const int theme_kind = g_ui.panel_theme_kind();
+            static constexpr const char* kFilterLabels[4] = {
+                "all##modloader.filter_all",
+                "errors##modloader.filter_errors",
+                "not used##modloader.filter_pending",
+                "read ok##modloader.filter_ok",
+            };
+            for (int index = 0; index < 4; ++index) {
+                if (index > 0) g_menu_same_line(0.0f, font_sz * 0.35f);
+                if (g_game_menu_button(kFilterLabels[index], theme_kind, g_status_filter == index, 0.92f, nullptr)) {
+                    g_status_filter = index;
+                }
+            }
+
+            const ImVec2 filter_gap{avail_w, font_sz * 0.45f};
+            g_ui.dummy(&filter_gap);
+
+            const float list_height = std::clamp(font_sz * 17.5f, 220.0f, 440.0f);
+            const ImVec2 child_size{avail_w, list_height};
+            if (g_ui.begin_child("##modloader.mods_scroll", &child_size, 0, 0)) {
+                const ImVec2 inner_avail = unpack_vec2(g_ui.get_content_region_avail());
+                const float card_w = std::max(220.0f, inner_avail.x - 4.0f);
+                const float pad_x = font_sz * 0.55f;
+                const float pad_y = font_sz * 0.35f;
+                const float text_w = std::max(140.0f, card_w - pad_x * 2.0f);
+                const float line_gap = font_sz * 0.16f;
+                void* const draw_list = g_ui.get_window_draw_list();
+
+                const std::vector<int> rows = filtered_snapshot_rows(snapshot, g_status_filter);
+                if (!snapshot.mod_data_valid) {
+                    draw_wrapped_line(2, "No active mod session loaded.", text_w, im_col32(224, 231, 241), font_sz * 0.3f);
+                } else if (rows.empty()) {
+                    const char* empty_msg = (snapshot.mods.empty() && snapshot.resources.empty())
+                        ? "No active mods for this session."
+                        : "No resources match this status filter.";
+                    draw_wrapped_line(2, empty_msg, text_w, im_col32(224, 231, 241), font_sz * 0.3f);
+                } else {
+                    const std::string source_label = snapshot.overlay_mode == "DYNAMIC" ? "mods/" : "data.pack";
+                    for (const int row_index : rows) {
+                        const ImVec2 card_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+                        if (row_index < static_cast<int>(snapshot.mods.size())) {
+                            const ActiveMod& mod = snapshot.mods[static_cast<size_t>(row_index)];
+                            const std::string title = to_utf8_lossy(mod.name) + " [" + to_utf8_lossy(mod.id) + "]";
+                            std::string details;
+                            uint32_t detail_color = im_col32(161, 178, 199);
+                            if (snapshot.api_state != "ACTIVE") {
+                                details = source_label + " | resource API unavailable";
+                            } else if (mod.overrides == 0) {
+                                details = "No winning resource overrides";
+                            } else {
+                                details = source_label + " | overrides " + std::to_string(mod.overrides) +
+                                    " | read OK " + std::to_string(mod.confirmed) +
+                                    " | read errors " + std::to_string(mod.errors) +
+                                    " | not requested " + std::to_string(mod.pending) +
+                                    " | parser errors " + std::to_string(mod.parser_errors);
+                                if (mod.errors > 0 || mod.parser_errors > 0) detail_color = im_col32(255, 126, 126);
+                                else if (mod.pending > 0) detail_color = im_col32(235, 190, 111);
+                                else detail_color = im_col32(119, 220, 165);
+                            }
+                            const float h1 = std::max(14.0f, unpack_vec2(g_ui.measure_text(2, title.c_str(), text_w)).y);
+                            const float h2 = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, details.c_str(), text_w)).y);
+                            const float card_h = pad_y * 2.0f + h1 + line_gap + h2;
+                            const ImVec2 rect_min{card_pos.x, card_pos.y};
+                            const ImVec2 rect_max{card_pos.x + card_w, card_pos.y + card_h};
+                            g_ui.add_rect_filled(draw_list, &rect_min, &rect_max, im_col32(39, 53, 76, 195), 6.0f, 0);
+                            g_ui.draw_text(2, pack_vec2({card_pos.x + pad_x, card_pos.y + pad_y}),
+                                           title.c_str(), text_w, im_col32(243, 247, 252));
+                            g_ui.draw_text(4, pack_vec2({card_pos.x + pad_x, card_pos.y + pad_y + h1 + line_gap}),
+                                           details.c_str(), text_w, detail_color);
+                            const ImVec2 step{card_w, card_h + font_sz * 0.25f};
+                            g_ui.dummy(&step);
+                        } else {
+                            const LiveResourceSnapshot& entry = snapshot.resources[
+                                static_cast<size_t>(row_index) - snapshot.mods.size()];
+                            const ActiveResource& resource = entry.resource;
+                            const std::string path_text = to_utf8_lossy(resource.path);
+                            std::string details;
+                            uint32_t detail_color = im_col32(161, 178, 199);
+                            if (snapshot.api_state != "ACTIVE") {
+                                details = "Resource API unavailable for this build or session";
+                            } else if (resource.state == "READ_OK") {
+                                details = "READ_OK";
+                                detail_color = im_col32(119, 220, 165);
+                            } else if (resource.state == "READ_ERROR") {
+                                details = "READ_ERROR";
+                                detail_color = im_col32(255, 126, 126);
+                            } else if (resource.state == "READ_OK_WITH_ERRORS") {
+                                details = "READ_OK_WITH_ERRORS";
+                                detail_color = im_col32(235, 190, 111);
+                            } else {
+                                details = "NOT_ACCESSED";
+                                detail_color = im_col32(235, 190, 111);
+                            }
+                            details += " | attempts " + std::to_string(resource.attempts) +
+                                " (ok " + std::to_string(resource.successes) +
+                                ", errors " + std::to_string(resource.failures) + ") | parser " +
+                                std::to_string(resource.parser_errors);
+                            if (resource.parser_errors > 0) detail_color = im_col32(255, 126, 126);
+
+                            const RuntimeEvent* latest = entry.has_event ? &entry.latest_event : nullptr;
+                            const std::string event_line = to_utf8_lossy(runtime_event_text(latest));
+                            const uint32_t event_color = colorref_to_imcol32(runtime_event_color(latest));
+
+                            const float indent = font_sz * 0.45f;
+                            const float res_card_w = std::max(180.0f, card_w - indent);
+                            const float res_text_w = std::max(120.0f, res_card_w - pad_x * 2.0f);
+                            const float h1 = std::max(13.0f, unpack_vec2(g_ui.measure_text(2, path_text.c_str(), res_text_w)).y);
+                            const float h2 = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, details.c_str(), res_text_w)).y);
+                            const float h3 = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, event_line.c_str(), res_text_w)).y);
+                            const float card_h = pad_y * 2.0f + h1 + line_gap + h2 + line_gap + h3;
+
+                            const ImVec2 rect_min{card_pos.x + indent, card_pos.y};
+                            const ImVec2 rect_max{card_pos.x + indent + res_card_w, card_pos.y + card_h};
+                            g_ui.add_rect_filled(draw_list, &rect_min, &rect_max, im_col32(30, 42, 62, 175), 5.0f, 0);
+                            g_ui.draw_text(2, pack_vec2({rect_min.x + pad_x, rect_min.y + pad_y}),
+                                           path_text.c_str(), res_text_w, im_col32(236, 242, 250));
+                            g_ui.draw_text(4, pack_vec2({rect_min.x + pad_x, rect_min.y + pad_y + h1 + line_gap}),
+                                           details.c_str(), res_text_w, detail_color);
+                            g_ui.draw_text(4, pack_vec2({rect_min.x + pad_x, rect_min.y + pad_y + h1 + line_gap + h2 + line_gap}),
+                                           event_line.c_str(), res_text_w, event_color);
+                            const ImVec2 step{card_w, card_h + font_sz * 0.22f};
+                            g_ui.dummy(&step);
+                        }
+                    }
+                }
+            }
+            g_ui.end_child();
+
+            const ImVec2 footer_gap{avail_w, font_sz * 0.35f};
+            g_ui.dummy(&footer_gap);
+            const char* footer = snapshot.parser_hook_state == "ACTIVE"
+                ? "DirtTown ModLoader v" MODLOADER_VERSION " | Matching fatal diagnostics link to modded files; no report is not parser proof."
+                : "DirtTown ModLoader v" MODLOADER_VERSION " | Parser diagnostics are unavailable for this build or hook session.";
+            g_ui.panel_footer(footer);
+
+            g_ui.panel_frame_end(frame_state);
+        }
+        g_ui.imgui_end();
+    } catch (...) {
+        g_panel_open = false;
+    }
 }
 
 DWORD WINAPI hook_thread(void*) {
     if (!read_session_metadata()) {
-        log_line("ERROR", "active-mods.tsv is missing or invalid; overlay will not be installed");
+        log_line("ERROR", "active-mods.tsv is missing or invalid; hook will not be installed");
         return 1;
     }
     g_resource_status_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!g_resource_status_event) {
-        g_runtime_state = "HOOK_FAILED";
+        g_resource_api_state = "HOOK_FAILED";
         log_line("ERROR", "could not create resource API status event (%lu)", GetLastError());
     } else {
         install_resource_api();
     }
-    g_resource_status_dirty.store(true, std::memory_order_relaxed);
+    if (g_resource_api_state == "ACTIVE") {
+        install_parser_diagnostic_hook();
+        if (g_native_menu_requested && install_native_menu()) {
+            g_native_menu_active.store(true, std::memory_order_release);
+        }
+    } else {
+        g_parser_hook_state = g_resource_api_state == "UNSUPPORTED_BUILD" ? "UNSUPPORTED_BUILD" : "HOOK_FAILED";
+    }
+    g_resource_status_dirty.store(true, std::memory_order_release);
     HANDLE status_thread = CreateThread(nullptr, 0, resource_status_writer_thread, nullptr, 0, nullptr);
     if (!status_thread) {
-        g_runtime_state = "HOOK_FAILED";
+        g_resource_api_state = "HOOK_FAILED";
         log_line("ERROR", "could not start resource API status writer (%lu)", GetLastError());
     } else {
         CloseHandle(status_thread);
         if (g_resource_status_event) SetEvent(g_resource_status_event);
     }
     if (write_hook_ready(g_module_directory)) {
-        log_line("INFO", "hook handshake ready (session=%s, pid=%lu, resource API=%s)",
-                 g_session_id.c_str(), GetCurrentProcessId(), g_runtime_state.c_str());
+        log_line("INFO", "hook handshake ready (session=%s, pid=%lu, resource API=%s, native menu=%s)",
+                 g_session_id.c_str(), GetCurrentProcessId(), g_resource_api_state.c_str(),
+                 g_native_menu_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE");
     } else {
         log_line("WARN", "hook handshake file could not be written (session=%s)", g_session_id.c_str());
     }
-    HANDLE ui_thread = CreateThread(nullptr, 0, overlay_thread, nullptr, 0, nullptr);
-    if (!ui_thread) {
-        log_line("ERROR", "could not start overlay window thread (%lu)", GetLastError());
-        return 3;
-    }
-    CloseHandle(ui_thread);
     return 0;
 }
 

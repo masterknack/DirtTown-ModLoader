@@ -97,14 +97,34 @@ try {
         $objects += $object
     }
 
+    $versionMacro = "-DMODLOADER_VERSION_RAW=$version"
     $linkArguments = @(
-        '-shared', '-O2', '-std=c++20', '-static-libgcc', '-static-libstdc++',
-        '-D_WIN32_WINNT=0x0601', "-I$includeRoot",
+        '-shared', '-static', '-O2', '-std=c++20', '-static-libgcc', '-static-libstdc++',
+        '-D_WIN32_WINNT=0x0601', $versionMacro, "-I$includeRoot",
         (Join-Path $repoRoot 'hook\dirt_town_mod_overlay.cpp')
     )
     $linkArguments += $objects
-    $linkArguments += @('-luser32', '-lgdi32', '-lbcrypt', '-o', $dllOutput)
+    $linkArguments += @('-luser32', '-lbcrypt', '-o', $dllOutput)
     Invoke-Native $gpp.Source $linkArguments
+
+    $objdump = Get-Command objdump -ErrorAction SilentlyContinue
+    if (-not $objdump) { throw 'MinGW-w64 objdump must be available to verify hook DLL imports.' }
+    $dllImports = & $objdump.Source '-p' $dllOutput
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect hook DLL imports.' }
+    $runtimeImports = @($dllImports | Select-String 'DLL Name:\s*(libwinpthread-1|libstdc\+\+-6|libgcc_s_(seh|sjlj|dw2)-1)\.dll')
+    if ($runtimeImports.Count -gt 0) {
+        throw "Hook DLL depends on an unbundled MinGW runtime: $($runtimeImports -join ', ')"
+    }
+
+    $parserTestExe = Join-Path $buildRoot 'parser-capture-test.exe'
+    $parserTestArguments = @(
+        '-O2', '-std=c++20', '-D_WIN32_WINNT=0x0601', $versionMacro, "-I$includeRoot",
+        (Join-Path $repoRoot 'tests\parser_capture_test.cpp')
+    )
+    $parserTestArguments += $objects
+    $parserTestArguments += @('-luser32', '-lbcrypt', '-o', $parserTestExe)
+    Invoke-Native $gpp.Source $parserTestArguments
+    Invoke-Native $parserTestExe @()
 
     Invoke-Native $python @(
         '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--console',
@@ -113,6 +133,7 @@ try {
         '--specpath', (Join-Path $buildRoot 'pyinstaller-spec'),
         (Join-Path $repoRoot 'modloader.py')
     )
+    Invoke-Native (Join-Path $versionRoot 'modloader_dt.exe') @('--help')
 
     if ($Package) {
         $notesPath = Join-Path $buildRoot 'release-notes.md'
@@ -130,6 +151,7 @@ try {
         New-Item -ItemType Directory -Path (Join-Path $packageRoot 'src') -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $versionRoot 'modloader_dt.exe') -Destination $packageRoot
         Copy-Item -LiteralPath $dllOutput -Destination (Join-Path $packageRoot 'modloader')
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $packageRoot
         Copy-Item -LiteralPath (Join-Path $repoRoot 'hook\third_party\minhook\LICENSE.txt') -Destination (Join-Path $packageRoot 'MINHOOK-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination $packageRoot
         Copy-Item -LiteralPath (Join-Path $repoRoot 'CHANGELOG.md') -Destination $packageRoot
@@ -139,6 +161,10 @@ try {
         Compress-Archive -Path (Join-Path $packageRoot '*') -DestinationPath $archivePath -Force
         $sha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
         [IO.File]::WriteAllText("$archivePath.sha256", "$sha256  $(Split-Path $archivePath -Leaf)`n", [Text.UTF8Encoding]::new($false))
+        Invoke-Native $python @(
+            (Join-Path $repoRoot 'scripts\verify_release.py'), $archivePath,
+            '--checksum', "$archivePath.sha256"
+        )
         Copy-Item -LiteralPath $notesPath -Destination (Join-Path $versionRoot 'release-notes.md') -Force
         Write-Host "Release package: $archivePath"
     }

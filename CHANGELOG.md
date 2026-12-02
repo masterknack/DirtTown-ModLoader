@@ -4,6 +4,43 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-02
+
+### Added
+
+- Moved the in-game mod list into Dirt Town's native Dear ImGui **MODS** menu (styled like the game's Settings panel, removing the separate floating Win32 GDI badge and popup window). Enabled by default on the verified game build with fail-closed UI signature checks, safe fallback on unsupported builds, and `--no-native-menu` opt-out (`--native-menu` remains accepted).
+- Added `--dynamic-overlay` to override exact manifest-listed resource paths directly from `mods/` at resource-open time using the game's allocator (`GameByteString` inline and heap forms) without modifying or repacking `data.pack`, with SHA-256 re-verification and automatic `FALLBACK/PACK_FALLBACK` to `data.pack` when a source changes or cannot be applied.
+- Added a narrow parser diagnostic hook on the Universal CRT formatted-output path that captures `fatal:` messages naming an exact tracked mod resource and links them to that resource and owning mod.
+- Added `--mod-report [PATH]` to combine archive verification, hook handshake, per-resource read counts, runtime events, parser diagnostics, and native-menu press counts into `modloader/reports/mod-report-latest.json` (plus an optional copy path); a final report is automatically saved after normal sessions.
+- Added `--enable-mod NAME` and `--disable-mod NAME` to toggle mods in `mod.toml` while preserving other fields and comments.
+- Added `--create-profile NAME --mods ...` to create named profiles directly from installed mod folders.
+- Extended the session manifest to V4/V5 (`MODE`, dynamic source paths, `NATIVE_MENU`) and the local resource status API to V2/V3/V4 (`PARSER_HOOK`, `PARSER_ERROR`, `MODE`, bounded `EVENT` history with sequence/elapsed time/`EVENTS_DROPPED`, and `NATIVE_MENU` availability/press counts), while keeping Python readers compatible with V1–V3 status files and V3–V5 manifests.
+- Added status filtering (`All`, `Errors`, `Not used`, `Read OK`) and native scrolling to the in-game **MODS** panel, displaying the latest matching runtime event on each resource row.
+
+### Changed
+
+- Removed the separate Win32 GDI overlay window and `GDI32.dll` dependency; `dirt_town_mod_overlay.dll` now statically links MinGW runtimes and imports only `bcrypt.dll`, `KERNEL32.dll`, `msvcrt.dll`, and `USER32.dll`.
+- Reduced redundant `data.pack` SHA-256 hashing during archive launch and `--dynamic-overlay` startup by reusing the initial archive fingerprint with `stat()` stamp checks before Steam starts.
+- Shared the DIGP XOR key and translation tables between `pack_digp.py` and `unpack_digp.py`, and cached `kernel32` `WinDLL` bindings in `monitor.py`.
+
+### Fixed
+
+- Fixed an in-process race where the DLL UI timer could read back `resource-api.<PID>.tsv` from disk and overwrite newer live in-memory resource counts; the native panel now snapshots live state directly from memory under `g_state_mutex`.
+- Fixed atomic load/store ordering between `HOOK_CALLS` and `MOD_RESOURCE_CALLS` in the DLL status writer so `MOD_RESOURCE_CALLS` can never be published ahead of `HOOK_CALLS`.
+- Fixed 32-bit PID parsing in the C++ status validator to accept Windows PIDs above `1,000,000`.
+- Fixed 64-bit `HMODULE` truncation after `LoadLibraryW` injection in `hook_bridge.py` by confirming the loaded module handle via `EnumProcessModules`.
+- Injected the source version into the C++ hook DLL at compile time (`-DMODLOADER_VERSION_RAW`) from `scripts/build-release.ps1` so handshake versions stay synchronized with `modloader.py` and `hook_bridge.py`.
+
+### Tests and release checks
+
+- Added Python regression tests to GitHub Actions before building or publishing releases (80 unit tests covering dynamic overlays, fallback/source mutation, native menu manifests/status, parser diagnostics, unified reports, 64-bit module injection, and release verification).
+- Added a native C++ test harness (`tests/parser_capture_test.cpp`) executed during builds to test parser capture, `GameByteString` allocator transitions, live UI snapshots/filters, PID > 1,000,000 parsing, and V3/V4 status validation.
+- Added `objdump` import verification in `scripts/build-release.ps1`, a `modloader_dt.exe --help` smoke check, and automated release ZIP / SHA-256 validation (`scripts/verify_release.py`).
+
+### Licensing
+
+- Added the MIT license (`LICENSE`) for original project files and included both `LICENSE` and `MINHOOK-LICENSE.txt` in release packages.
+
 ## [0.8.0] - 2026-11-30
 
 ### Added

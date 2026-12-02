@@ -1,18 +1,18 @@
 """DirtTown ModLoader: resource replacement and Steam session manager. Python 3.11+."""
 import shutil, argparse, logging, os, re, struct, tempfile, tomllib, sys, hashlib, json, uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from pack_digp import encode, validate, write_payload, build as pack_directory
 from unpack_digp import entries, decode, payload_chunks
-from monitor import DEFAULT_STARTUP_TIMEOUT, matching_process_state, supervise, snapshot
-from hook_bridge import (MANIFEST_NAME, RESOURCE_API_NAME,
+from monitor import DEFAULT_STARTUP_TIMEOUT, matching_process_state, supervise, snapshot, stamp
+from hook_bridge import (HOOK_DLL, MANIFEST_NAME, RESOURCE_API_NAME, hook_ready,
                          read_active_mods_manifest, read_resource_api_status,
                          remove_active_mods, resource_api_status_path,
                          start_hook_watcher, write_active_mods)
 
 LOG = logging.getLogger('modloader')
-VERSION = '0.8.0'
+VERSION = '0.8.1'
 MOD_DIR = 'modloader'
 BACKUP = 'data.pack.original'
 STAGED = 'data.pack.staged'
@@ -24,6 +24,8 @@ LEGACY_STATE = 'data.pack.modloader-state.json'
 LEGACY_LOCK = 'modloader.lock'
 ARCHIVE_BASELINE = 'game-archive.json'
 PROFILE_DIR = 'profiles'
+REPORT_DIR = 'reports'
+REPORT_NAME = 'mod-report-latest.json'
 MOD_ID_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 
 def mod_dir(root):
@@ -163,8 +165,8 @@ def save_archive_baseline(root, fingerprint=None):
         if tmp is not None: tmp.unlink(missing_ok=True)
     return fingerprint
 
-def archive_baseline_status(root, initialize=False):
-    current = archive_fingerprint(root)
+def archive_baseline_status(root, initialize=False, current=None):
+    current = current or archive_fingerprint(root)
     path = _archive_baseline_path(root)
     if not path.exists():
         if initialize:
@@ -184,8 +186,8 @@ def archive_baseline_status(root, initialize=False):
     expected = {'sha256': saved['sha256'], 'size': saved['size']}
     return ('match' if current == expected else 'changed'), current, expected
 
-def warn_archive_baseline(root, initialize=False):
-    status, current, expected = archive_baseline_status(root, initialize)
+def warn_archive_baseline(root, initialize=False, current=None):
+    status, current, expected = archive_baseline_status(root, initialize, current=current)
     if status == 'initialized':
         LOG.info('Recorded the current data.pack fingerprint as the initial game baseline')
     elif status == 'changed':
@@ -285,6 +287,121 @@ def list_profiles(root):
     if not result: LOG.info('No profiles found. Create TOML files in modloader/profiles/.')
     for name, count in result: LOG.info('Profile: %s (%d selected mods)', name, count)
     return result
+
+def _safe_mod_folder(root, name):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', name or ''):
+        raise ValueError('Mod names must start with a letter or number and contain only letters, numbers, _ or - (max 64 characters)')
+    folder = root / 'mods'
+    if folder.is_symlink(): raise ValueError('mods must not be a symlink')
+    if not folder.is_dir(): raise FileNotFoundError(f'Mods directory not found: {folder}')
+    matches = [path for path in folder.iterdir() if path.name.casefold() == name.casefold()]
+    if len(matches) != 1: raise FileNotFoundError(f'Mod folder not found or ambiguous: {name}')
+    mod = matches[0]
+    if mod.is_symlink() or not mod.is_dir(): raise ValueError(f'Mod must be a regular directory: {mod}')
+    return mod
+
+def _atomic_write(path, payload):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink(): raise ValueError(f'Refusing to replace a symlink: {path}')
+    if path.exists() and not path.is_file(): raise ValueError(f'Output must be a regular file: {path}')
+    descriptor, temporary = tempfile.mkstemp(prefix=f'.{path.name}-', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'wb') as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try: os.unlink(temporary)
+        except OSError: pass
+        raise
+
+def _set_enabled_manifest_text(text, enabled):
+    newline = '\r\n' if '\r\n' in text else '\n'
+    lines = text.splitlines(keepends=True)
+    table_start = None
+    table_end = len(lines)
+    in_mod = False
+    table_header = re.compile(r'^[ \t]*\[[^\[\]\r\n]+\][ \t]*(?:#.*)?(?:\r?\n)?$|^[ \t]*\[\[[^\[\]\r\n]+\]\][ \t]*(?:#.*)?(?:\r?\n)?$')
+    mod_header = re.compile(r'^[ \t]*\[\s*(?:mod|"mod"|\'mod\')\s*\][ \t]*(?:#.*)?(?:\r?\n)?$')
+    for index, line in enumerate(lines):
+        if table_header.fullmatch(line):
+            if in_mod:
+                table_end = index
+                break
+            in_mod = bool(mod_header.fullmatch(line))
+            if in_mod: table_start = index
+
+    value_pattern = re.compile(r'^(?P<prefix>[ \t]*(?:enabled|"enabled"|\'enabled\')[ \t]*=[ \t]*)(?:true|false)(?P<suffix>[ \t]*(?:\#.*)?)(?P<newline>\r?\n|$)$')
+    if table_start is not None:
+        for index in range(table_start + 1, table_end):
+            match = value_pattern.fullmatch(lines[index])
+            if match:
+                lines[index] = match.group('prefix') + ('true' if enabled else 'false') + match.group('suffix') + match.group('newline')
+                return ''.join(lines)
+        insertion = table_end
+        if insertion and not lines[insertion - 1].endswith(('\n', '\r')):
+            lines[insertion - 1] += newline
+        lines.insert(insertion, f'enabled = {str(enabled).lower()}{newline}')
+        return ''.join(lines)
+
+    suffix = '' if not text or text.endswith(('\n', '\r')) else newline
+    return text + suffix + f'[mod]{newline}enabled = {str(enabled).lower()}{newline}'
+
+def set_mod_enabled(root, name, enabled):
+    ensure_game_stopped(root)
+    if has_recovery_artifacts(root): raise RuntimeError('Recover the previous session before changing mod settings')
+    mod = _safe_mod_folder(root, name)
+    manifest = mod / 'mod.toml'
+    if manifest.is_symlink(): raise ValueError(f'Symlink in mod manifest: {manifest}')
+    if manifest.exists() and not manifest.is_file(): raise ValueError(f'Mod manifest must be a regular file: {manifest}')
+    text = manifest.read_text(encoding='utf-8-sig') if manifest.is_file() else ''
+    document = tomllib.loads(text) if text else {}
+    config = document.get('mod', {})
+    if not isinstance(config, dict): raise ValueError(f'Invalid [mod] table: {manifest}')
+    if 'enabled' in config and type(config['enabled']) is not bool:
+        raise ValueError(f'Invalid enabled value: {name}; expected true or false')
+    updated = _set_enabled_manifest_text(text, enabled)
+    if tomllib.loads(updated).get('mod', {}).get('enabled') is not enabled:
+        raise ValueError(f'Could not update enabled in {manifest}')
+    _atomic_write(manifest, updated.encode('utf-8'))
+    LOG.info('Mod %s is now %s', mod.name, 'enabled' if enabled else 'disabled')
+
+def create_profile(root, name, mod_names):
+    name = _profile_name(name)
+    ensure_game_stopped(root)
+    if has_recovery_artifacts(root): raise RuntimeError('Recover the previous session before creating a profile')
+    if mod_names is None: raise ValueError('Provide --mods when creating a profile (use --mods with no names for an empty profile)')
+    selected, folded = [], set()
+    for item in mod_names:
+        if not isinstance(item, str) or not item or '/' in item or '\\' in item or item in {'.', '..'}:
+            raise ValueError(f'Invalid mod folder name in profile: {item!r}')
+        mod = _safe_mod_folder(root, item)
+        if mod.name.casefold() in folded: raise ValueError(f'Duplicate mod in profile {name}: {item}')
+        folded.add(mod.name.casefold())
+        selected.append(mod.name)
+    folder = _profile_folder(root, create=True)
+    if any(path.is_symlink() for path in folder.iterdir()):
+        raise ValueError('Symlinks are not allowed in the profile directory')
+    if any(path.is_file() and path.suffix.lower() == '.toml' and path.stem.casefold() == name.casefold()
+           for path in folder.iterdir()):
+        raise FileExistsError(f'Profile already exists: {name}')
+    destination = folder / f'{name}.toml'
+    values = ', '.join(json.dumps(item, ensure_ascii=False) for item in selected)
+    payload = f'[profile]\nmods = [{values}]\n'.encode('utf-8')
+    descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+    try:
+        with os.fdopen(descriptor, 'wb') as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        try: destination.unlink()
+        except OSError: pass
+        raise
+    LOG.info('Created profile %s (%d selected mods): %s', name, len(selected), destination)
+    return destination
 
 def analyze_mods(root, names, profile=None):
     """Resolve exact-path overrides and explain profile selection and conflicts."""
@@ -619,17 +736,21 @@ def show_runtime_status(root, pid=None):
             status = read_resource_api_status(
                 path, session_id=manifest['session_id'], pid=expected_pid,
                 expected_archive_hash=manifest['archive_sha256'],
-                expected_mods=manifest['mods'], expected_resources=manifest['resources'])
+                expected_mods=manifest['mods'], expected_resources=manifest['resources'],
+                expected_overlay_mode=manifest['overlay_mode'], expected_native_menu=manifest['native_menu'])
         except (OSError, ValueError) as error:
             errors.append(f'{path.name}: {error}')
             continue
         found += 1
         lifecycle = 'running' if status['pid'] in running else 'process state unknown' if status['pid'] in unknown else 'stale session'
-        LOG.info('Resource API: pid=%d (%s) state=%s session=%s mod_resource_calls=%d total_hook_calls=%d archive_sha256=%s game_sha256=%s',
-                 status['pid'], lifecycle, status['state'], status['session_id'],
-                 status['mod_resource_calls'], status['hook_calls'],
+        LOG.info('Resource API: pid=%d (%s) state=%s parser_hook=%s parser_errors=%d session=%s mod_resource_calls=%d total_hook_calls=%d archive_sha256=%s game_sha256=%s',
+                 status['pid'], lifecycle, status['state'], status['parser_hook_state'],
+                 sum(row['occurrences'] for row in status['parser_errors']),
+                 status['session_id'], status['mod_resource_calls'], status['hook_calls'],
                  status['archive_sha256'], status['game_sha256'] or 'unavailable')
         summary = status['summary']
+        if status['native_menu']:
+            LOG.info('Native menu: action=%(action)s state=%(state)s presses=%(presses)d', status['native_menu'])
         LOG.info('Resource totals: read_ok=%d errors=%d not_accessed=%d total=%d',
                  summary['read_ok'], summary['errors'], summary['not_accessed'], summary['total'])
         for mod in status['mods']:
@@ -639,10 +760,250 @@ def show_runtime_status(root, pid=None):
             LOG.info('Resource %s [%s]: state=%s attempts=%d successes=%d failures=%d sha256=%s',
                      resource['path'], resource['mod'], resource['state'], resource['attempts'],
                      resource['successes'], resource['failures'], resource['sha256'])
+            for error in resource['parser_errors']:
+                LOG.error('Parser diagnostic: %s [%s] occurrences=%d: %s', resource['path'],
+                          resource['mod'], error['occurrences'], error['message'])
     for error in errors:
         LOG.error('Invalid resource API status: %s', error)
     if not found:
         raise RuntimeError('No valid resource API status was found')
+    return 0
+
+def _latest_report_path(root, create=False):
+    folder = root / MOD_DIR / REPORT_DIR
+    if (root / MOD_DIR).is_symlink() or folder.is_symlink():
+        raise ValueError('ModLoader report directories must not be symlinks')
+    if folder.exists() and not folder.is_dir(): raise ValueError(f'Report path must be a directory: {folder}')
+    if create: folder.mkdir(parents=True, exist_ok=True)
+    return folder / REPORT_NAME
+
+def _read_cached_mod_report(root):
+    path = _latest_report_path(root)
+    if path.is_symlink(): raise ValueError(f'Report must not be a symlink: {path}')
+    if not path.is_file():
+        raise FileNotFoundError('No current or saved mod report exists; start a game session with ModLoader first')
+    if path.stat().st_size > 16 * 1024 * 1024: raise ValueError('Saved mod report exceeds 16 MiB')
+    report = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(report, dict) or report.get('schema_version') != 1 or not isinstance(report.get('mods'), list):
+        raise ValueError('Saved mod report has an unsupported or invalid format')
+    return report
+
+def collect_mod_report(root, pid=None):
+    """Combine activation, hook-handshake, and per-resource runtime evidence."""
+    folder = root / MOD_DIR
+    manifest_path = folder / MANIFEST_NAME
+    if folder.is_symlink(): raise ValueError('modloader directory must not be a symlink')
+    if manifest_path.is_symlink(): raise ValueError(f'Active mod manifest must not be a symlink: {manifest_path}')
+    if not manifest_path.is_file():
+        if pid is not None:
+            raise FileNotFoundError('No active session manifest; --pid can only select a current session')
+        return _read_cached_mod_report(root)
+
+    manifest = read_active_mods_manifest(manifest_path)
+    pids = {pid} if pid is not None else set()
+    if pid is None:
+        for path in folder.glob('resource-api.*.tsv'):
+            match = re.fullmatch(r'resource-api\.(\d+)\.tsv', path.name)
+            if match: pids.add(int(match.group(1)))
+        for path in folder.glob('hook-status.*.tsv'):
+            match = re.fullmatch(r'hook-status\.(\d+)\.tsv', path.name)
+            if match: pids.add(int(match.group(1)))
+
+    process_rows, valid_statuses, warnings = [], [], []
+    for current_pid in sorted(pids):
+        ready_path = folder / f'hook-status.{current_pid}.tsv'
+        ready = hook_ready(ready_path, manifest['session_id'], current_pid)
+        handshake = {}
+        if ready:
+            try:
+                lines = ready_path.read_text(encoding='ascii').splitlines()
+                handshake = dict(line.split('\t', 1) for line in lines[1:] if '\t' in line)
+            except (OSError, UnicodeError, ValueError):
+                handshake = {}
+        api_path = resource_api_status_path(folder / RESOURCE_API_NAME, current_pid)
+        status = None
+        if api_path.is_file() or api_path.is_symlink():
+            try:
+                status = read_resource_api_status(
+                    api_path, session_id=manifest['session_id'], pid=current_pid,
+                    expected_archive_hash=manifest['archive_sha256'],
+                    expected_mods=manifest['mods'], expected_resources=manifest['resources'],
+                    expected_overlay_mode=manifest['overlay_mode'], expected_native_menu=manifest['native_menu'])
+                valid_statuses.append(status)
+            except (OSError, ValueError) as error:
+                warnings.append(f'{api_path.name}: {error}')
+        process_rows.append({
+            'pid': current_pid,
+            'hook_ready': ready,
+            'hook_state': handshake.get('STATE', 'NOT_READY'),
+            'resource_api_state': status['state'] if status else 'NOT_AVAILABLE',
+            'parser_hook_state': status['parser_hook_state'] if status else 'NOT_MONITORED',
+            'resource_api_available': status is not None,
+            'native_menu': status['native_menu'] if status else None,
+        })
+
+    active_statuses = [status for status in valid_statuses if status['state'] == 'ACTIVE']
+    parser_hook_active = any(status['parser_hook_state'] == 'ACTIVE' for status in valid_statuses)
+    resource_counts = {}
+    parser_diagnostics = {}
+    api_events = []
+    events_dropped = 0
+    for status in active_statuses:
+        for resource in status['resources']:
+            counts = resource_counts.setdefault(resource['path'].casefold(), {
+                'attempts': 0, 'successes': 0, 'failures': 0,
+            })
+            counts['attempts'] += resource['attempts']
+            counts['successes'] += resource['successes']
+            counts['failures'] += resource['failures']
+        for event in status['parser_errors']:
+            key = (event['path'].casefold(), event['message'])
+            parser_diagnostics.setdefault(key, {
+                'path': event['path'], 'mod_id': event['mod_id'], 'mod': event['mod'],
+                'message': event['message'], 'occurrences': 0,
+            })['occurrences'] += event['occurrences']
+        api_events.extend({'pid': status['pid'], **event} for event in status.get('events', []))
+        events_dropped += status.get('events_dropped', 0)
+
+    archive_matches = None
+    archive_path = root / 'data.pack'
+    try:
+        if archive_path.is_symlink(): raise ValueError('data.pack is a symlink')
+        if archive_path.is_file(): archive_matches = digest(archive_path) == manifest['archive_sha256']
+    except (OSError, ValueError) as error:
+        warnings.append(f'Could not verify current data.pack: {error}')
+
+    hook_is_ready = any(row['hook_ready'] for row in process_rows)
+    resource_api_state = 'ACTIVE' if active_statuses else next(
+        (status['state'] for status in reversed(valid_statuses)), 'NOT_AVAILABLE')
+    mods_report = []
+    for name, mod_id in sorted(manifest['mods'].items(), key=lambda item: item[0].casefold()):
+        resources = []
+        for path, (owner, resource_mod_id, sha256) in sorted(
+                manifest['resources'].items(), key=lambda item: item[0].casefold()):
+            if owner != name or resource_mod_id.casefold() != mod_id.casefold(): continue
+            errors_for_resource = [
+                {'message': event['message'], 'occurrences': event['occurrences']}
+                for event in parser_diagnostics.values() if event['path'].casefold() == path.casefold()
+            ]
+            counts = resource_counts.get(path.casefold())
+            if counts is None:
+                read_state = 'NOT_ACCESSED' if active_statuses else 'NOT_AVAILABLE'
+                attempts = successes = failures = 0
+            else:
+                attempts, successes, failures = counts['attempts'], counts['successes'], counts['failures']
+                read_state = ('NOT_ACCESSED' if attempts == 0 else
+                              'READ_OK_WITH_ERRORS' if successes and failures else
+                              'READ_OK' if successes else 'READ_ERROR')
+            resources.append({
+                'path': path,
+                'sha256': sha256,
+                'source_file': manifest['source_paths'].get(path),
+                'active_source': 'MOD_FILE' if manifest['overlay_mode'] == 'DYNAMIC' else 'DATA_PACK',
+                'archive_verified_at_activation': manifest['overlay_mode'] == 'ARCHIVE',
+                'archive_presence_now': ('NOT_PACKED' if manifest['overlay_mode'] == 'DYNAMIC' else
+                                         'VERIFIED_PRESENT' if archive_matches is True else
+                                         'NOT_VERIFIED' if archive_matches is False else 'UNKNOWN'),
+                'read_state': read_state,
+                'attempts': attempts,
+                'successes': successes,
+                'failures': failures,
+                'parser_state': ('ERROR_REPORTED' if errors_for_resource else
+                                 'NO_ERROR_REPORTED' if parser_hook_active else 'NOT_MONITORED'),
+                'parser_errors': errors_for_resource,
+            })
+        mods_report.append({
+            'name': name,
+            'id': mod_id,
+            'active_overrides': len(resources),
+            'archive_verified_overrides': (len(resources) if manifest['overlay_mode'] == 'ARCHIVE' else 0),
+            'archive_presence_now': ('NOT_PACKED' if manifest['overlay_mode'] == 'DYNAMIC' else
+                                     'VERIFIED_PRESENT' if archive_matches is True else
+                                     'NOT_VERIFIED' if archive_matches is False else 'UNKNOWN'),
+            'hook_ready': hook_is_ready,
+            'parser_errors': sum(event['occurrences'] for resource in resources
+                                 for event in resource['parser_errors']),
+            'resources': resources,
+        })
+
+    return {
+        'schema_version': 1,
+        'generated_at_utc': datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'),
+        'session': {
+            'session_id': manifest['session_id'],
+            'overlay_mode': manifest['overlay_mode'],
+            'archive_sha256': manifest['archive_sha256'],
+            'archive_matches_current': archive_matches,
+            'hook_ready': hook_is_ready,
+            'resource_api_state': resource_api_state,
+            'parser_hook_state': ('ACTIVE' if parser_hook_active else
+                                  next((status['parser_hook_state'] for status in reversed(valid_statuses)),
+                                       'NOT_MONITORED')),
+            'processes': process_rows,
+            'events_dropped': events_dropped,
+            'events': sorted(api_events, key=lambda event: (event['elapsed_ms'], event['pid'], event['sequence']))[-512:],
+        },
+        'coverage': {
+            'overlay': ('reads and hash-checks source files in the game resource-open hook' if
+                        manifest['overlay_mode'] == 'DYNAMIC' else
+                        'verified archive at activation; current file compared with the session archive hash'),
+            'resource_read': 'observes the game resource-open function after hook injection; READ_OK does not prove parser acceptance or gameplay effect',
+            'parser_errors': ('captures matching fatal formatted messages after injection; paths must exactly identify a tracked resource'
+                              if parser_hook_active else 'NOT_MONITORED'),
+        },
+        'mods': mods_report,
+        'warnings': warnings,
+    }
+
+def _write_mod_report(root, report, output_path=None):
+    latest = _latest_report_path(root, create=True)
+    encoded = (json.dumps(report, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
+    _atomic_write(latest, encoded)
+    if output_path:
+        destination = Path(output_path).expanduser()
+        if not destination.is_absolute(): destination = root / destination
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.resolve() != latest.resolve(): _atomic_write(destination, encoded)
+    return latest
+
+def show_mod_report(root, pid=None, output_path=None):
+    report = collect_mod_report(root, pid)
+    latest = _write_mod_report(root, report, output_path)
+    session = report.get('session', {})
+    LOG.info('Mod report: session=%s overlay_mode=%s hook_ready=%s resource_api=%s archive=%s',
+             session.get('session_id', 'saved'), session.get('overlay_mode', 'ARCHIVE'),
+             session.get('hook_ready', False),
+             session.get('resource_api_state', 'unknown'),
+             'verified present' if session.get('archive_matches_current') is True else
+             'not verified as current' if session.get('archive_matches_current') is False else 'unknown')
+    for process in session.get('processes', []):
+        LOG.info('Process %d: hook=%s resource_api=%s', process['pid'],
+                 'READY' if process['hook_ready'] else 'NOT READY', process['resource_api_state'])
+        if process.get('native_menu'):
+            LOG.info('Native menu: action=%(action)s state=%(state)s presses=%(presses)d', process['native_menu'])
+    for mod in report.get('mods', []):
+        LOG.info('Mod %s [%s]: %d active overrides (%d archive-verified) | hook=%s | archive=%s',
+                 mod['name'], mod['id'], mod.get('active_overrides', mod['archive_verified_overrides']),
+                 mod['archive_verified_overrides'],
+                 'READY' if mod['hook_ready'] else 'NOT READY', mod['archive_presence_now'])
+        for resource in mod.get('resources', []):
+            LOG.info('  %s | archive=%s | resource=%s (%d attempts, %d errors) | parser=%s (%d reported)',
+                     resource['path'], resource['archive_presence_now'], resource['read_state'],
+                     resource['attempts'], resource['failures'], resource['parser_state'],
+                     sum(event['occurrences'] for event in resource['parser_errors']))
+            for error in resource['parser_errors']:
+                LOG.error('    Parser error: %s', error['message'])
+    for warning in report.get('warnings', []): LOG.warning('Report warning: %s', warning)
+    for event in session.get('events', []):
+        message = ('Event seq=%d pid=%d type=%s result=%s source=%s mod=%s path=%s bytes=%d detail=%s' %
+                   (event['sequence'], event['pid'], event['type'], event['result'], event['source'],
+                    event['mod'], event['path'], event['bytes'], event['detail']))
+        if event['type'] == 'PARSER_ERROR' or event['result'] in {'READ_ERROR', 'FALLBACK'}:
+            LOG.error('%s', message)
+        else:
+            LOG.info('%s', message)
+    LOG.info('JSON report saved: %s', latest)
+    if output_path: LOG.info('JSON report exported: %s', Path(output_path).expanduser().resolve())
     return 0
 
 def accept_game_update(root):
@@ -684,24 +1045,39 @@ def start_steam(app_id):
     os.startfile(f'steam://run/{app_id}')
 
 def _prepare_mod_list_hook(root, exe, overlay, startup_timeout, log_path,
-                           session_id, mod_ids, file_hashes, archive_hash):
+                           session_id, mod_ids, file_hashes, archive_hash,
+                           overlay_mode='ARCHIVE', required=False, native_menu=True):
+    if required and not log_path:
+        raise RuntimeError('The in-game API requires a writable ModLoader log path')
+    if required:
+        dll = root / MOD_DIR / HOOK_DLL
+        if dll.is_symlink() or not dll.is_file():
+            raise FileNotFoundError(f'The in-game API requires the hook DLL: {dll}')
     manifest = None
     if log_path:
         try:
             manifest = write_active_mods(
                 root, overlay, log_path, session_id=session_id,
-                mod_ids=mod_ids, file_hashes=file_hashes, archive_hash=archive_hash)
+                mod_ids=mod_ids, file_hashes=file_hashes, archive_hash=archive_hash,
+                overlay_mode=overlay_mode, native_menu=native_menu)
         except (OSError, RuntimeError, ValueError) as error:
+            if required: raise
             LOG.warning('In-game mod list unavailable; could not prepare its session data: %s', error)
+    if required and manifest is None:
+        raise RuntimeError('The in-game API session manifest could not be created')
     watcher = None
     if manifest is not None:
         try:
             watcher = start_hook_watcher(
                 root, exe, manifest, startup_timeout, overlay,
                 manifest.parent / RESOURCE_API_NAME, session_id=session_id,
-                mod_ids=mod_ids, file_hashes=file_hashes, archive_hash=archive_hash)
+                mod_ids=mod_ids, file_hashes=file_hashes, archive_hash=archive_hash,
+                overlay_mode=overlay_mode, native_menu=native_menu)
         except Exception as error:
+            if required: raise
             LOG.warning('In-game mod list hook could not be started: %s', error)
+    if required and watcher is None:
+        raise RuntimeError('The in-game API watcher could not be started')
     return manifest, watcher
 
 
@@ -713,9 +1089,18 @@ def _finish_mod_list_hook(manifest):
     except (OSError, RuntimeError, ValueError) as error:
         LOG.warning('Could not remove in-game mod list session data: %s', error)
 
+def _save_final_mod_report(root, manifest):
+    if manifest is None: return
+    try:
+        report = collect_mod_report(root)
+        path = _write_mod_report(root, report)
+        LOG.info('Saved final mod report: %s', path)
+    except Exception as error:
+        LOG.warning('Could not save the final mod report: %s', error)
+
 
 def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
-           app_id=None, profile=None, log_path=None):
+           app_id=None, profile=None, log_path=None, native_menu=True):
     original, backup, staged, state = recovery_paths(root)
     exe = root / 'dirttown.exe'
     if not exe.is_file(): raise FileNotFoundError(exe)
@@ -723,7 +1108,9 @@ def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEO
     ensure_game_stopped(root)
     if has_recovery_artifacts(root):
         raise RuntimeError('Previous session artifacts found. Close game, then run --recover')
-    warn_archive_baseline(root, initialize=True)
+    original_stamp = stamp(original)
+    original_fp = archive_fingerprint(root)
+    warn_archive_baseline(root, initialize=True, current=original_fp)
     with original.open('rb') as f:
         overlay, mod_ids = mods(root, {r[0] for r in entries(f)}, profile, include_mod_ids=True)
     initial = snapshot(root)
@@ -731,8 +1118,10 @@ def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEO
     if not overlay:
         LOG.warning('No active overrides; starting vanilla game through Steam (AppID %s)', app_id)
         ensure_game_stopped(root)
+        vanilla_hash = original_fp['sha256'] if stamp(original) == original_stamp else digest(original)
         manifest, hook_watcher = _prepare_mod_list_hook(
-            root, exe, overlay, startup_timeout, log_path, session_id, mod_ids, {}, digest(original))
+            root, exe, overlay, startup_timeout, log_path, session_id, mod_ids, {}, vanilla_hash,
+            native_menu=native_menu)
         launch_attempted = False
         supervision_completed = False
         try:
@@ -746,6 +1135,7 @@ def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEO
             if hook_watcher:
                 hook_watcher.stop()
             if not launch_attempted or supervision_completed:
+                if supervision_completed: _save_final_mod_report(root, manifest)
                 _finish_mod_list_hook(manifest)
     build(root, staged, overlay)
     file_hashes = archive_resource_hashes(staged, overlay)
@@ -756,7 +1146,8 @@ def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEO
                  relative, owner, mod_ids[owner], file_hash)
     # Building can take time; close the race with a game started during that work.
     ensure_game_stopped(root)
-    info = {'original': digest(original), 'staged': digest(staged)}
+    original_hash = original_fp['sha256'] if stamp(original) == original_stamp else digest(original)
+    info = {'original': original_hash, 'staged': archive_hash}
     with state.open('x') as f:
         json.dump(info, f); f.flush(); os.fsync(f.fileno())
     os.rename(original, backup)
@@ -776,7 +1167,7 @@ def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEO
         LOG.info('Mod archive activated; requesting Steam launch (AppID %s)', app_id)
         manifest, hook_watcher = _prepare_mod_list_hook(
             root, exe, overlay, startup_timeout, log_path, session_id,
-            mod_ids, file_hashes, archive_hash)
+            mod_ids, file_hashes, archive_hash, native_menu=native_menu)
         # Once ShellExecute is entered, an exception does not prove Steam did not start the game.
         launch_attempted = True
         start_steam(app_id)
@@ -787,10 +1178,105 @@ def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEO
         if hook_watcher:
             hook_watcher.stop()
         if not launch_attempted or supervision_completed:
+            if supervision_completed: _save_final_mod_report(root, manifest)
             recover(root)
             _finish_mod_list_hook(manifest)
         else:
             LOG.warning('Steam game may still be running. Backup preserved. Close the game before --recover.')
+
+
+def _dynamic_overlay_hashes(root, overlay):
+    mods_root = root / 'mods'
+    if mods_root.is_symlink() or not mods_root.is_dir():
+        raise ValueError('Dynamic overlays require a regular mods directory')
+    resolved_root = mods_root.resolve(strict=True)
+    hashes = {}
+    for relative, (_owner, source) in overlay.items():
+        source = Path(source)
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f'Dynamic override source must be a regular file: {source}')
+        resolved_source = source.resolve(strict=True)
+        try:
+            resolved_source.relative_to(resolved_root)
+        except ValueError as error:
+            raise ValueError(f'Dynamic override source must stay inside {resolved_root}: {source}') from error
+        before = resolved_source.stat()
+        file_hash = digest(resolved_source)
+        after = resolved_source.stat()
+        if (before.st_size, before.st_mtime_ns, before.st_ino) != (
+                after.st_size, after.st_mtime_ns, after.st_ino):
+            raise RuntimeError(f'Dynamic override source changed while hashing: {resolved_source}')
+        hashes[relative] = file_hash
+    return hashes
+
+
+def launch_dynamic(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
+                   app_id=None, profile=None, log_path=None, native_menu=True):
+    """Run mods through the resource hook while leaving the game's data.pack untouched."""
+    exe = root / 'dirttown.exe'
+    archive = root / 'data.pack'
+    if not exe.is_file(): raise FileNotFoundError(exe)
+    app_id = find_steam_app_id(root, app_id)
+    ensure_game_stopped(root)
+    if has_recovery_artifacts(root):
+        raise RuntimeError('Previous archive session artifacts found. Run --recover before dynamic overlay')
+    archive_check(archive)
+    before_stamp = stamp(archive)
+    archive_before = archive_fingerprint(root)
+    warn_archive_baseline(root, initialize=True, current=archive_before)
+    with archive.open('rb') as stream:
+        overlay, mod_ids = mods(root, {record[0] for record in entries(stream)}, profile,
+                                 include_mod_ids=True)
+    file_hashes = _dynamic_overlay_hashes(root, overlay)
+    archive_hash = archive_before['sha256']
+    for relative, file_hash in sorted(file_hashes.items()):
+        owner, _source = overlay[relative]
+        LOG.info('Prepared dynamic resource: %s (mod=%s id=%s sha256=%s)',
+                 relative, owner, mod_ids[owner], file_hash)
+
+    initial = snapshot(root)
+    session_id = uuid.uuid4().hex
+    manifest = None
+    hook_watcher = None
+    launch_attempted = False
+    supervision_completed = False
+    try:
+        ensure_game_stopped(root)
+        if stamp(archive) != before_stamp and archive_fingerprint(root) != archive_before:
+            raise RuntimeError('data.pack changed while preparing dynamic overlay; launch was cancelled')
+        manifest, hook_watcher = _prepare_mod_list_hook(
+            root, exe, overlay, startup_timeout, log_path, session_id,
+            mod_ids, file_hashes, archive_hash, overlay_mode='DYNAMIC', required=True, native_menu=native_menu)
+        if _dynamic_overlay_hashes(root, overlay) != file_hashes:
+            raise RuntimeError('A mod source changed after activation; launch was cancelled')
+        if stamp(archive) != before_stamp and archive_fingerprint(root) != archive_before:
+            raise RuntimeError('data.pack changed before Steam launch; dynamic overlay was cancelled')
+        LOG.info('Dynamic overlay active: %d resources; data.pack sha256 remains %s',
+                 len(overlay), archive_hash[:12])
+        launch_attempted = True
+        start_steam(app_id)
+        result = supervise(None, root, initial, interval, heartbeat,
+                           game_executable=exe, startup_timeout=startup_timeout)
+        supervision_completed = True
+        return result
+    finally:
+        if hook_watcher:
+            hook_watcher.stop()
+        if supervision_completed:
+            _save_final_mod_report(root, manifest)
+            _finish_mod_list_hook(manifest)
+        elif not launch_attempted:
+            _finish_mod_list_hook(manifest)
+        elif manifest is not None:
+            try:
+                running, unknown = matching_process_state(exe)
+            except Exception:
+                running, unknown = [], [0]
+            if running or unknown:
+                LOG.warning('Game launch outcome is uncertain; dynamic overlay manifest was preserved for live diagnostics.')
+            else:
+                _save_final_mod_report(root, manifest)
+                _finish_mod_list_hook(manifest)
 
 def archive_check(path, destination=None):
     with path.open('rb') as f:
@@ -799,7 +1285,7 @@ def archive_check(path, destination=None):
         for name, flag, pos, plain, stored in records:
             validate(name)
             folded = name.casefold()
-            if folded in seen or any(part.endswith((' ', '.')) or part.split('.')[0].upper() in {'CON','PRN','AUX','NUL', *(f'COM{i}' for i in range(1,10)), *(f'LPT{i}' for i in range(1,10))} for part in name.split('/')):
+            if folded in seen:
                 raise ValueError(f'Unsafe Windows path: {name}')
             seen.add(folded)
             toml_data = bytearray() if name.lower().endswith('.toml') else None
@@ -895,20 +1381,32 @@ def main():
     default = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--game-dir', type=Path, default=default)
+    menu_group = p.add_mutually_exclusive_group()
+    menu_group.add_argument('--native-menu', dest='native_menu', action='store_true', default=None,
+                            help='Enable the native MODS button and in-game panel (enabled by default)')
+    menu_group.add_argument('--no-native-menu', dest='native_menu', action='store_false',
+                            help='Disable the native MODS button and in-game panel')
     g = p.add_mutually_exclusive_group()
     g.add_argument('--build-only', action='store_true')
+    g.add_argument('--dynamic-overlay', action='store_true',
+                   help='Apply mod resources from mods/ at resource-open time without replacing data.pack')
     g.add_argument('--check-mods', action='store_true', help='Preview enabled mods, overrides, conflicts, and winners')
     g.add_argument('--recover', action='store_true')
     g.add_argument('--status', action='store_true', help='Show game, archive, session, and recovery status')
     g.add_argument('--runtime-status', action='store_true', help='Query live per-resource results from the in-process game API')
+    g.add_argument('--mod-report', nargs='?', const='', metavar='PATH', help='Show and export the unified mod report as JSON (optional extra output path)')
     g.add_argument('--accept-game-update', action='store_true', help='Accept the current data.pack as the new game baseline')
     g.add_argument('--list-profiles', action='store_true', help='List mod profiles in modloader/profiles/')
+    g.add_argument('--enable-mod', metavar='NAME', help='Enable a mod by updating its mod.toml')
+    g.add_argument('--disable-mod', metavar='NAME', help='Disable a mod by updating its mod.toml')
+    g.add_argument('--create-profile', metavar='NAME', help='Create a named profile selecting the folders listed by --mods')
     g.add_argument('--create-mod', metavar='NAME', help='Create a mod folder by copying a resource from data.pack')
     g.add_argument('--unpack', action='store_true')
     g.add_argument('--pack', action='store_true')
     g.add_argument('--valid', '--vaild', dest='valid', action='store_true')
     p.add_argument('--resource', help='Exact data.pack resource path used with --create-mod')
     p.add_argument('--profile', help='Use modloader/profiles/NAME.toml for launch, --build-only, or --check-mods')
+    p.add_argument('--mods', nargs='*', help='Mod folder names selected by --create-profile')
     p.add_argument('--force', action='store_true', help='Legacy flag; --pack now replaces the root data.pack by default')
     p.add_argument('--no-backup', action='store_true', help='Replace data.pack without saving the previous pack as data.old')
     p.add_argument('--no-pause', action='store_true', help='Legacy no-op; the loader now exits automatically')
@@ -916,25 +1414,33 @@ def main():
     p.add_argument('--heartbeat', type=float, default=30)
     p.add_argument('--startup-timeout', type=float, default=DEFAULT_STARTUP_TIMEOUT, help='Seconds to wait for Steam to start the game')
     p.add_argument('--steam-appid', type=int, help='Override AppID detection from the Steam app manifest')
-    p.add_argument('--pid', type=int, help='Select a game process when used with --runtime-status')
+    p.add_argument('--pid', type=int, help='Select a game process when used with --runtime-status or --mod-report')
     a = p.parse_args()
+    maintenance = (a.status or a.runtime_status or a.mod_report is not None or a.recover or a.accept_game_update or
+                   a.list_profiles or a.enable_mod is not None or a.disable_mod is not None or
+                   a.create_profile is not None or a.create_mod is not None or a.unpack or a.pack or a.valid)
+    if a.native_menu is not None and (maintenance or a.build_only or a.check_mods):
+        p.error('--native-menu / --no-native-menu is a launch option')
     import math
     if not all(math.isfinite(v) and v >= 0.1 for v in (a.monitor_interval, a.heartbeat, a.startup_timeout)): p.error('Monitoring and startup times must be finite and >= 0.1 seconds')
     if a.steam_appid is not None and a.steam_appid <= 0: p.error('--steam-appid must be a positive integer')
     if a.no_backup and not a.pack: p.error('--no-backup can only be used with --pack')
     if a.create_mod and not a.resource: p.error('--create-mod requires --resource')
     if a.resource and not a.create_mod: p.error('--resource can only be used with --create-mod')
-    if a.pid is not None and not a.runtime_status: p.error('--pid can only be used with --runtime-status')
+    if a.mods is not None and not a.create_profile: p.error('--mods can only be used with --create-profile')
+    if a.create_profile and a.mods is None: p.error('--create-profile requires --mods (use --mods with no names for an empty profile)')
+    if a.pid is not None and not (a.runtime_status or a.mod_report is not None): p.error('--pid can only be used with --runtime-status or --mod-report')
     if a.pid is not None and a.pid <= 0: p.error('--pid must be a positive integer')
-    if a.profile and (a.status or a.runtime_status or a.recover or a.accept_game_update or a.list_profiles or a.create_mod or a.unpack or a.pack or a.valid):
+    if a.profile and maintenance:
         p.error('--profile can only be used with normal launch, --build-only, or --check-mods')
     root = a.game_dir.resolve()
-    if a.runtime_status:
+    if a.runtime_status or a.mod_report is not None:
         logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s', datefmt='%H:%M:%S', handlers=[logging.StreamHandler(sys.stdout)])
         try:
-            return show_runtime_status(root, a.pid)
+            if a.runtime_status: return show_runtime_status(root, a.pid)
+            return show_mod_report(root, a.pid, a.mod_report or None)
         except Exception:
-            LOG.exception('Could not read the live resource API status')
+            LOG.exception('Could not read or export mod status')
             return 1
     logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s', datefmt='%H:%M:%S', handlers=[logging.StreamHandler(sys.stdout)])
     file_handler = None
@@ -948,6 +1454,9 @@ def main():
             elif a.recover: recover(root)
             elif a.accept_game_update: accept_game_update(root)
             elif a.list_profiles: list_profiles(root)
+            elif a.enable_mod: set_mod_enabled(root, a.enable_mod, True)
+            elif a.disable_mod: set_mod_enabled(root, a.disable_mod, False)
+            elif a.create_profile: create_profile(root, a.create_profile, a.mods)
             elif a.create_mod:
                 if has_recovery_artifacts(root): raise RuntimeError('Recover the previous session before creating a mod')
                 warn_archive_baseline(root, initialize=True)
@@ -971,9 +1480,13 @@ def main():
                 if has_recovery_artifacts(root): raise RuntimeError('Recover previous session first')
                 warn_archive_baseline(root, initialize=True)
                 build(root, mod_dir(root) / 'data.modded.pack', profile=a.profile)
-            else: return launch(root, a.monitor_interval, a.heartbeat, a.startup_timeout,
+            else:
+                launcher = launch_dynamic if a.dynamic_overlay else launch
+                use_native_menu = True if a.native_menu is None else a.native_menu
+                return launcher(root, a.monitor_interval, a.heartbeat, a.startup_timeout,
                                 a.steam_appid, a.profile,
-                                file_handler.baseFilename if file_handler else None)
+                                file_handler.baseFilename if file_handler else None,
+                                native_menu=use_native_menu)
         return 0
     except KeyboardInterrupt:
         LOG.warning('Interrupted'); return 130

@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 import zlib
 from pathlib import Path
@@ -17,6 +18,7 @@ import modloader
 import monitor
 import pack_digp
 import unpack_digp
+import hook_bridge
 
 
 class ArchiveTests(unittest.TestCase):
@@ -213,6 +215,151 @@ class RecoveryTests(unittest.TestCase):
             self.assertTrue((root / 'modloader' / modloader.BACKUP).exists())
             self.assertTrue((root / 'modloader' / modloader.STATE).exists())
 
+    def test_dynamic_overlay_launch_leaves_data_pack_untouched_and_skips_archive_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dirttown.exe').touch()
+            source = root / 'base'
+            (source / 'machines').mkdir(parents=True)
+            (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
+            pack_digp.build(source, root / 'data.pack')
+            original_bytes = (root / 'data.pack').read_bytes()
+            original_stat = (root / 'data.pack').stat()
+            override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
+            override.parent.mkdir(parents=True)
+            override.write_text('value = 2\n', encoding='utf-8')
+            dll = root / 'modloader' / hook_bridge.HOOK_DLL
+            dll.parent.mkdir()
+            dll.touch()
+            log_path = root / 'modloader' / 'logs' / 'session.latest.log'
+            log_path.parent.mkdir()
+            log_path.touch()
+
+            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(modloader, 'ensure_game_stopped'), \
+                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
+                    patch.object(modloader, 'snapshot', return_value={}), \
+                    patch.object(modloader, 'start_steam') as start_steam, \
+                    patch.object(modloader, 'supervise', return_value=0), \
+                    patch.object(modloader, 'build', side_effect=AssertionError('archive build was called')):
+                result = modloader.launch_dynamic(
+                    root, startup_timeout=0.1, log_path=str(log_path))
+
+            after_stat = (root / 'data.pack').stat()
+            self.assertEqual(result, 0)
+            start_steam.assert_called_once_with('5471710')
+            self.assertEqual((root / 'data.pack').read_bytes(), original_bytes)
+            self.assertEqual((after_stat.st_size, after_stat.st_mtime_ns, after_stat.st_ino),
+                             (original_stat.st_size, original_stat.st_mtime_ns, original_stat.st_ino))
+            self.assertFalse((root / 'modloader' / modloader.BACKUP).exists())
+            self.assertFalse((root / 'modloader' / modloader.STATE).exists())
+            self.assertFalse((root / 'modloader' / hook_bridge.MANIFEST_NAME).exists())
+
+    def test_dynamic_overlay_enables_native_menu_by_default_and_avoids_redundant_archive_hashing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dirttown.exe').touch()
+            source = root / 'base'
+            (source / 'machines').mkdir(parents=True)
+            (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
+            pack_digp.build(source, root / 'data.pack')
+            override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
+            override.parent.mkdir(parents=True)
+            override.write_text('value = 2\n', encoding='utf-8')
+            dll = root / 'modloader' / hook_bridge.HOOK_DLL
+            dll.parent.mkdir()
+            dll.touch()
+            log_path = root / 'modloader' / 'logs' / 'session.latest.log'
+            log_path.parent.mkdir()
+            log_path.touch()
+
+            seen_native_menu = []
+            real_write_active_mods = hook_bridge.write_active_mods
+
+            def spy_write_active_mods(*args, **kwargs):
+                seen_native_menu.append(kwargs.get('native_menu'))
+                return real_write_active_mods(*args, **kwargs)
+
+            real_fingerprint = modloader.archive_fingerprint
+            fingerprint_calls = 0
+
+            def spy_fingerprint(*args, **kwargs):
+                nonlocal fingerprint_calls
+                fingerprint_calls += 1
+                return real_fingerprint(*args, **kwargs)
+
+            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(modloader, 'ensure_game_stopped'), \
+                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
+                    patch.object(modloader, 'snapshot', return_value={}), \
+                    patch.object(modloader, 'start_steam'), \
+                    patch.object(modloader, 'supervise', return_value=0), \
+                    patch.object(modloader, 'write_active_mods', side_effect=spy_write_active_mods), \
+                    patch.object(modloader, 'archive_fingerprint', side_effect=spy_fingerprint):
+                result = modloader.launch_dynamic(root, startup_timeout=0.1, log_path=str(log_path))
+
+            self.assertEqual(result, 0)
+            self.assertEqual(seen_native_menu, [True])
+            self.assertEqual(fingerprint_calls, 1)
+
+    def test_archive_launch_enables_native_menu_by_default_with_safe_fallback_when_dll_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dirttown.exe').touch()
+            source = root / 'base'
+            (source / 'machines').mkdir(parents=True)
+            (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
+            pack_digp.build(source, root / 'data.pack')
+            override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
+            override.parent.mkdir(parents=True)
+            override.write_text('value = 2\n', encoding='utf-8')
+            log_path = root / 'modloader' / 'logs' / 'session.latest.log'
+            log_path.parent.mkdir(parents=True)
+            log_path.touch()
+
+            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(modloader, 'ensure_game_stopped'), \
+                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
+                    patch.object(modloader, 'snapshot', return_value={}), \
+                    patch.object(modloader, 'start_steam') as start_steam, \
+                    patch.object(modloader, 'supervise', return_value=0):
+                result = modloader.launch(root, startup_timeout=0.1, log_path=str(log_path))
+
+            self.assertEqual(result, 0)
+            start_steam.assert_called_once_with('5471710')
+
+    def test_dynamic_overlay_cancels_if_source_changes_after_activation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dirttown.exe').touch()
+            source = root / 'base'
+            (source / 'machines').mkdir(parents=True)
+            (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
+            pack_digp.build(source, root / 'data.pack')
+            original_bytes = (root / 'data.pack').read_bytes()
+            override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
+            override.parent.mkdir(parents=True)
+            override.write_text('value = 2\n', encoding='utf-8')
+
+            def mutate_source_after_activation(*_args, **_kwargs):
+                override.write_text('value = 3\n', encoding='utf-8')
+                return None, None
+
+            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(modloader, 'ensure_game_stopped'), \
+                    patch.object(modloader, 'snapshot', return_value={}), \
+                    patch.object(modloader, '_prepare_mod_list_hook',
+                                 side_effect=mutate_source_after_activation), \
+                    patch.object(modloader, 'start_steam') as start_steam, \
+                    patch.object(modloader, 'build',
+                                 side_effect=AssertionError('archive build was called')):
+                with self.assertRaisesRegex(RuntimeError, 'source changed after activation'):
+                    modloader.launch_dynamic(root, startup_timeout=0.1)
+
+            start_steam.assert_not_called()
+            self.assertEqual((root / 'data.pack').read_bytes(), original_bytes)
+            self.assertFalse((root / 'modloader' / hook_bridge.MANIFEST_NAME).exists())
+
     def test_launch_refuses_to_start_when_activated_mod_resource_differs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -308,6 +455,175 @@ class ModValidationTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, 'expected true or false'):
                 modloader.mods(root, set())
+
+
+class ModManagementTests(unittest.TestCase):
+    def test_enable_and_disable_commands_preserve_other_manifest_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / 'mods' / 'BetterTruck' / 'mod.toml'
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(
+                '# Keep this note\n[mod]\nid = "better-truck"\npriority = 120\nenabled = false # temporarily off\n\n[author]\nname = "Patryk"\n',
+                encoding='utf-8',
+            )
+
+            modloader.set_mod_enabled(root, 'BetterTruck', True)
+            self.assertIn('enabled = true # temporarily off', manifest.read_text(encoding='utf-8'))
+            modloader.set_mod_enabled(root, 'BetterTruck', False)
+            updated = manifest.read_text(encoding='utf-8')
+            self.assertIn('priority = 120', updated)
+            self.assertIn('[author]\nname = "Patryk"', updated)
+            self.assertIn('enabled = false # temporarily off', updated)
+
+    def test_enable_command_creates_manifest_for_existing_mod(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'mods' / 'NewMod').mkdir(parents=True)
+
+            modloader.set_mod_enabled(root, 'NewMod', True)
+
+            self.assertEqual(tomllib.loads((root / 'mods' / 'NewMod' / 'mod.toml').read_text())['mod']['enabled'], True)
+
+    def test_profile_command_creates_valid_profile_for_existing_folders(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'mods' / 'BetterTruck').mkdir(parents=True)
+            (root / 'mods' / 'BetterDozer').mkdir()
+
+            path = modloader.create_profile(root, 'TestSet', ['BetterTruck', 'betterdozer'])
+
+            self.assertEqual(path, root / 'modloader' / 'profiles' / 'TestSet.toml')
+            self.assertEqual(modloader.read_profile(root, 'TestSet'), {'bettertruck', 'betterdozer'})
+
+    def test_profile_command_rejects_missing_or_duplicate_mods_without_partial_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'mods' / 'BetterTruck').mkdir(parents=True)
+
+            with self.assertRaisesRegex(FileNotFoundError, 'not found'):
+                modloader.create_profile(root, 'Missing', ['NoSuchMod'])
+            with self.assertRaisesRegex(ValueError, 'Duplicate mod'):
+                modloader.create_profile(root, 'Duplicate', ['BetterTruck', 'bettertruck'])
+            self.assertFalse((root / 'modloader' / 'profiles' / 'Missing.toml').exists())
+            self.assertFalse((root / 'modloader' / 'profiles' / 'Duplicate.toml').exists())
+
+
+class ModReportTests(unittest.TestCase):
+    def _prepare_live_report(self, root, parser_error=False, dynamic=False):
+        source = root / 'base'
+        source.mkdir()
+        (source / 'asset.bin').write_bytes(b'original')
+        pack_digp.build(source, root / 'data.pack')
+        mod_file = root / 'mods' / 'BetterTruck' / 'asset.bin'
+        mod_file.parent.mkdir(parents=True)
+        mod_file.write_bytes(b'modded')
+        overlay = {'asset.bin': ('BetterTruck', mod_file)}
+        mod_id = 'better-truck'
+        if dynamic:
+            resource_hash = modloader.digest(mod_file)
+        else:
+            modloader.build(root, root / 'prepared.pack', overlay)
+            os.replace(root / 'prepared.pack', root / 'data.pack')
+            resource_hash = modloader.archive_resource_hashes(root / 'data.pack', {'asset.bin'})['asset.bin']
+        archive_hash = modloader.digest(root / 'data.pack')
+        session_id = 'a' * 32
+        manifest = hook_bridge.write_active_mods(
+            root, overlay, root / 'session.log', session_id=session_id,
+            mod_ids={'BetterTruck': mod_id}, file_hashes={'asset.bin': resource_hash},
+            archive_hash=archive_hash, overlay_mode='DYNAMIC' if dynamic else 'ARCHIVE')
+        hook_path = manifest.parent / 'hook-status.4242.tsv'
+        hook_path.write_text(
+            f'{hook_bridge.HOOK_STATUS_MAGIC}\nSESSION\t{session_id}\nPID\t4242\nSTATE\tREADY\n'
+            f'VERSION\t{hook_bridge.HOOK_VERSION}\nRESOURCE_API\tACTIVE\n',
+            encoding='ascii')
+        api_path = manifest.parent / 'resource-api.4242.tsv'
+        hex_text = lambda value: value.encode('utf-8').hex().upper()
+        api_path.write_text('\n'.join([
+            hook_bridge.RESOURCE_API_MAGIC,
+            f'SESSION\t{session_id}', 'PID\t4242', 'STATE\tACTIVE',
+            f'ARCHIVE\t{archive_hash}', f'GAME\t{"b" * 64}',
+            'HOOK_CALLS\t7', 'MOD_RESOURCE_CALLS\t1', 'PARSER_HOOK\tACTIVE',
+            f'MODE\t{"DYNAMIC" if dynamic else "ARCHIVE"}', 'EVENTS_DROPPED\t0',
+            'SUMMARY\t1\t0\t0\t1\t1\t0',
+            f'MOD\t{hex_text(mod_id)}\t{hex_text("BetterTruck")}\t1\t0\t0\t1\t1',
+            f'FILE\t{hex_text("asset.bin")}\t{hex_text(mod_id)}\t{hex_text("BetterTruck")}\t'
+            f'{resource_hash}\tREAD_OK\t1\t1\t0',
+        ]) + '\n', encoding='ascii')
+        if dynamic:
+            with api_path.open('a', encoding='ascii') as stream:
+                stream.write(
+                    f'EVENT\t1\t10\tRESOURCE_OPEN\t{hex_text("asset.bin")}\t{hex_text(mod_id)}\t'
+                    f'{hex_text("BetterTruck")}\tOVERRIDDEN\tMOD\t6\t\n')
+        if parser_error:
+            with api_path.open('a', encoding='ascii') as stream:
+                stream.write(
+                    f'PARSER_ERROR\t{hex_text("asset.bin")}\t{hex_text(mod_id)}\t'
+                    f'{hex_text("BetterTruck")}\t{hex_text("fatal: asset.bin: invalid model data")}\t1\n')
+        return manifest, hook_path, api_path
+
+    def test_report_combines_archive_hook_and_resource_evidence_and_exports_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._prepare_live_report(root)
+
+            report = modloader.collect_mod_report(root, pid=4242)
+            output = modloader.show_mod_report(root, pid=4242, output_path='exported-report.json')
+
+            self.assertTrue(report['session']['archive_matches_current'])
+            self.assertTrue(report['session']['hook_ready'])
+            self.assertEqual(report['mods'][0]['resources'][0]['read_state'], 'READ_OK')
+            self.assertEqual(report['mods'][0]['resources'][0]['archive_presence_now'], 'VERIFIED_PRESENT')
+            self.assertEqual(report['mods'][0]['resources'][0]['parser_state'], 'NO_ERROR_REPORTED')
+            self.assertTrue((root / 'modloader' / 'reports' / modloader.REPORT_NAME).is_file())
+            self.assertTrue((root / 'exported-report.json').is_file())
+            self.assertEqual(output, 0)
+
+    def test_saved_report_remains_exportable_after_session_files_are_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, hook_path, api_path = self._prepare_live_report(root)
+            report = modloader.collect_mod_report(root, pid=4242)
+            modloader._save_final_mod_report(root, manifest)
+            manifest.unlink()
+            hook_path.unlink()
+            api_path.unlink()
+
+            saved = modloader.collect_mod_report(root)
+
+            self.assertEqual(saved['session']['session_id'], report['session']['session_id'])
+            self.assertEqual(saved['mods'][0]['resources'][0]['read_state'], 'READ_OK')
+
+    def test_report_shows_parser_error_with_resource_and_owning_mod(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._prepare_live_report(root, parser_error=True)
+
+            report = modloader.collect_mod_report(root, pid=4242)
+
+            mod = report['mods'][0]
+            resource = mod['resources'][0]
+            self.assertEqual(mod['name'], 'BetterTruck')
+            self.assertEqual(resource['path'], 'asset.bin')
+            self.assertEqual(resource['parser_state'], 'ERROR_REPORTED')
+            self.assertIn('fatal: asset.bin: invalid model data', resource['parser_errors'][0]['message'])
+
+    def test_dynamic_report_identifies_source_file_and_mod_event_without_claiming_pack_presence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._prepare_live_report(root, dynamic=True)
+
+            report = modloader.collect_mod_report(root, pid=4242)
+
+        mod = report['mods'][0]
+        resource = mod['resources'][0]
+        self.assertEqual(report['session']['overlay_mode'], 'DYNAMIC')
+        self.assertTrue(report['session']['archive_matches_current'])
+        self.assertEqual(mod['active_overrides'], 1)
+        self.assertEqual(mod['archive_verified_overrides'], 0)
+        self.assertEqual(resource['archive_presence_now'], 'NOT_PACKED')
+        self.assertEqual(resource['source_file'], 'BetterTruck/asset.bin')
+        self.assertEqual(report['session']['events'][0]['source'], 'MOD')
 
 
 class RuntimeArtifactTests(unittest.TestCase):

@@ -2,7 +2,7 @@
 
 ## Description
 
-DirtTown ModLoader lets you install resource-replacement mods for **Dirt Town Demo**. It applies files from your `mods/` folders to the game's `data.pack`, starts the game through Steam, and restores the original archive after the game closes. The current release is **0.8.0**.
+DirtTown ModLoader lets you install resource-replacement mods for **Dirt Town Demo**. It applies files from your `mods/` folders to the game's `data.pack` (or supplies them dynamically at load time with `--dynamic-overlay`), starts the game through Steam, and restores the original archive after the game closes. The current release is **0.8.1**.
 
 [Download the latest release](https://github.com/masterknack/DirtTown-ModLoader/releases/latest)
 
@@ -15,11 +15,14 @@ See the [changelog](CHANGELOG.md) for changes and fixes by version.
 - Use named profiles to select a set of mods without editing each mod's manifest.
 - See game, archive, last-session, and recovery status from the command line.
 - Verify the activated archive and every winning mod resource before asking Steam to start the game.
-- Track live resource reads and failures through the game's internal resource API; query them with `--runtime-status`.
+- Export a combined per-mod and per-resource report with archive, hook, read, and parser-diagnostic status.
+- Track live resource reads and matching parser diagnostics through the game's internal resource API; query them with `--runtime-status`.
+- Enable or disable mods from the command line, and create profiles without hand-editing TOML files.
 - Warn when `data.pack` differs from the last accepted fingerprint, which may indicate a game update.
 - Replace existing text and binary resources, including TOML, mesh, image, font, and sound files.
 - Resolve conflicts between mods with configurable priorities.
-- Show an in-game `MOD LIST` badge with the active mod count and a clickable list of winning mods.
+- Show a native **MODS** button beside **Quit** in the game's main menu that opens an in-game Dear ImGui tracking panel listing active mods, replaced files, live read results, and parser diagnostics.
+- Filter the in-game resource list by read errors, unused resources, and successful reads; scroll natively through large lists.
 - Launch the game through Steam and restore the original `data.pack` after a normal session.
 - Build a modded archive for inspection without launching the game or replacing the original.
 - Unpack, repack, validate, and recover the game's archive with safety checks.
@@ -29,7 +32,7 @@ See the [changelog](CHANGELOG.md) for changes and fixes by version.
 - `modloader.py` is the command-line entry point. It scans mods, resolves exact-path conflicts and profiles, builds the staged archive, verifies the activated `data.pack`, launches through Steam, and restores the original after the session.
 - `monitor.py` tracks the game process tree and keeps the recovery copy when the process state is uncertain.
 - `hook_bridge.py` injects the DLL and validates its session-bound, per-resource status API.
-- `hook/` contains the 64-bit Windows overlay and the reverse-engineered resource hook. It lists selected mods and records actual resource-function results.
+- `hook/` contains the 64-bit x64 hook DLL implementing the native in-game **MODS** menu panel, dynamic resource overrides, and reverse-engineered resource/parser diagnostics.
 - `pack_digp.py` and `unpack_digp.py` implement the DIGP archive tools used for packing, extraction, and validation.
 - `tools/` contains optional Blender and command-line utilities for supported static DIGM v2 meshes. See [`tools/README.md`](tools/README.md) for installation and format limits.
 - `tests/` contains the Python regression suite for archive handling, mod resolution, monitoring, and the resource API.
@@ -98,6 +101,22 @@ mods = ["BetterTruck", "BetterWeather"]
 
 Run `modloader_dt.exe --profile VanillaPlus` to launch with that profile, or add `--profile VanillaPlus` to `--check-mods` or `--build-only`. Only the listed folders are considered; a mod with `enabled = false` remains disabled. Use `--list-profiles` to see available profiles. Without `--profile`, all enabled mod folders are used.
 
+Create a profile from existing mod folders without writing TOML by hand:
+
+```powershell
+.\modloader_dt.exe --create-profile VanillaPlus --mods BetterTruck BetterWeather
+.\modloader_dt.exe --list-profiles
+```
+
+Toggle a mod from the command line. Other manifest fields and comments are preserved:
+
+```powershell
+.\modloader_dt.exe --disable-mod BetterTruck
+.\modloader_dt.exe --enable-mod BetterTruck
+```
+
+These commands refuse to change mod files while the game is running or a recovery session is pending.
+
 ## Check and launch mods
 
 To build the modded archive without starting the game or replacing the original archive, run this from the game folder:
@@ -114,24 +133,47 @@ To preview the selected mods without building an archive or launching the game, 
 
 The preview reports each mod's status and priority, effective override count, and every conflict with its winning mod. Add `--profile NAME` to preview a profile. The command records the initial archive fingerprint if none exists yet.
 
-The result is saved as `modloader/data.modded.pack`. To play, run `modloader_dt.exe`. After it confirms the game has closed, the loader restores the original archive. If it cannot confirm that, it keeps the backup for recovery. It waits up to 60 seconds for Steam to start the game; use `--startup-timeout 120` to wait longer.
+The result is saved as `modloader/data.modded.pack`. To play with the archive workflow, run `modloader_dt.exe`. After it confirms the game has closed, the loader restores the original archive. If it cannot confirm that, it keeps the backup for recovery. It waits up to 60 seconds for Steam to start the game; use `--startup-timeout 120` to wait longer.
+
+### Dynamic resource overlay (no `data.pack` replacement)
+
+To supply existing resource paths directly from enabled mod folders when the game opens them, run:
+
+```powershell
+.\modloader_dt.exe --dynamic-overlay
+```
+
+The loader resolves mod priority/conflicts and checks each winning source hash. For a tracked exact path, the in-game hook calls the normal archive loader, then replaces its returned byte buffer with the mod file before returning to the game. Other paths continue through `data.pack`. If a source is missing, has changed since activation, or cannot be copied into the game's buffer, the hook reports a fallback and preserves the successful archive result when available. This mode requires the included hook DLL and the supported game executable build listed in [the hook notes](hook/README.md); it fails closed for unverified builds. The loader does not write a modded archive or replace `data.pack` in this mode.
+
+The source file is hash-checked again when requested. Editing it during a session causes the request to fall back; restart the game through ModLoader to activate the changed file. Resources already loaded or cached by the game are not refreshed, so this is load-time redirection rather than a full live reload of a running scene.
 
 ## In-game mod list
 
-When the included hook DLL is available, a small Windows overlay appears in the top-right of the game window. The DLL confirms its session and PID to ModLoader before the launcher records the hook as ready. Its badge counts every enabled mod selected by the current profile, including mods with no winning replacements. Click **MOD LIST** to open tracking, or press **Ctrl+F10**. The panel gives each mod its own aggregate status and lists every winning replaced path beneath it, so mods such as BetterDozer and BetterTruck are tracked independently.
+On the supported Dirt Town Demo build, ModLoader enables a native **MODS** button beside **Quit** in the main menu by default (pass `--no-native-menu` to disable it). Clicking **MODS** (or pressing **Ctrl+F10** in the main menu) opens the native **MODS** panel directly inside the game's own UI — styled like the game's Settings panel, with no separate floating Windows badge or popup window. Close the panel with its **close** button, **Esc**, **Ctrl+F10**, or by clicking **MODS** again. Each press of **MODS** records `UI_BUTTON_PRESSED` in the session log; use `--runtime-status` for the live count or `--mod-report` for the saved result.
 
-After replacing `data.pack`, ModLoader reads the activated archive again and verifies its SHA-256 and the decoded SHA-256 of every winning override. The in-game list shows every selected mod and every winning resource, including BetterDozer and BetterTruck. **Loaded in active data.pack** means the resource is present there with the expected bytes. This archive check is separate from the runtime result: the resource API reports whether the game later requested and read that path successfully.
+When the included hook DLL is available, it confirms its session and PID to ModLoader before the launcher records the hook as ready. The native **MODS** panel displays every enabled mod selected by the current profile (including mods with zero winning replacements), gives each mod its own aggregate status, and lists every winning replaced path beneath it so mods such as BetterDozer and BetterTruck are tracked independently. If the hook DLL is missing or the game executable has changed to an unsupported build, archive launches safely fall back without crashing and keep archive verification active.
 
-The hook also observes the game's shared DIGP resource-open function. For the supported executable build, each winning resource changes to **READ_OK** when that function returns success or **READ_ERROR** when it fails. Repeated attempts retain both success and failure counts. **NOT_ACCESSED** means the hook has not seen the game request that path since injection; it does not undo the archive verification. The hook is tied to the known game executable hash, so it refuses to patch a different build until its function address is checked.
+In archive mode, ModLoader reads the activated archive again and verifies its SHA-256 and the decoded SHA-256 of every winning override. In dynamic mode, the list shows the selected mods and winning resource sources without placing them in `data.pack`; the archive hash remains the baseline. The runtime event identifies which source actually supplied each requested path.
 
-The mod list is a Windows overlay above the game window, not a control inserted into the game's own menus. It writes a session- and PID-bound file at `modloader/resource-api.<PID>.tsv`. Query the current results from another terminal while the game is running:
+The hook monitors the game's shared DIGP resource-open function. In archive mode, each winning resource changes to **READ_OK** when the function returns success or **READ_ERROR** when it fails. In dynamic mode, events distinguish `OVERRIDDEN` from `FALLBACK` to the pack. Repeated attempts retain success/error counts. **NOT_ACCESSED** means the hook has not seen the game request that path since injection. Events include the mod, exact resource path, source, result, byte count and details; the API reports dropped events if its bounded buffer fills. The hook is tied to the known executable hash and verifies UI function signatures before patching, so it fails closed on a different build until rechecked.
+
+The hook also writes a session- and PID-bound status file at `modloader/resource-api.<PID>.tsv`. Query the current results from another terminal while the game is running:
 
 ```powershell
 .\modloader_dt.exe --runtime-status
 .\modloader_dt.exe --runtime-status --pid 14456
 ```
 
-Python integrations can use `hook_bridge.read_resource_api_status(...)` to read and validate the same API. `READ_OK` confirms that the game's resource function returned the stream; parser-level errors after that call and gameplay effects are outside this API's current coverage. The hook can miss resources read before DLL injection and lazy resources not requested yet. If the DLL is missing or injection is blocked, the archive remains verified but live resource results are unavailable. Do not disable security software.
+Use the in-game **All**, **Errors**, **Not used**, and **Read OK** filters to narrow the list. The mouse wheel scrolls through matching mods and resources; the error filter places affected file paths next to their owning mods. Each resource row also shows its latest matching runtime event, including its sequence, result, source, byte count, elapsed time, and any detail reported by the hook.
+
+Export the combined report while the game is open, or read the report automatically saved after a normal session:
+
+```powershell
+.\modloader_dt.exe --mod-report
+.\modloader_dt.exe --mod-report mod-report.json
+```
+
+The default JSON file is `modloader/reports/mod-report-latest.json`. It includes the archive/session state, hook state, each resource's aggregate read result and recent events. An additional path can be supplied to make a copy. `OVERRIDDEN/MOD` confirms that the hook copied mod bytes into the game's resource buffer; `READ_OK` confirms the original pack function returned a stream. The parser hook captures formatted `fatal:` messages only when they contain the exact path of a tracked mod resource; **no reported parser error is not proof that every parser accepted the file**. Neither signal alone proves gameplay effects. The hook can miss reads that happened before injection and lazy resources not requested yet. If a hook is unavailable, archive verification still works, but dynamic overlay mode refuses to launch without its required hook. Do not disable security software.
 
 ## If the loader was interrupted
 
@@ -189,4 +231,8 @@ This validates the current archive and saves its fingerprint as the new baseline
 
 Building requires Windows, Python 3.11 or newer, and MinGW-w64 `gcc` and `g++` in `PATH`. Run `build_exe.bat` to create `dist/v<version>/modloader_dt.exe` and `dist/v<version>/modloader/dirt_town_mod_overlay.dll`; it also copies them into the parent game installation folder.
 
-GitHub Actions checks Python syntax on pushes and pull requests to `main`. Pushing a matching `vX.Y.Z` tag builds a release ZIP containing the executable, hook DLL, license, README, changelog, and a `src/` snapshot of the tagged source. It publishes the ZIP and its SHA-256 checksum as a GitHub Release, using the matching dated changelog entry for release notes. See [RELEASING.md](RELEASING.md) for the release checklist.
+GitHub Actions runs the Python regression suite, checks syntax, and builds the executable on pushes and pull requests to `main`. The build smoke-checks the executable's help output. A matching `vX.Y.Z` tag also validates the release ZIP contents and SHA-256 before publishing it with the matching dated changelog entry. See [RELEASING.md](RELEASING.md) for the release checklist.
+
+## License
+
+Original project code, documentation, and included sample assets are licensed under the [MIT License](LICENSE). Third-party components keep their own terms; the vendored MinHook license is included at `hook/third_party/minhook/LICENSE.txt`. This project license does not cover Dirt Town Demo or its game files.

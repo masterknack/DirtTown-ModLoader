@@ -8,6 +8,18 @@ __pycache__/
 build/
 dist/
 
+# Reverse-engineering notes, experiments, databases, and temporary files
+docs/
+experimental/
+*.i64
+*.idb
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
+*.tmp
+
 # Runtime files
 modloader/
 logs/
@@ -15,6 +27,7 @@ logs/
 modloader.lock
 modloader-session.json
 recovery-state.json
+mod-report*.json
 *.pack
 *.pack.*
 data/
