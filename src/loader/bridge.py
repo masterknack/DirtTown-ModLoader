@@ -1,4 +1,4 @@
-"""Session metadata and process injection for the optional in-game mod list."""
+"""Session metadata, IPC status readers, and process injection for dt_hook.dll."""
 import ctypes
 import logging
 import os
@@ -10,10 +10,11 @@ import uuid
 from ctypes import wintypes
 from pathlib import Path
 
-from monitor import matching_process_state
+from .config import VERSION, runtime_dir
+from .monitor import matching_process_state
 
 LOG = logging.getLogger('modloader')
-HOOK_DLL = 'dirt_town_mod_overlay.dll'
+HOOK_DLL = 'dt_hook.dll'
 MANIFEST_NAME = 'active-mods.tsv'
 MANIFEST_MAGIC_V3 = 'DIRTTOWN_MODS_V3'
 MANIFEST_MAGIC = 'DIRTTOWN_MODS_V4'
@@ -26,7 +27,8 @@ RESOURCE_API_MAGIC_V2 = 'DIRTTOWN_RESOURCE_API_V2'
 RESOURCE_API_MAGIC = 'DIRTTOWN_RESOURCE_API_V3'
 MENU_RESOURCE_API_MAGIC = 'DIRTTOWN_RESOURCE_API_V4'
 HOOK_STATUS_MAGIC = 'DIRTTOWN_HOOK_V1'
-HOOK_VERSION = '0.8.2'
+HOOK_VERSION = VERSION
+
 
 def _hex_text(value):
     return value.encode('utf-8').hex().upper()
@@ -56,8 +58,9 @@ def _valid_mod_folder_name(value):
 
 def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
                       file_hashes=None, archive_hash=None, overlay_mode='ARCHIVE',
-                      native_menu=False, catalog=None, profile_name=None, available_profiles=None):
-    """Atomically write every active mod and each winning archive replacement."""
+                      native_menu=False, catalog=None, profile_name=None,
+                      available_profiles=None, debug_mode=False):
+    """Atomically write active mod metadata into modloader/.runtime/active-mods.tsv."""
     session_id = session_id or uuid.uuid4().hex
     if not _valid_session_id(session_id):
         raise ValueError('Session ID must be 32 lowercase hexadecimal characters')
@@ -67,6 +70,8 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
         raise ValueError('Overlay mode must be ARCHIVE or DYNAMIC')
     if type(native_menu) is not bool:
         raise ValueError('native_menu must be a boolean')
+    if type(debug_mode) is not bool:
+        raise ValueError('debug_mode must be a boolean')
     if catalog is not None and not native_menu:
         raise ValueError('Catalog metadata requires native_menu=True')
     if profile_name is not None and (
@@ -87,10 +92,8 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
     if any(not isinstance(mod_ids.get(owner, owner), str) or not mod_ids.get(owner, owner)
            for owner, _source in overlay.values()):
         raise ValueError('Every active override must have a non-empty mod ID')
-    folder = Path(root) / 'modloader'
-    if folder.is_symlink():
-        raise ValueError('modloader directory must not be a symlink')
-    folder.mkdir(exist_ok=True)
+
+    folder = runtime_dir(root, create=True)
     destination = folder / MANIFEST_NAME
     if destination.is_symlink():
         raise ValueError(f'{MANIFEST_NAME} must not be a symlink')
@@ -219,6 +222,8 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
     ]
     if native_menu:
         rows.append('NATIVE_MENU\tMOD_LIST')
+    if catalog is not None:
+        rows.append(f'DEBUG\t{1 if debug_mode else 0}')
     if catalog is not None and profile_name:
         rows.append(f'PROFILE\t{_hex_text(profile_name)}')
     rows.extend(
@@ -299,6 +304,8 @@ def read_active_mods_manifest(path):
     overlay_mode = 'ARCHIVE'
     mode_seen = False
     native_menu = False
+    debug_seen = False
+    debug_mode = False
     profile_name = None
     mods = {}
     resources = {}
@@ -333,6 +340,11 @@ def read_active_mods_manifest(path):
             if manifest_version < 5 or native_menu or fields != ['NATIVE_MENU', 'MOD_LIST']:
                 raise ValueError('Invalid native menu declaration in active mod manifest')
             native_menu = True
+        elif fields[0] == 'DEBUG':
+            if manifest_version < 6 or debug_seen or len(fields) != 2 or fields[1] not in {'0', '1'}:
+                raise ValueError('Invalid DEBUG declaration in active mod manifest')
+            debug_seen = True
+            debug_mode = fields[1] == '1'
         elif fields[0] == 'PROFILE':
             if manifest_version < 6 or profile_name is not None or len(fields) != 2:
                 raise ValueError('Invalid profile declaration in active mod manifest')
@@ -492,6 +504,7 @@ def read_active_mods_manifest(path):
         'archive_sha256': archive_hash,
         'overlay_mode': overlay_mode,
         'native_menu': native_menu,
+        'debug': debug_mode,
         'profile': profile_name,
         'log_path': log_path,
         'mods': {row['name']: row['id'] for row in mods.values()},
@@ -504,7 +517,7 @@ def read_active_mods_manifest(path):
 
 
 def read_pending_mod_config(path, *, session_id=None, pid=None):
-    """Read and validate pending load-order changes saved by the in-game MODS panel."""
+    """Read and validate pending config changes saved by the in-game MODS panel."""
     path = Path(path)
     if path.is_symlink() or not path.is_file():
         raise ValueError('Pending mod config must be a regular file')
@@ -523,6 +536,8 @@ def read_pending_mod_config(path, *, session_id=None, pid=None):
     overlay_mode = None
     profile_seen = False
     profile_name = None
+    debug_seen = False
+    debug_mode = None
     entries = []
     seen = set()
     for line in lines[1:]:
@@ -549,6 +564,11 @@ def read_pending_mod_config(path, *, session_id=None, pid=None):
             if len(fields) != 2 or overlay_mode is not None or fields[1] not in {'ARCHIVE', 'DYNAMIC'}:
                 raise ValueError('Invalid MODE field in pending mod config')
             overlay_mode = fields[1]
+        elif kind == 'DEBUG':
+            if len(fields) != 2 or debug_seen or fields[1] not in {'0', '1'}:
+                raise ValueError('Invalid DEBUG field in pending mod config')
+            debug_seen = True
+            debug_mode = fields[1] == '1'
         elif kind == 'PROFILE':
             if len(fields) != 2 or profile_seen:
                 raise ValueError('Invalid PROFILE field in pending mod config')
@@ -596,6 +616,7 @@ def read_pending_mod_config(path, *, session_id=None, pid=None):
         'action': action,
         'overlay_mode': overlay_mode,
         'profile': profile_name if profile_seen else None,
+        'debug': debug_mode if debug_seen else None,
         'mods': entries,
     }
 
@@ -814,8 +835,10 @@ def read_resource_api_status(path, *, session_id=None, pid=None,
             raise ValueError(f'Unknown row in resource API status: {kind}')
 
     required = {'SESSION', 'PID', 'STATE', 'ARCHIVE', 'GAME', 'HOOK_CALLS', 'MOD_RESOURCE_CALLS'}
-    if api_version >= 2: required.add('PARSER_HOOK')
-    if api_version >= 3: required.update({'MODE', 'EVENTS_DROPPED'})
+    if api_version >= 2:
+        required.add('PARSER_HOOK')
+    if api_version >= 3:
+        required.update({'MODE', 'EVENTS_DROPPED'})
     if set(scalars) != required or summary is None:
         raise ValueError('Resource API status is incomplete')
     if (api_version == 4 and native_menu is None) or (
@@ -941,7 +964,7 @@ def read_resource_api_status(path, *, session_id=None, pid=None,
 
 
 class ResourceApiWatcher:
-    """Poll the in-process hook's per-resource results and report only native API evidence."""
+    """Poll the in-process hook's per-resource results."""
     def __init__(self, status_path, pid, session_id, expected_archive_hash,
                  expected_mods, expected_resources, poll_interval=0.25,
                  expected_overlay_mode='ARCHIVE', expected_native_menu=None):
@@ -1027,7 +1050,7 @@ class ResourceApiWatcher:
 
     def _report_final(self):
         if self._last is None:
-            LOG.warning('Game resource API produced no status for session=%s pid=%d; per-file runtime reads remain unverified',
+            LOG.warning('Game resource API produced no status for session=%s pid=%d',
                         self.session_id, self.pid)
             return
         summary = self._last['summary']
@@ -1046,12 +1069,12 @@ class ResourceApiWatcher:
                 result = 'READ_OK'
             else:
                 result = 'NOT_ACCESSED'
-            LOG.info('Game mod resource API result: session=%s pid=%d mod_id=%s mod=%s active_overrides=%d overlay_mode=%s read_ok=%d errors=%d not_accessed=%d status=%s evidence_source=internal_resource_hook api_state=%s',
+            LOG.info('Game mod resource API result: session=%s pid=%d mod_id=%s mod=%s active_overrides=%d overlay_mode=%s read_ok=%d errors=%d not_accessed=%d status=%s api_state=%s',
                      self.session_id, self.pid, mod['id'], mod['name'], mod['overrides'],
                      self._last['overlay_mode'], mod['read_ok'], mod['errors'],
                      mod['not_accessed'], result, self._last['state'])
         for resource in self._last['resources']:
-            LOG.info('Game resource API final: session=%s pid=%d path=%s mod_id=%s mod=%s sha256=%s state=%s attempts=%d successes=%d failures=%d evidence_source=internal_resource_hook',
+            LOG.info('Game resource API final: session=%s pid=%d path=%s mod_id=%s mod=%s sha256=%s state=%s attempts=%d successes=%d failures=%d',
                      self.session_id, self.pid, resource['path'], resource['mod_id'],
                      resource['mod'], resource['sha256'], resource['state'], resource['attempts'],
                      resource['successes'], resource['failures'])
@@ -1071,7 +1094,6 @@ class ResourceApiWatcher:
 
 def remove_active_mods(path):
     path = Path(path)
-    # Remove legacy log-derived status files from earlier builds as stale artifacts.
     paths = [path, path.parent / 'runtime-status.tsv']
     paths.extend(
         candidate for candidate in path.parent.glob('resource-api.*.tsv')
@@ -1182,7 +1204,6 @@ def _modules(kernel32, psapi, process):
             return result
 
         error = ctypes.get_last_error()
-        # Steam can expose dirttown.exe before its loader has finished mapping DLLs.
         if error == 299 and attempt < 15:  # ERROR_PARTIAL_COPY
             time.sleep(0.2)
             continue
@@ -1221,7 +1242,7 @@ def _remote_load_library_address(kernel32, psapi, process):
 
 
 def inject_overlay(pid, executable, dll_path, timeout_ms=15000):
-    """Load the x64 overlay into the exact game process; never target another executable."""
+    """Load the x64 hook DLL into the exact game process."""
     if os.name != 'nt' or ctypes.sizeof(ctypes.c_void_p) != 8:
         raise RuntimeError('The in-game hook requires 64-bit Python on Windows')
     executable = Path(executable).resolve(strict=True)
@@ -1230,7 +1251,7 @@ def inject_overlay(pid, executable, dll_path, timeout_ms=15000):
         raise ValueError('Hook path must point to a DLL')
     kernel32, psapi = _configure_win32()
 
-    access = 0x0002 | 0x0008 | 0x0010 | 0x0020 | 0x0400  # thread, query, VM operation/read/write
+    access = 0x0002 | 0x0008 | 0x0010 | 0x0020 | 0x0400
     process = kernel32.OpenProcess(access, False, pid)
     if not process:
         raise _winerror(kernel32, 'OpenProcess')
@@ -1265,8 +1286,6 @@ def inject_overlay(pid, executable, dll_path, timeout_ms=15000):
         exit_code = wintypes.DWORD()
         if not kernel32.GetExitCodeThread(thread, ctypes.byref(exit_code)):
             raise _winerror(kernel32, 'GetExitCodeThread')
-        # On 64-bit Windows, GetExitCodeThread truncates the 64-bit HMODULE to 32 bits,
-        # which can be 0 if the module base has zero low 32 bits. Confirm via EnumProcessModules.
         loaded_module = _modules(kernel32, psapi, process).get(dll_path.name.casefold())
         if loaded_module:
             return ctypes.cast(loaded_module, ctypes.c_void_p).value
@@ -1276,7 +1295,6 @@ def inject_overlay(pid, executable, dll_path, timeout_ms=15000):
     finally:
         if thread:
             kernel32.CloseHandle(thread)
-        # A timed-out LoadLibraryW may still be reading the path from the game process.
         if remote_buffer and (thread is None or thread_finished):
             kernel32.VirtualFreeEx(process, remote_buffer, 0, 0x8000)
         kernel32.CloseHandle(process)
@@ -1310,7 +1328,7 @@ def hook_ready(path, session_id, pid):
 
 
 class HookWatcher:
-    """Inject once into each matching game PID while Steam starts the session."""
+    """Inject dt_hook.dll once into each matching game PID."""
     def __init__(self, executable, dll_path, startup_timeout, overlay=None,
                  status_path=None, session_id=None, mod_ids=None,
                  file_hashes=None, archive_hash=None, overlay_mode='ARCHIVE', native_menu=False):
@@ -1353,7 +1371,7 @@ class HookWatcher:
                 matches, unknown = matching_process_state(self.executable)
                 unknown_seen = unknown_seen or bool(unknown)
             except Exception as error:
-                LOG.warning('Could not inspect game processes for the mod list hook: %s', error)
+                LOG.warning('Could not inspect game processes for hook injection: %s', error)
                 matches = []
                 unknown_seen = True
             for pid in matches:
@@ -1376,7 +1394,7 @@ class HookWatcher:
                     continue
                 try:
                     handle = inject_overlay(pid, self.executable, self.dll_path)
-                    LOG.info('In-game mod list hook loaded (PID %d, module 0x%08X)', pid, handle)
+                    LOG.info('Hook DLL loaded (PID %d, module 0x%08X)', pid, handle)
                     if self.status_path is not None:
                         ready_path = self.status_path.parent / f'hook-status.{pid}.tsv'
                         deadline_ready = time.monotonic() + 3.0
@@ -1388,19 +1406,19 @@ class HookWatcher:
                                         if '\t' in line)
                                 except (OSError, UnicodeError, ValueError):
                                     handshake = {}
-                                LOG.info('In-game hook handshake: READY session=%s pid=%d version=%s resource_api=%s',
+                                LOG.info('Hook handshake: READY session=%s pid=%d version=%s resource_api=%s',
                                          self.session_id, pid, HOOK_VERSION,
                                          handshake.get('RESOURCE_API', 'unknown'))
                                 break
                             self._stop.wait(0.05)
                         else:
-                            LOG.warning('In-game hook handshake not received: session=%s pid=%d',
+                            LOG.warning('Hook handshake not received: session=%s pid=%d',
                                         self.session_id, pid)
                 except Exception as error:
-                    LOG.warning('Could not load the in-game mod list hook into PID %d: %s', pid, error)
+                    LOG.warning('Could not load hook DLL into PID %d: %s', pid, error)
             if time.monotonic() >= deadline:
                 if not attempted:
-                    LOG.warning('No game process appeared for the in-game mod list hook within %.1fs',
+                    LOG.warning('No game process appeared for hook injection within %.1fs',
                                 self.startup_timeout)
                 if not self._resource_api_watchers and unknown_seen:
                     LOG.warning('Game process state could not be confirmed; no resource API status is available')

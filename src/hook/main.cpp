@@ -1,0 +1,54 @@
+#include "state.hpp"
+
+namespace dt_hook {
+
+DWORD WINAPI hook_thread(void*) {
+    if (!read_session_metadata()) {
+        log_line("ERROR", "active-mods.tsv is missing or invalid; hook not installed");
+        return 1;
+    }
+    g_resource_status_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!g_resource_status_event) {
+        g_resource_api_state = "HOOK_FAILED";
+        log_line("ERROR", "failed to create status event (%lu)", GetLastError());
+    } else {
+        install_resource_api();
+    }
+    if (g_resource_api_state == "ACTIVE") {
+        install_parser_diagnostic_hook();
+        if (g_native_menu_requested && install_native_menu()) {
+            g_native_menu_active.store(true, std::memory_order_release);
+        }
+    } else {
+        g_parser_hook_state = g_resource_api_state == "UNSUPPORTED_BUILD" ? "UNSUPPORTED_BUILD" : "HOOK_FAILED";
+    }
+    g_resource_status_dirty.store(true, std::memory_order_release);
+    HANDLE status_thread = CreateThread(nullptr, 0, resource_status_writer_thread, nullptr, 0, nullptr);
+    if (!status_thread) {
+        g_resource_api_state = "HOOK_FAILED";
+        log_line("ERROR", "failed to start status writer thread (%lu)", GetLastError());
+    } else {
+        CloseHandle(status_thread);
+        if (g_resource_status_event) SetEvent(g_resource_status_event);
+    }
+    if (write_hook_ready(g_runtime_directory)) {
+        log_line("INFO", "ready (session=%s, pid=%lu, api=%s, menu=%s)",
+                 g_session_id.c_str(), GetCurrentProcessId(), g_resource_api_state.c_str(),
+                 g_native_menu_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE");
+    } else {
+        log_line("WARN", "failed to write hook handshake (session=%s)", g_session_id.c_str());
+    }
+    return 0;
+}
+
+} // namespace dt_hook
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        dt_hook::g_module = instance;
+        DisableThreadLibraryCalls(instance);
+        HANDLE thread = CreateThread(nullptr, 0, dt_hook::hook_thread, nullptr, 0, nullptr);
+        if (thread) CloseHandle(thread);
+    }
+    return TRUE;
+}

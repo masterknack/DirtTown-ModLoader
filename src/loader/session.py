@@ -1,0 +1,533 @@
+"""Steam launch orchestration, dynamic/archive session loops, and in-game config transitions."""
+import json
+import logging
+import os
+import re
+import time
+import tomllib
+import uuid
+from pathlib import Path
+
+from .archive import (
+    archive_check,
+    archive_resource_hashes,
+    build,
+    ensure_game_stopped,
+    entries,
+    recover,
+    verify_activated_archive,
+)
+from .bridge import (
+    HOOK_DLL,
+    RESOURCE_API_NAME,
+    find_pending_mod_config,
+    remove_active_mods,
+    start_hook_watcher,
+    write_active_mods,
+)
+from .config import (
+    DEFAULT_RESTART_DELAY,
+    MOD_DIR,
+    SUPPORTED_HOOK_GAME_SHA256,
+    _UNSET,
+    _load_available_profiles,
+    _restore_config_bytes,
+    _snapshot_config_bytes,
+    archive_fingerprint,
+    cleanup_runtime_dir,
+    digest,
+    has_recovery_artifacts,
+    read_config,
+    recovery_paths,
+    save_config,
+    warn_archive_baseline,
+)
+from .mods import mods
+from .monitor import DEFAULT_STARTUP_TIMEOUT, matching_process_state, snapshot, stamp, supervise
+from .report import _save_final_mod_report
+
+LOG = logging.getLogger('modloader')
+
+
+def find_steam_app_id(root, override=None):
+    root = Path(root)
+    if override is not None:
+        return str(override)
+    steamapps = root.parent.parent
+    for manifest in steamapps.glob('appmanifest_*.acf'):
+        try:
+            content = manifest.read_text(encoding='utf-8-sig')
+        except OSError:
+            continue
+        install = re.search(r'^\s*"installdir"\s*"([^"]+)"', content, re.MULTILINE)
+        appid = re.search(r'^\s*"appid"\s*"([0-9]+)"', content, re.MULTILINE)
+        if install and appid and install.group(1).casefold() == root.name.casefold():
+            return appid.group(1)
+    raise RuntimeError(f'Steam app manifest not found for {root}; use --steam-appid to specify it')
+
+
+def start_steam(app_id):
+    if os.name != 'nt':
+        raise RuntimeError('Steam URI launching is supported on Windows only')
+    os.startfile(f'steam://run/{app_id}')
+
+
+def _prepare_mod_list_hook(root, exe, overlay, startup_timeout, log_path,
+                           session_id, mod_ids, file_hashes, archive_hash,
+                           overlay_mode='ARCHIVE', required=False, native_menu=True,
+                           catalog=None, profile_name=None, available_profiles=None,
+                           debug_mode=False):
+    root = Path(root)
+    if required and not log_path:
+        raise RuntimeError('The in-game API requires a writable ModLoader log path')
+    if required:
+        dll = root / MOD_DIR / HOOK_DLL
+        if dll.is_symlink() or not dll.is_file():
+            raise FileNotFoundError(f'The in-game API requires the hook DLL: {dll}')
+    manifest = None
+    if log_path:
+        try:
+            manifest = write_active_mods(
+                root, overlay, log_path, session_id=session_id,
+                mod_ids=mod_ids, file_hashes=file_hashes, archive_hash=archive_hash,
+                overlay_mode=overlay_mode, native_menu=native_menu,
+                catalog=catalog if native_menu else None,
+                profile_name=profile_name if native_menu else None,
+                available_profiles=available_profiles if native_menu else None,
+                debug_mode=debug_mode)
+        except (OSError, RuntimeError, ValueError) as error:
+            if required:
+                raise
+            LOG.warning('In-game hook unavailable; could not prepare session data: %s', error)
+    if required and manifest is None:
+        raise RuntimeError('The in-game API session manifest could not be created')
+    watcher = None
+    if manifest is not None:
+        try:
+            watcher = start_hook_watcher(
+                root, exe, manifest, startup_timeout, overlay,
+                manifest.parent / RESOURCE_API_NAME, session_id=session_id,
+                mod_ids=mod_ids, file_hashes=file_hashes, archive_hash=archive_hash,
+                overlay_mode=overlay_mode, native_menu=native_menu)
+        except Exception as error:
+            if required:
+                raise
+            LOG.warning('In-game hook watcher could not be started: %s', error)
+    if required and watcher is None:
+        raise RuntimeError('The in-game API watcher could not be started')
+    return manifest, watcher
+
+
+def _consume_pending_mod_config(root, manifest, session_id):
+    """Apply pending config edits written by the in-game MODS panel and return transition info."""
+    root = Path(root)
+    empty = {
+        'applied': False, 'restart': False, 'overlay_mode': None,
+        'profile': None, 'debug': None, 'previous_bytes': None,
+    }
+    if manifest is None or not session_id:
+        return empty
+    pending = find_pending_mod_config(manifest.parent, session_id)
+    if pending is None:
+        return empty
+    previous_bytes = _snapshot_config_bytes(root)
+    mods_folder = root / 'mods'
+    installed = {}
+    if mods_folder.is_dir() and not mods_folder.is_symlink():
+        for path in sorted(mods_folder.iterdir()):
+            if path.is_dir() and not path.is_symlink():
+                installed[path.name.casefold()] = path.name
+    resolved = []
+    seen = set()
+    for entry in pending['mods']:
+        key = entry['name'].casefold()
+        canonical = installed.get(key)
+        if canonical is None or key in seen:
+            continue
+        seen.add(key)
+        resolved.append({'name': canonical, 'enabled': bool(entry['enabled'])})
+    for key, canonical in installed.items():
+        if key not in seen:
+            manifest_file = mods_folder / canonical / 'mod.toml'
+            default_enabled = True
+            if manifest_file.is_file() and not manifest_file.is_symlink():
+                try:
+                    cfg = tomllib.loads(manifest_file.read_text(encoding='utf-8-sig')).get('mod', {})
+                    if isinstance(cfg, dict) and type(cfg.get('enabled')) is bool:
+                        default_enabled = cfg['enabled']
+                except (OSError, ValueError):
+                    pass
+            resolved.append({'name': canonical, 'enabled': default_enabled})
+    saved_profile = pending['profile'] if pending.get('profile') is not None else _UNSET
+    saved_debug = pending['debug'] if pending.get('debug') is not None else _UNSET
+    saved_path = save_config(
+        root, resolved,
+        overlay_mode=pending.get('overlay_mode'),
+        active_profile=saved_profile,
+        debug=saved_debug,
+    )
+    LOG.info('Saved in-game config (%d mods, action=%s%s%s%s): %s',
+             len(resolved), pending['action'],
+             f', mode={pending["overlay_mode"]}' if pending.get('overlay_mode') else '',
+             f', profile={pending["profile"] or "all"}' if pending.get('profile') is not None else '',
+             f', debug={"on" if pending["debug"] else "off"}' if pending.get('debug') is not None else '',
+             saved_path)
+    return {
+        'applied': True,
+        'restart': pending['action'] == 'APPLY_AND_RESTART',
+        'overlay_mode': pending.get('overlay_mode'),
+        'profile': pending.get('profile'),
+        'debug': pending.get('debug'),
+        'previous_bytes': previous_bytes,
+    }
+
+
+def _can_use_dynamic_overlay(root):
+    root = Path(root)
+    exe = root / 'dirttown.exe'
+    dll = root / MOD_DIR / HOOK_DLL
+    if exe.is_symlink() or not exe.is_file() or dll.is_symlink() or not dll.is_file():
+        return False
+    try:
+        return digest(exe) == SUPPORTED_HOOK_GAME_SHA256
+    except OSError:
+        return False
+
+
+def _resolve_default_overlay_mode(root, explicit_mode=None):
+    if explicit_mode in {'ARCHIVE', 'DYNAMIC'}:
+        return explicit_mode
+    saved_mode = None
+    try:
+        cfg = read_config(root)
+        if cfg is not None:
+            saved_mode = cfg.get('overlay_mode')
+    except (OSError, ValueError):
+        saved_mode = None
+    if saved_mode == 'ARCHIVE':
+        return 'ARCHIVE'
+    if _can_use_dynamic_overlay(root):
+        return 'DYNAMIC'
+    if saved_mode == 'DYNAMIC':
+        LOG.warning('Saved DYNAMIC overlay mode is unavailable; falling back to ARCHIVE mode')
+    return 'ARCHIVE'
+
+
+def _finish_mod_list_hook(root, manifest):
+    if manifest is not None:
+        try:
+            remove_active_mods(manifest)
+        except (OSError, RuntimeError, ValueError) as error:
+            LOG.warning('Could not remove in-game session data: %s', error)
+    try:
+        cleanup_runtime_dir(root)
+    except (OSError, RuntimeError, ValueError) as error:
+        LOG.warning('Could not clean runtime directory: %s', error)
+
+
+def _dynamic_overlay_hashes(root, overlay):
+    mods_root = Path(root) / 'mods'
+    if mods_root.is_symlink() or not mods_root.is_dir():
+        raise ValueError('Dynamic overlays require a regular mods directory')
+    resolved_root = mods_root.resolve(strict=True)
+    hashes = {}
+    for relative, (_owner, source) in overlay.items():
+        source = Path(source)
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f'Dynamic override source must be a regular file: {source}')
+        resolved_source = source.resolve(strict=True)
+        try:
+            resolved_source.relative_to(resolved_root)
+        except ValueError as error:
+            raise ValueError(f'Dynamic override source must stay inside {resolved_root}: {source}') from error
+        before = resolved_source.stat()
+        file_hash = digest(resolved_source)
+        after = resolved_source.stat()
+        if (before.st_size, before.st_mtime_ns, before.st_ino) != (
+                after.st_size, after.st_mtime_ns, after.st_ino):
+            raise RuntimeError(f'Dynamic override source changed while hashing: {resolved_source}')
+        hashes[relative] = file_hash
+    return hashes
+
+
+def _launch_archive_once(root, interval, heartbeat, startup_timeout,
+                         app_id, profile, log_path, native_menu, debug_mode=False):
+    root = Path(root)
+    original, backup, staged, state = recovery_paths(root)
+    exe = root / 'dirttown.exe'
+    if not exe.is_file():
+        raise FileNotFoundError(exe)
+    ensure_game_stopped(root)
+    if has_recovery_artifacts(root):
+        raise RuntimeError('Previous session artifacts found. Close game, then run --recover')
+    original_stamp = stamp(original)
+    original_fp = archive_fingerprint(root)
+    warn_archive_baseline(root, initialize=True, current=original_fp)
+    with original.open('rb') as f:
+        overlay, mod_ids, catalog = mods(root, {r[0] for r in entries(f)}, profile, include_catalog=True)
+    available_profiles = _load_available_profiles(root) if native_menu else None
+    initial = snapshot(root)
+    session_id = uuid.uuid4().hex
+    transition = {
+        'applied': False, 'restart': False, 'overlay_mode': None,
+        'profile': None, 'debug': None, 'previous_bytes': None,
+    }
+    if not overlay:
+        LOG.warning('No active overrides; starting vanilla game through Steam (AppID %s)', app_id)
+        ensure_game_stopped(root)
+        vanilla_hash = original_fp['sha256'] if stamp(original) == original_stamp else digest(original)
+        manifest, hook_watcher = _prepare_mod_list_hook(
+            root, exe, overlay, startup_timeout, log_path, session_id, mod_ids, {}, vanilla_hash,
+            native_menu=native_menu, catalog=catalog, profile_name=profile,
+            available_profiles=available_profiles, debug_mode=debug_mode)
+        launch_attempted = False
+        supervision_completed = False
+        result = 1
+        try:
+            launch_attempted = True
+            start_steam(app_id)
+            result = supervise(None, root, initial, interval, heartbeat,
+                               game_executable=exe, startup_timeout=startup_timeout)
+            supervision_completed = True
+        finally:
+            if hook_watcher:
+                hook_watcher.stop()
+            if not launch_attempted or supervision_completed:
+                if supervision_completed:
+                    _save_final_mod_report(root, manifest, debug=debug_mode, had_issues=(result != 0))
+                    try:
+                        transition = _consume_pending_mod_config(root, manifest, session_id)
+                    except Exception as error:
+                        LOG.warning('Could not apply pending in-game configuration: %s', error)
+                _finish_mod_list_hook(root, manifest)
+        if not (supervision_completed and result == 0):
+            transition['restart'] = False
+        return result, transition
+
+    build(root, staged, overlay)
+    file_hashes = archive_resource_hashes(staged, overlay)
+    archive_hash = digest(staged)
+    for relative, file_hash in sorted(file_hashes.items()):
+        owner, _source = overlay[relative]
+        LOG.info('Prepared resource: %s (mod=%s id=%s sha256=%s)',
+                 relative, owner, mod_ids[owner], file_hash)
+    ensure_game_stopped(root)
+    original_hash = original_fp['sha256'] if stamp(original) == original_stamp else digest(original)
+    info = {'original': original_hash, 'staged': archive_hash}
+    with state.open('x') as f:
+        json.dump(info, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(original, backup)
+    launch_attempted = False
+    supervision_completed = False
+    manifest = None
+    hook_watcher = None
+    result = 1
+    try:
+        os.replace(staged, original)
+        activated_hashes = verify_activated_archive(original, archive_hash, file_hashes)
+        for relative, file_hash in sorted(activated_hashes.items()):
+            owner, _source = overlay[relative]
+            LOG.info('Activated resource verified: %s (mod=%s id=%s sha256=%s)',
+                     relative, owner, mod_ids[owner], file_hash)
+        LOG.info('Activated data.pack verified: sha256=%s (%d mod resources)',
+                 archive_hash, len(activated_hashes))
+        LOG.info('Mod archive activated; requesting Steam launch (AppID %s)', app_id)
+        manifest, hook_watcher = _prepare_mod_list_hook(
+            root, exe, overlay, startup_timeout, log_path, session_id,
+            mod_ids, file_hashes, archive_hash, native_menu=native_menu,
+            catalog=catalog, profile_name=profile, available_profiles=available_profiles,
+            debug_mode=debug_mode)
+        launch_attempted = True
+        start_steam(app_id)
+        result = supervise(None, root, initial, interval, heartbeat,
+                           game_executable=exe, startup_timeout=startup_timeout)
+        supervision_completed = True
+    finally:
+        if hook_watcher:
+            hook_watcher.stop()
+        if not launch_attempted or supervision_completed:
+            if supervision_completed:
+                _save_final_mod_report(root, manifest, debug=debug_mode, had_issues=(result != 0))
+            recover(root)
+            if supervision_completed:
+                try:
+                    transition = _consume_pending_mod_config(root, manifest, session_id)
+                except Exception as error:
+                    LOG.warning('Could not apply pending in-game configuration: %s', error)
+            _finish_mod_list_hook(root, manifest)
+        else:
+            LOG.warning('Steam game may still be running. Backup preserved. Close the game before --recover.')
+    if not (supervision_completed and result == 0):
+        transition['restart'] = False
+    return result, transition
+
+
+def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
+                         app_id, profile, log_path, native_menu,
+                         verified_archive=None, debug_mode=False):
+    root = Path(root)
+    exe = root / 'dirttown.exe'
+    archive = root / 'data.pack'
+    if not exe.is_file():
+        raise FileNotFoundError(exe)
+    ensure_game_stopped(root)
+    if has_recovery_artifacts(root):
+        raise RuntimeError('Previous archive session artifacts found. Run --recover before dynamic overlay')
+    before_stamp = stamp(archive)
+    if verified_archive is not None and verified_archive[0] == before_stamp:
+        archive_before = verified_archive[1]
+        LOG.info('Reusing verified data.pack (unchanged; sha256=%s)',
+                 archive_before['sha256'][:12])
+    else:
+        archive_check(archive)
+        before_stamp = stamp(archive)
+        archive_before = archive_fingerprint(root)
+        warn_archive_baseline(root, initialize=True, current=archive_before)
+    with archive.open('rb') as stream:
+        overlay, mod_ids, catalog = mods(root, {record[0] for record in entries(stream)}, profile,
+                                         include_catalog=True)
+    available_profiles = _load_available_profiles(root) if native_menu else None
+    file_hashes = _dynamic_overlay_hashes(root, overlay)
+    archive_hash = archive_before['sha256']
+    for relative, file_hash in sorted(file_hashes.items()):
+        owner, _source = overlay[relative]
+        LOG.info('Prepared dynamic resource: %s (mod=%s id=%s sha256=%s)',
+                 relative, owner, mod_ids[owner], file_hash)
+
+    initial = snapshot(root)
+    session_id = uuid.uuid4().hex
+    manifest = None
+    hook_watcher = None
+    launch_attempted = False
+    supervision_completed = False
+    transition = {
+        'applied': False, 'restart': False, 'overlay_mode': None,
+        'profile': None, 'debug': None, 'previous_bytes': None,
+    }
+    result = 1
+    try:
+        ensure_game_stopped(root)
+        if stamp(archive) != before_stamp and archive_fingerprint(root) != archive_before:
+            raise RuntimeError('data.pack changed while preparing dynamic overlay; launch cancelled')
+        manifest, hook_watcher = _prepare_mod_list_hook(
+            root, exe, overlay, startup_timeout, log_path, session_id,
+            mod_ids, file_hashes, archive_hash, overlay_mode='DYNAMIC', required=True,
+            native_menu=native_menu, catalog=catalog, profile_name=profile,
+            available_profiles=available_profiles, debug_mode=debug_mode)
+        if _dynamic_overlay_hashes(root, overlay) != file_hashes:
+            raise RuntimeError('A mod source changed after activation; launch cancelled')
+        if stamp(archive) != before_stamp and archive_fingerprint(root) != archive_before:
+            raise RuntimeError('data.pack changed before Steam launch; dynamic overlay cancelled')
+        LOG.info('Dynamic overlay active: %d resources; data.pack sha256 remains %s',
+                 len(overlay), archive_hash[:12])
+        launch_attempted = True
+        start_steam(app_id)
+        result = supervise(None, root, initial, interval, heartbeat,
+                           game_executable=exe, startup_timeout=startup_timeout)
+        supervision_completed = True
+    finally:
+        if hook_watcher:
+            hook_watcher.stop()
+        if supervision_completed:
+            _save_final_mod_report(root, manifest, debug=debug_mode, had_issues=(result != 0))
+            try:
+                transition = _consume_pending_mod_config(root, manifest, session_id)
+            except Exception as error:
+                LOG.warning('Could not apply pending in-game configuration: %s', error)
+            _finish_mod_list_hook(root, manifest)
+        elif not launch_attempted:
+            _finish_mod_list_hook(root, manifest)
+        elif manifest is not None:
+            try:
+                running, unknown = matching_process_state(exe)
+            except Exception:
+                running, unknown = [], [0]
+            if running or unknown:
+                LOG.warning('Game launch outcome is uncertain; runtime session data preserved.')
+            else:
+                _save_final_mod_report(root, manifest, debug=debug_mode, had_issues=True)
+                _finish_mod_list_hook(root, manifest)
+    transition['verified_archive'] = (before_stamp, archive_before)
+    if not (supervision_completed and result == 0):
+        transition['restart'] = False
+    return result, transition
+
+
+def _run_session_loop(root, initial_mode, interval, heartbeat, startup_timeout,
+                      app_id, profile, log_path, native_menu, restart_delay,
+                      debug_mode=False):
+    root = Path(root)
+    exe = root / 'dirttown.exe'
+    if not exe.is_file():
+        raise FileNotFoundError(exe)
+    app_id = find_steam_app_id(root, app_id)
+    current_mode = initial_mode
+    current_profile = profile
+    current_debug = bool(debug_mode)
+    rollback_state = None
+    verified_archive_cache = None
+    while True:
+        try:
+            if current_mode == 'DYNAMIC':
+                result, transition = _launch_dynamic_once(
+                    root, interval, heartbeat, startup_timeout, app_id, current_profile,
+                    log_path, native_menu, verified_archive=verified_archive_cache,
+                    debug_mode=current_debug)
+                if transition.get('verified_archive') is not None:
+                    verified_archive_cache = transition['verified_archive']
+            else:
+                result, transition = _launch_archive_once(
+                    root, interval, heartbeat, startup_timeout, app_id, current_profile,
+                    log_path, native_menu, debug_mode=current_debug)
+                verified_archive_cache = None
+        except Exception as error:
+            if rollback_state is not None:
+                prev_bytes, prev_mode, prev_profile, prev_debug = rollback_state
+                LOG.error('Relaunch validation failed (%s); restoring previous config.toml', error)
+                try:
+                    _restore_config_bytes(root, prev_bytes)
+                except Exception as restore_error:
+                    LOG.error('Could not restore previous config.toml: %s', restore_error)
+                current_mode = prev_mode
+                current_profile = prev_profile
+                current_debug = prev_debug
+                return 1
+            raise
+        rollback_state = None
+        if not transition.get('restart'):
+            return result
+        next_mode = transition.get('overlay_mode') or current_mode
+        if next_mode == 'DYNAMIC' and not (root / MOD_DIR / HOOK_DLL).is_file():
+            LOG.warning('Cannot switch to DYNAMIC overlay because hook DLL is missing; keeping ARCHIVE mode')
+            next_mode = 'ARCHIVE'
+        next_profile = current_profile
+        if transition.get('profile') is not None:
+            next_profile = transition['profile'] or None
+        next_debug = current_debug if transition.get('debug') is None else bool(transition['debug'])
+        rollback_state = (transition.get('previous_bytes'), current_mode, current_profile, current_debug)
+        current_mode = next_mode
+        current_profile = next_profile
+        current_debug = next_debug
+        LOG.info('Applying updated config (mode=%s, profile=%s) and restarting Dirt Town...',
+                 current_mode, current_profile or 'all')
+        if restart_delay > 0:
+            time.sleep(restart_delay)
+
+
+def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
+           app_id=None, profile=None, log_path=None, native_menu=True,
+           restart_delay=DEFAULT_RESTART_DELAY, debug_mode=False):
+    return _run_session_loop(
+        root, 'ARCHIVE', interval, heartbeat, startup_timeout,
+        app_id, profile, log_path, native_menu, restart_delay, debug_mode=debug_mode)
+
+
+def launch_dynamic(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
+                   app_id=None, profile=None, log_path=None, native_menu=True,
+                   restart_delay=DEFAULT_RESTART_DELAY, debug_mode=False):
+    """Run mods through the resource hook while leaving data.pack untouched."""
+    return _run_session_loop(
+        root, 'DYNAMIC', interval, heartbeat, startup_timeout,
+        app_id, profile, log_path, native_menu, restart_delay, debug_mode=debug_mode)

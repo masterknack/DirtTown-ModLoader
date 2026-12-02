@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\build-release.ps1" -InstallToGame
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\build.ps1" -Profile dev -InstallToGame
 set "BUILD_EXIT=%ERRORLEVEL%"
 
 if "%BUILD_EXIT%"=="0" (

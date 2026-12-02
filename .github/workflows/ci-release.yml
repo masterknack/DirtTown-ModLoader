@@ -23,9 +23,11 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Run regression tests
+      - name: Run Python test suite
         shell: pwsh
-        run: python -m unittest discover -s tests -v
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests/python -v
 
       - name: Install MinGW-w64
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
@@ -36,17 +38,20 @@ jobs:
 
       - name: Check Python syntax
         shell: pwsh
-        run: python -m compileall -q modloader.py hook_bridge.py monitor.py pack_digp.py unpack_digp.py scripts
+        run: python -m compileall -q src scripts
 
-      - name: Build executable and hook
+      - name: Build dev binaries and run C++ hook tests
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         shell: pwsh
-        run: .\scripts\build-release.ps1
+        run: .\scripts\build.ps1 -Profile dev
 
-      - name: Package tagged release
+      - name: Package Windows x64 and SDK releases
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
-        run: .\scripts\build-release.ps1 -Package -Tag $env:GITHUB_REF_NAME
+        run: |
+          .\scripts\build.ps1 -Profile release-win64 -Package -Tag $env:GITHUB_REF_NAME
+          .\scripts\build.ps1 -Profile sdk -Package -Tag $env:GITHUB_REF_NAME
+          .\scripts\build.ps1 -Profile sdk-examples -Package -Tag $env:GITHUB_REF_NAME
 
       - name: Upload release files
         if: startsWith(github.ref, 'refs/tags/v')
@@ -54,7 +59,9 @@ jobs:
         with:
           name: release-${{ github.run_id }}
           path: |
-            dist/v*/DirtTown-ModLoader-v*.zip*
+            dist/v*/DirtTown-ModLoader-v*-win64.zip*
+            dist/v*/DirtTown-ModLoader-SDK-v*.zip*
+            dist/v*/DirtTown-ModLoader-SDK-Examples-v*.zip*
             dist/v*/release-notes.md
           if-no-files-found: error
           retention-days: 7
@@ -79,17 +86,28 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $version = $tag.Substring(1)
-          $asset = Get-ChildItem release-assets -Filter "DirtTown-ModLoader-$tag.zip" -Recurse | Select-Object -First 1
-          $checksum = Get-ChildItem release-assets -Filter "DirtTown-ModLoader-$tag.zip.sha256" -Recurse | Select-Object -First 1
+          $winAsset = Get-ChildItem release-assets -Filter "DirtTown-ModLoader-$tag-win64.zip" -Recurse | Select-Object -First 1
+          $winChecksum = Get-ChildItem release-assets -Filter "DirtTown-ModLoader-$tag-win64.zip.sha256" -Recurse | Select-Object -First 1
+          $sdkAsset = Get-ChildItem release-assets -Filter "DirtTown-ModLoader-SDK-$tag.zip" -Recurse | Select-Object -First 1
+          $sdkChecksum = Get-ChildItem release-assets -Filter "DirtTown-ModLoader-SDK-$tag.zip.sha256" -Recurse | Select-Object -First 1
+          $sdkExamplesAsset = Get-ChildItem release-assets -Filter "DirtTown-ModLoader-SDK-Examples-$tag.zip" -Recurse | Select-Object -First 1
+          $sdkExamplesChecksum = Get-ChildItem release-assets -Filter "DirtTown-ModLoader-SDK-Examples-$tag.zip.sha256" -Recurse | Select-Object -First 1
           $notes = Get-ChildItem release-assets -Filter release-notes.md -Recurse | Select-Object -First 1
-          if (-not $asset -or -not $checksum -or -not $notes) { throw 'Release package, checksum, or release notes are missing.' }
+          if (-not $winAsset -or -not $winChecksum -or -not $sdkAsset -or -not $sdkChecksum -or -not $sdkExamplesAsset -or -not $sdkExamplesChecksum -or -not $notes) {
+            throw 'One or more release packages, checksums, or release notes are missing.'
+          }
 
+          $files = @(
+            $winAsset.FullName, $winChecksum.FullName,
+            $sdkAsset.FullName, $sdkChecksum.FullName,
+            $sdkExamplesAsset.FullName, $sdkExamplesChecksum.FullName
+          )
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $asset.FullName $checksum.FullName --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $tag @files --repo $env:GITHUB_REPOSITORY --clobber
             if ($LASTEXITCODE -ne 0) { throw 'Could not upload release assets.' }
             gh release edit $tag --repo $env:GITHUB_REPOSITORY --title "DirtTown ModLoader $version" --notes-file $notes.FullName
           } else {
-            gh release create $tag $asset.FullName $checksum.FullName --repo $env:GITHUB_REPOSITORY --title "DirtTown ModLoader $version" --notes-file $notes.FullName --verify-tag
+            gh release create $tag @files --repo $env:GITHUB_REPOSITORY --title "DirtTown ModLoader $version" --notes-file $notes.FullName --verify-tag
           }
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }

@@ -1,0 +1,10 @@
+# DirtTown ModLoader mod manifest template
+# Copy to mods/<ModName>/mod.toml and customize.
+[mod]
+id = "my-mod-id"
+name = "My Mod"
+version = "1.0.0"
+author = "John Doe"
+description = "Short description of what this mod changes."
+enabled = true
+priority = 0

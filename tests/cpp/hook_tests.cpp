@@ -1,4 +1,8 @@
-#include "../hook/dirt_town_mod_overlay.cpp"
+#include "state.hpp"
+
+using namespace dt_hook;
+
+namespace {
 
 size_t g_test_allocations = 0;
 size_t g_test_frees = 0;
@@ -39,11 +43,29 @@ int invoke_ucrt_vfprintf(UcrtCommonVfprintfFunction target, FILE* stream, const 
     return result;
 }
 
+bool write_test_file(const std::wstring& path, const std::string& contents) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const BOOL ok = WriteFile(file, contents.data(), static_cast<DWORD>(contents.size()),
+                              &written, nullptr);
+    CloseHandle(file);
+    return ok && written == contents.size();
+}
+
+}  // namespace
+
 int main() {
+    const std::wstring test_dir = module_directory();
+    const std::wstring runtime_dir = test_dir + L"\\.runtime";
+    CreateDirectoryW(runtime_dir.c_str(), nullptr);
+    g_runtime_directory = runtime_dir;
+
     g_mod_data_valid = true;
     g_mods.push_back({L"better-truck", L"BetterTruck", 1});
     g_resources.push_back({L"machines/truck.toml", L"better-truck", L"BetterTruck",
-                            std::string(64, 'a'), "NOT_ACCESSED"});
+                           std::string(64, 'a'), "NOT_ACCESSED"});
 
     g_api_events.push_back({1, 2100, "RESOURCE_OPEN", L"machines/other.toml",
         L"better-truck", L"BetterTruck", "READ_OK", "PACK", 4, ""});
@@ -53,13 +75,13 @@ int main() {
     const RuntimeEvent* latest_event = latest_resource_event_locked(g_resources[0]);
     if (!latest_event || latest_event->sequence != 2) return 20;
     const std::wstring latest_event_text = runtime_event_text(latest_event);
-    if (latest_event_text.find(L"FALLBACK / PACK_FALLBACK") == std::wstring::npos ||
+    if (latest_event_text.find(L"FALLBACK/PACK_FALLBACK") == std::wstring::npos ||
         latest_event_text.find(L"48 B") == std::wstring::npos ||
         latest_event_text.find(L"t+3s") == std::wstring::npos ||
         latest_event_text.find(L"source hash changed after activation") == std::wstring::npos) return 21;
     if (runtime_event_color(latest_event) != RGB(235, 190, 111) ||
         latest_resource_event_locked({L"machines/missing.toml", L"better-truck", L"BetterTruck"}) ||
-        runtime_event_text(nullptr) != L"No runtime event recorded for this resource yet") return 22;
+        runtime_event_text(nullptr) != L"Not accessed yet") return 22;
 
     g_session_id = "0123456789abcdef0123456789abcdef";
     g_archive_hash = std::string(64, 'b');
@@ -78,19 +100,9 @@ int main() {
         "\tREAD_OK\t1\t1\t0\nEVENT\t1\t3250\tRESOURCE_OPEN\t" + resource_path_hex +
         "\t" + mod_id_hex + "\t" + mod_name_hex + "\tOVERRIDDEN\tMOD\t48\t" +
         encode_hex("source hash changed after activation") + "\n";
-    const std::wstring api_test_path = module_directory() + L"\\resource-api." +
+    const std::wstring api_test_path = runtime_dir + L"\\resource-api." +
         std::to_wstring(GetCurrentProcessId()) + L".tsv";
-    const auto write_test_status = [](const std::wstring& path, const std::string& contents) {
-        HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                  FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return false;
-        DWORD written = 0;
-        const BOOL ok = WriteFile(file, contents.data(), static_cast<DWORD>(contents.size()),
-                                  &written, nullptr);
-        CloseHandle(file);
-        return ok && written == contents.size();
-    };
-    if (api_test_path.empty() || !write_test_status(api_test_path, status_payload) ||
+    if (api_test_path.empty() || !write_test_file(api_test_path, status_payload) ||
         !read_resource_api_status() || !g_runtime_status_valid || g_runtime_state != "ACTIVE" ||
         g_overlay_mode != "DYNAMIC" || g_resources[0].state != "READ_OK" ||
         g_resources[0].attempts != 1 || g_runtime_mod_resource_calls != 1) return 23;
@@ -98,25 +110,22 @@ int main() {
     const std::string menu_status = kMenuResourceApiMagic + status_payload.substr(status_payload.find('\n'));
     const std::string menu_row = "NATIVE_MENU\tmodloader.mod_list\tACTIVE\t2\n";
     g_runtime_status_valid = false;
-    if (!write_test_status(api_test_path, menu_status + menu_row) || !read_resource_api_status()) return 30;
+    if (!write_test_file(api_test_path, menu_status + menu_row) || !read_resource_api_status()) return 30;
     for (const std::string& row : std::vector<std::string>{
             "", menu_row + menu_row, "NATIVE_MENU\tmodloader.mod_list\tUNAVAILABLE\t1\n",
             "NATIVE_MENU\tmodloader.mod_list\tACTIVE\t18446744073709551616\n"}) {
         g_runtime_status_valid = false;
-        if (!write_test_status(api_test_path, menu_status + row) || read_resource_api_status() ||
+        if (!write_test_file(api_test_path, menu_status + row) || read_resource_api_status() ||
             g_runtime_status_valid) return 31;
     }
     g_native_menu_requested = false;
     DeleteFileW(api_test_path.c_str());
 
-    // Verify full 32-bit PID parsing (PIDs > 1,000,000 are valid on Windows).
     unsigned int high_pid = 0;
     if (!parse_u32("2500000", high_pid) || high_pid != 2500000u) return 32;
     if (!parse_u32("4294967295", high_pid) || high_pid != 4294967295u) return 33;
     if (parse_u32("4294967296", high_pid)) return 34;
 
-    // Verify live in-memory snapshot and filtering for the native ImGui Mods panel
-    // work directly from memory without disk TSV round-trips.
     g_resource_api_state = "ACTIVE";
     g_parser_hook_state = "ACTIVE";
     g_resources[0].attempts = 1;
@@ -133,11 +142,8 @@ int main() {
     if (!filtered_snapshot_rows(live_ok, 2).empty()) return 38;
     if (filtered_snapshot_rows(live_ok, 3).size() != 2) return 39;
 
-    // Verify build-injected version macro is populated.
     if (std::strlen(MODLOADER_VERSION) == 0) return 40;
 
-    // Verify signed priority parsing, draft load-order preview, reordering, toggling,
-    // conflict recalculation, and atomic pending-config serialization.
     int parsed_priority = 0;
     if (!parse_i32("-42", parsed_priority) || parsed_priority != -42) return 41;
     if (!parse_i32("100", parsed_priority) || parsed_priority != 100) return 42;
@@ -151,6 +157,7 @@ int main() {
     std::vector<CatalogMod> draft_catalog = initial_catalog;
     g_draft_overlay_mode = g_overlay_mode;
     g_draft_profile_name = g_profile_name;
+    g_draft_debug_mode = g_debug_mode;
     if (draft_has_changes(initial_catalog, draft_catalog)) return 44;
     DraftPreview preview = recompute_draft_preview(draft_catalog);
     if (preview.enabled_count != 2 || preview.effective_total != 2 ||
@@ -159,7 +166,6 @@ int main() {
         preview.conflicts[0].winner != L"ModA" || preview.conflicts[0].losers.size() != 1 ||
         preview.conflicts[0].losers[0] != L"ModB") return 45;
 
-    // Move ModB above ModA: ModB should now win machines/truck.toml.
     if (!move_draft_mod(draft_catalog, 1, -1) || move_draft_mod(draft_catalog, 0, -1)) return 46;
     if (!draft_has_changes(initial_catalog, draft_catalog) ||
         !draft_mod_changed(initial_catalog, draft_catalog, 0)) return 47;
@@ -168,31 +174,29 @@ int main() {
         preview.lost_counts[1] != 1 || preview.conflicts.size() != 1 ||
         preview.conflicts[0].winner != L"ModB" || preview.conflicts[0].losers[0] != L"ModA") return 48;
 
-    // Enable ModC and disable ModA: ModC should now win machines/dozer.toml with 0 conflicts.
     if (!toggle_draft_mod(draft_catalog, 2) || !toggle_draft_mod(draft_catalog, 1)) return 49;
     preview = recompute_draft_preview(draft_catalog);
     if (preview.enabled_count != 2 || preview.effective_total != 2 ||
         preview.winning_counts[0] != 1 || preview.winning_counts[1] != 0 ||
         preview.winning_counts[2] != 1 || !preview.conflicts.empty()) return 50;
 
-    // Write and inspect pending-config.<PID>.tsv for APPLY_AND_RESTART with MODE and PROFILE.
-    const std::wstring test_dir = module_directory();
+    // Write and inspect pending-config.<PID>.tsv including DEBUG flag.
     const DWORD test_pid = GetCurrentProcessId();
-    if (!write_pending_mod_config(test_dir, g_session_id, test_pid, draft_catalog,
-                                  "APPLY_AND_RESTART", "DYNAMIC", true, L"MyProfile")) return 51;
+    if (!write_pending_mod_config(runtime_dir, g_session_id, test_pid, draft_catalog,
+                                  "APPLY_AND_RESTART", "DYNAMIC", true, L"MyProfile", true, true)) return 51;
     std::string pending_contents;
-    const std::wstring pending_file = test_dir + L"\\pending-config." + std::to_wstring(test_pid) + L".tsv";
+    const std::wstring pending_file = runtime_dir + L"\\pending-config." + std::to_wstring(test_pid) + L".tsv";
     if (!read_file(pending_file, pending_contents)) return 52;
     DeleteFileW(pending_file.c_str());
     if (pending_contents.find(std::string(kPendingConfigMagic) + "\nSESSION\t" + g_session_id) != 0 ||
         pending_contents.find("\nACTION\tAPPLY_AND_RESTART\nMODE\tDYNAMIC\nPROFILE\t" +
-                              encode_hex("MyProfile") + "\n") == std::string::npos ||
+                              encode_hex("MyProfile") + "\nDEBUG\t1\n") == std::string::npos ||
         pending_contents.find("MOD\t" + encode_hex("ModB") + "\t1\nMOD\t" + encode_hex("ModA") +
                               "\t0\nMOD\t" + encode_hex("ModC") + "\t1\n") == std::string::npos) return 53;
 
-    // Verify V6 active-mods.tsv manifest parsing with CATALOG_META, CATALOG_ERROR, and AVAILABLE_PROFILE.
-    const std::wstring manifest_path = test_dir + L"\\active-mods.tsv";
-    const std::wstring log_file = test_dir + L"\\logs\\test.log";
+    // Verify V6 active-mods.tsv under .runtime/ with DEBUG, CATALOG_META, CATALOG_ERROR, and AVAILABLE_PROFILE.
+    const std::wstring manifest_path = runtime_dir + L"\\active-mods.tsv";
+    const std::wstring log_file = test_dir + L"\\last.log";
     std::string log_utf8;
     if (!wide_to_utf8(log_file, log_utf8)) return 54;
     const std::string v6_manifest =
@@ -202,6 +206,7 @@ int main() {
         "MODE\tARCHIVE\n"
         "LOG\t" + encode_hex(log_utf8) + "\n"
         "NATIVE_MENU\tMOD_LIST\n"
+        "DEBUG\t1\n"
         "PROFILE\t" + encode_hex("MyProfile") + "\n"
         "MOD\t" + mod_id_hex + "\t" + mod_name_hex + "\t1\n"
         "FILE\t" + resource_path_hex + "\t" + mod_id_hex + "\t" + mod_name_hex + "\t" + std::string(64, 'a') + "\t\n"
@@ -210,23 +215,22 @@ int main() {
         "CATALOG_FILE\t" + mod_name_hex + "\t" + resource_path_hex + "\n"
         "CATALOG_FILE\t" + encode_hex("DisabledMod") + "\t" + resource_path_hex + "\n"
         "CATALOG_META\t" + mod_name_hex + "\t" + encode_hex("Better Truck") + "\t" +
-            encode_hex("1.4") + "\t" + encode_hex("Patryk") + "\t" + encode_hex("Fast truck") + "\n"
+            encode_hex("1.4") + "\t" + encode_hex("John Doe") + "\t" + encode_hex("Fast truck") + "\n"
         "CATALOG_ERROR\t" + encode_hex("DisabledMod") + "\t" + encode_hex("Invalid TOML in bad.toml") + "\n"
         "AVAILABLE_PROFILE\t" + encode_hex("MyProfile") + "\n"
         "AVAILABLE_PROFILE_MOD\t" + encode_hex("MyProfile") + "\t" + mod_name_hex + "\n";
-    if (!write_test_status(manifest_path, v6_manifest)) return 55;
+    if (!write_test_file(manifest_path, v6_manifest)) return 55;
     const bool v6_ok = read_session_metadata();
     DeleteFileW(manifest_path.c_str());
-    if (!v6_ok || !g_has_catalog || g_profile_name != L"MyProfile" ||
+    if (!v6_ok || !g_has_catalog || !g_debug_mode || !g_draft_debug_mode || g_profile_name != L"MyProfile" ||
         g_initial_catalog.size() != 2 || g_draft_catalog.size() != 2 ||
         !g_draft_catalog[0].enabled || g_draft_catalog[1].enabled ||
         g_draft_catalog[0].display_name != L"Better Truck" || g_draft_catalog[0].version != L"1.4" ||
-        g_draft_catalog[0].author != L"Patryk" || g_draft_catalog[0].description != L"Fast truck" ||
+        g_draft_catalog[0].author != L"John Doe" || g_draft_catalog[0].description != L"Fast truck" ||
         g_draft_catalog[1].validation_error != L"Invalid TOML in bad.toml" ||
         g_available_profiles.size() != 1 || g_available_profiles[0].name != L"MyProfile" ||
         g_draft_catalog[1].files.size() != 1 || g_panel_tab != 0) return 56;
 
-    // Invalid disabled mod must not be enabled by toggle_draft_mod or set_all_draft_mods_enabled.
     if (toggle_draft_mod(g_draft_catalog, 1) || g_draft_catalog[1].enabled) return 57;
     if (set_all_draft_mods_enabled(g_draft_catalog, true) != 1 || g_draft_catalog[1].enabled) return 58;
     apply_draft_profile(g_draft_catalog, g_available_profiles, L"MyProfile");
@@ -234,12 +238,12 @@ int main() {
     apply_draft_profile(g_draft_catalog, g_available_profiles, L"");
     if (!g_draft_catalog[0].in_profile || !g_draft_catalog[1].in_profile) return 60;
 
-    // Verify profile cycling (all -> MyProfile -> SecondProfile -> all) and unsaved mods* badge state.
     g_available_profiles.push_back({L"SecondProfile", {L"DisabledMod"}});
     g_draft_profile_name.clear();
     g_saved_catalog = g_draft_catalog;
     g_saved_overlay_mode = g_draft_overlay_mode;
     g_saved_profile_name = g_draft_profile_name;
+    g_saved_debug_mode = g_draft_debug_mode;
     if (has_unsaved_manage_changes()) return 61;
     if (!cycle_draft_profile(g_draft_catalog, g_available_profiles, g_draft_profile_name) ||
         g_draft_profile_name != L"MyProfile" || !has_unsaved_manage_changes()) return 62;
@@ -250,6 +254,12 @@ int main() {
         !g_draft_profile_name.empty() || !g_draft_catalog[0].in_profile ||
         !g_draft_catalog[1].in_profile) return 64;
     if (has_unsaved_manage_changes()) return 65;
+
+    // Debug mode toggle should also trigger unsaved badge state.
+    g_draft_debug_mode = !g_saved_debug_mode;
+    if (!has_unsaved_manage_changes()) return 66;
+    g_draft_debug_mode = g_saved_debug_mode;
+    if (has_unsaved_manage_changes()) return 67;
 
     if (invoke_vfprintf("fatal: data/%s: invalid model value %d",
                         "machines/truck.toml", 42) != 123) return 1;
@@ -332,5 +342,6 @@ int main() {
     if (g_parser_diagnostics.size() != 1 || g_resources[0].parser_errors != 1) return 11;
     MH_DisableHook(MH_ALL_HOOKS);
     MH_Uninitialize();
+    RemoveDirectoryW(runtime_dir.c_str());
     return 0;
 }

@@ -1,4 +1,4 @@
-"""Validate the contents and SHA-256 checksum of a ModLoader release ZIP."""
+"""Validate the contents and SHA-256 checksum of a ModLoader release or SDK ZIP."""
 
 from __future__ import annotations
 
@@ -11,27 +11,49 @@ import zipfile
 from pathlib import Path
 
 
-REQUIRED_ENTRIES = {
-    "modloader_dt.exe",
-    "modloader/dirt_town_mod_overlay.dll",
-    "LICENSE",
-    "src/LICENSE",
-    "MINHOOK-LICENSE.txt",
-    "README.md",
-    "CHANGELOG.md",
-    "src/modloader.py",
-    "src/hook_bridge.py",
-    "src/hook/dirt_town_mod_overlay.cpp",
+REQUIRED_ENTRIES_BY_PROFILE = {
+    "release-win64": {
+        "modloader_dt.exe",
+        "modloader/dt_hook.dll",
+        "LICENSE",
+        "MINHOOK-LICENSE.txt",
+        "README.md",
+        "CHANGELOG.md",
+    },
+    "sdk": {
+        "LICENSE",
+        "README.md",
+        "sdk/README.md",
+        "sdk/templates/mod.toml",
+    },
+    "sdk-examples": {
+        "LICENSE",
+        "README.md",
+        "sdk/README.md",
+        "sdk/templates/mod.toml",
+        "sdk/examples/basic_override/mod.toml",
+        "sdk/examples/basic_override/README.md",
+    },
+}
+
+FORBIDDEN_PREFIXES_BY_PROFILE = {
+    "sdk": ("sdk/examples/",),
 }
 
 
-def verify_release_bundle(archive_path: Path, checksum_path: Path | None = None) -> str:
+def verify_release_bundle(
+    archive_path: Path,
+    checksum_path: Path | None = None,
+    profile: str = "release-win64",
+) -> str:
+    if profile not in REQUIRED_ENTRIES_BY_PROFILE:
+        raise ValueError(f"Unsupported verification profile: {profile}")
     archive_path = Path(archive_path)
     checksum_path = Path(checksum_path or f"{archive_path}.sha256")
 
     try:
         with zipfile.ZipFile(archive_path) as bundle:
-            names = [entry.filename for entry in bundle.infolist()]
+            names = [entry.filename.replace("\\", "/") for entry in bundle.infolist()]
             if len(names) != len(set(names)):
                 raise ValueError("Release ZIP contains duplicate paths.")
             damaged = bundle.testzip()
@@ -40,9 +62,20 @@ def verify_release_bundle(archive_path: Path, checksum_path: Path | None = None)
     except (OSError, zipfile.BadZipFile) as exc:
         raise ValueError(f"Cannot read release ZIP: {exc}") from exc
 
-    missing = sorted(REQUIRED_ENTRIES - set(names))
+    required = REQUIRED_ENTRIES_BY_PROFILE[profile]
+    missing = sorted(required - set(names))
     if missing:
-        raise ValueError(f"Release ZIP is missing required entries: {', '.join(missing)}")
+        raise ValueError(f"Release ZIP ({profile}) is missing required entries: {', '.join(missing)}")
+
+    forbidden_prefixes = FORBIDDEN_PREFIXES_BY_PROFILE.get(profile, ())
+    if forbidden_prefixes:
+        unexpected = sorted(
+            name for name in names if any(name.startswith(prefix) for prefix in forbidden_prefixes)
+        )
+        if unexpected:
+            raise ValueError(
+                f"Release ZIP ({profile}) contains unexpected entries: {', '.join(unexpected)}"
+            )
 
     try:
         fields = checksum_path.read_text(encoding="ascii").split()
@@ -66,13 +99,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--checksum", type=Path)
+    parser.add_argument(
+        "--profile",
+        choices=sorted(REQUIRED_ENTRIES_BY_PROFILE),
+        default="release-win64",
+    )
     args = parser.parse_args()
     try:
-        digest = verify_release_bundle(args.archive, args.checksum)
+        digest = verify_release_bundle(args.archive, args.checksum, profile=args.profile)
     except (OSError, ValueError) as exc:
         print(f"release verification failed: {exc}", file=sys.stderr)
         return 2
-    print(f"Release ZIP verified: {args.archive.name} (SHA-256 {digest})")
+    print(f"Release ZIP verified ({args.profile}): {args.archive.name} (SHA-256 {digest})")
     return 0
 
 

@@ -1,9 +1,16 @@
-"""Read-only runtime supervision; no injection or live archive modification."""
+"""Process tree supervision and mod file change monitoring."""
 import ctypes
-import logging, subprocess, time, json, tomllib, os
+import json
+import logging
+import os
+import subprocess
+import time
+import tomllib
 from pathlib import Path
+
+from .config import SESSION_FILE, runtime_dir
+
 LOG = logging.getLogger('modloader')
-# Steam may take a while to start the game after accepting the URI request.
 DEFAULT_STARTUP_TIMEOUT = 60
 PROCESS_TREE_QUIESCENCE = 0.5
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -11,6 +18,7 @@ SYNCHRONIZE = 0x00100000
 
 _KERNEL32 = None
 _PROCESSENTRY32W = None
+
 
 def _win32_kernel32():
     """Return a cached kernel32 WinDLL with configured Toolhelp/process signatures."""
@@ -50,26 +58,28 @@ def _win32_kernel32():
     _KERNEL32 = kernel32
     return _KERNEL32
 
+
 def _windows_processes():
     """Return (pid -> (parent pid, executable name)) from Toolhelp."""
     kernel32 = _win32_kernel32()
     if kernel32 is None:
         return None
-    snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+    snapshot_handle = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
     invalid = ctypes.c_void_p(-1).value
-    if snapshot == invalid:
+    if snapshot_handle == invalid:
         raise ctypes.WinError(ctypes.get_last_error())
     result = {}
     try:
         entry = _PROCESSENTRY32W()
         entry.dwSize = ctypes.sizeof(entry)
-        ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        ok = kernel32.Process32FirstW(snapshot_handle, ctypes.byref(entry))
         while ok:
             result[entry.th32ProcessID] = (entry.th32ParentProcessID, entry.szExeFile)
-            ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+            ok = kernel32.Process32NextW(snapshot_handle, ctypes.byref(entry))
     finally:
-        kernel32.CloseHandle(snapshot)
+        kernel32.CloseHandle(snapshot_handle)
     return result
+
 
 def _image_path(pid):
     kernel32 = _win32_kernel32()
@@ -87,6 +97,7 @@ def _image_path(pid):
         return buffer.value
     finally:
         kernel32.CloseHandle(handle)
+
 
 def matching_process_state(executable):
     """Return exact matches and same-name PIDs whose image path is unreadable."""
@@ -108,12 +119,15 @@ def matching_process_state(executable):
         except OSError:
             unknown.append(pid)
             continue
-        if actual_path == wanted: matches.append(pid)
+        if actual_path == wanted:
+            matches.append(pid)
     return matches, unknown
+
 
 def matching_processes(executable):
     """Find running processes whose full image path matches executable."""
     return matching_process_state(executable)[0]
+
 
 class ProcessTree:
     """Keep handles to tracked roots and descendants observed on Windows."""
@@ -165,23 +179,18 @@ class ProcessTree:
             wait_result = self.kernel32.WaitForSingleObject(handle, 0)
             if wait_result == 0x00000102:  # WAIT_TIMEOUT
                 active.append(pid)
-            elif wait_result == 0x00000000:  # WAIT_OBJECT_0: confirmed exited
+            elif wait_result == 0x00000000:  # WAIT_OBJECT_0
                 from ctypes import wintypes
                 code = wintypes.DWORD()
                 if self.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                     self.exit_codes[pid] = code.value
                     self.kernel32.CloseHandle(handle)
                     del self.handles[pid]
-                    # Do not let a future process that reuses this PID become
-                    # an apparent descendant of a process we already observed exit.
                     self.observed.discard(pid)
                     self.roots.discard(pid)
                 else:
-                    # A signaled process is finished, but an unreadable exit code
-                    # keeps session cleanup uncertain. Retain the handle and retry.
                     self.unknown.add(pid)
             else:
-                # WAIT_FAILED and unexpected results are not proof of process exit.
                 self.unknown.add(pid)
         if root_running and self.root_pid is not None and self.root_pid not in active:
             active.append(self.root_pid)
@@ -193,139 +202,191 @@ class ProcessTree:
                 self.kernel32.CloseHandle(handle)
         self.handles.clear()
 
+
 def snapshot(root):
     result = {}
-    for p in sorted((root/'mods').rglob('*')):
+    mods_root = Path(root) / 'mods'
+    if not mods_root.exists():
+        return result
+    for p in sorted(mods_root.rglob('*')):
         if p.is_symlink():
             result[str(p.relative_to(root))] = ('symlink',)
         elif p.is_file():
             try:
-                s = p.stat(); result[str(p.relative_to(root))] = (s.st_size,s.st_mtime_ns)
-            except OSError as e: LOG.warning('Cannot inspect %s: %s',p,e)
+                s = p.stat()
+                result[str(p.relative_to(root))] = (s.st_size, s.st_mtime_ns)
+            except OSError as e:
+                LOG.warning('Cannot inspect %s: %s', p, e)
     return result
+
 
 def stamp(p):
     try:
-        s=p.stat(); return s.st_size,s.st_mtime_ns,s.st_ino
-    except OSError: return None
+        s = Path(p).stat()
+        return s.st_size, s.st_mtime_ns, s.st_ino
+    except OSError:
+        return None
 
-def supervise(proc, root, initial, interval=2, heartbeat=30, game_executable=None, startup_timeout=DEFAULT_STARTUP_TIMEOUT):
-    start=time.monotonic(); last=start; next_scan=start; changes=0; errors=0
-    archive=root/'data.pack'; baseline=stamp(archive); previous=baseline
-    report={'pid':proc.pid if proc else None,'game_pid':None,'started':time.strftime('%Y-%m-%dT%H:%M:%S'),'status':'waiting_for_game' if game_executable else 'running','mod_changes':0,'validation_errors':0}
-    path=root/'modloader'/'modloader-session.json'
-    tree=ProcessTree(proc.pid if proc else None); active=[]
-    game_pids=[]
-    empty_since=None
-    startup_deadline=start+startup_timeout if game_executable else None
-    startup_timeout_logged=False; uncertainty_logged=False
+
+def supervise(proc, root, initial, interval=2, heartbeat=30, game_executable=None,
+              startup_timeout=DEFAULT_STARTUP_TIMEOUT):
+    root = Path(root)
+    start = time.monotonic()
+    last = start
+    next_scan = start
+    changes = 0
+    errors = 0
+    archive = root / 'data.pack'
+    baseline = stamp(archive)
+    previous = baseline
+    report = {
+        'pid': proc.pid if proc else None,
+        'game_pid': None,
+        'started': time.strftime('%Y-%m-%dT%H:%M:%S'),
+        'status': 'waiting_for_game' if game_executable else 'running',
+        'mod_changes': 0,
+        'validation_errors': 0,
+    }
+    path = runtime_dir(root, create=True) / SESSION_FILE
+    tree = ProcessTree(proc.pid if proc else None)
+    active = []
+    game_pids = []
+    empty_since = None
+    startup_deadline = start + startup_timeout if game_executable else None
+    startup_timeout_logged = False
+    uncertainty_logged = False
+
     def save():
         try:
-            if path.parent.is_symlink(): raise ValueError('modloader directory must not be a symlink')
-            path.parent.mkdir(exist_ok=True)
-            tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(report,indent=2),encoding='utf-8'); os.replace(tmp,path)
-        except (OSError,ValueError) as e: LOG.warning('Cannot write session report: %s',e)
+            if path.parent.is_symlink():
+                raise ValueError('runtime directory must not be a symlink')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(report, indent=2), encoding='utf-8')
+            os.replace(tmp, path)
+        except (OSError, ValueError) as e:
+            LOG.warning('Cannot write session report: %s', e)
+
     save()
     if game_executable:
-        LOG.info('Waiting up to %.1fs for Steam game process %s',startup_timeout,game_executable)
-    LOG.info('Runtime monitor active (interval %.1fs)',interval)
+        LOG.info('Waiting up to %.1fs for Steam game process %s', startup_timeout, game_executable)
+    LOG.info('Runtime monitor active (interval %.1fs)', interval)
     try:
         while True:
-            root_running=proc is not None and proc.poll() is None
-            path_unknown=[]
+            root_running = proc is not None and proc.poll() is None
+            path_unknown = []
             if game_executable:
                 matching, path_unknown = matching_process_state(game_executable)
                 for pid in matching:
                     if pid not in game_pids:
                         game_pids.append(pid)
                         tree.add_root(pid)
-                        report.update(game_pid=pid,status='running')
-                        LOG.info('Steam game process detected (PID %d)',pid)
-            active=tree.active(root_running)
-            unknown_pids=sorted(set(tree.unknown) | set(path_unknown))
+                        report.update(game_pid=pid, status='running')
+                        LOG.info('Steam game process detected (PID %d)', pid)
+            active = tree.active(root_running)
+            unknown_pids = sorted(set(tree.unknown) | set(path_unknown))
             if active:
-                empty_since=None
+                empty_since = None
             if active and report.get('status') == 'monitor_uncertain':
                 report.update(status='running')
                 report.pop('unobserved_pids', None)
-                uncertainty_logged=False
+                uncertainty_logged = False
             elif not tree.unknown and report.get('status') == 'monitor_uncertain':
                 report.pop('unobserved_pids', None)
             if not active:
                 if unknown_pids:
-                    now=time.monotonic()
+                    now = time.monotonic()
                     if not uncertainty_logged:
-                        LOG.error('Cannot confirm whether tracked process(es) are still running: %s; keeping the active archive', ', '.join(map(str, unknown_pids)))
-                        uncertainty_logged=True
-                    report.update(status='monitor_uncertain',unobserved_pids=unknown_pids,uptime_seconds=round(now-start,1))
-                    if now>=next_scan:
-                        save(); next_scan=now+interval
-                    time.sleep(min(0.25,interval))
+                        LOG.error('Cannot confirm whether tracked process(es) are still running: %s; keeping active archive',
+                                  ', '.join(map(str, unknown_pids)))
+                        uncertainty_logged = True
+                    report.update(status='monitor_uncertain', unobserved_pids=unknown_pids,
+                                  uptime_seconds=round(now - start, 1))
+                    if now >= next_scan:
+                        save()
+                        next_scan = now + interval
+                    time.sleep(min(0.25, interval))
                     continue
-                uncertainty_logged=False
+                uncertainty_logged = False
                 if game_executable and not game_pids:
-                    now=time.monotonic()
+                    now = time.monotonic()
                     if now < startup_deadline:
                         if not startup_timeout_logged:
                             LOG.info('Launcher returned; waiting for Steam to start the game')
-                            startup_timeout_logged=True
-                        report.update(status='waiting_for_game',uptime_seconds=round(now-start,1)); save()
-                        time.sleep(min(0.25,max(0.02,startup_deadline-now)))
+                            startup_timeout_logged = True
+                        report.update(status='waiting_for_game', uptime_seconds=round(now - start, 1))
+                        save()
+                        time.sleep(min(0.25, max(0.02, startup_deadline - now)))
                         continue
-                    LOG.error('No game process appeared within %.1fs; restoring the original archive',startup_timeout)
-                    report.update(status='startup_timeout',startup_timeout_seconds=startup_timeout)
+                    LOG.error('No game process appeared within %.1fs; restoring original archive', startup_timeout)
+                    report.update(status='startup_timeout', startup_timeout_seconds=startup_timeout)
                     break
                 if proc is not None or game_pids:
-                    now=time.monotonic()
-                    if empty_since is None: empty_since=now
-                    if now-empty_since < PROCESS_TREE_QUIESCENCE:
+                    now = time.monotonic()
+                    if empty_since is None:
+                        empty_since = now
+                    if now - empty_since < PROCESS_TREE_QUIESCENCE:
                         time.sleep(0.05)
                         continue
                 break
-            now=time.monotonic()
-            if now>=next_scan:
-                current=snapshot(root)
+            now = time.monotonic()
+            if now >= next_scan:
+                current = snapshot(root)
                 for name in sorted(initial.keys() | current.keys()):
-                    if initial.get(name)==current.get(name): continue
-                    changes+=1; LOG.warning('Mod file %s: %s; restart required to apply', 'removed' if name not in current else 'added' if name not in initial else 'changed',name)
+                    if initial.get(name) == current.get(name):
+                        continue
+                    changes += 1
+                    LOG.warning('Mod file %s: %s; restart required to apply',
+                                'removed' if name not in current else 'added' if name not in initial else 'changed', name)
                     if name in current and name.lower().endswith('.toml'):
                         try:
-                            if current[name]==('symlink',): raise ValueError('Symlink not allowed')
-                            tomllib.loads((root/name).read_text(encoding='utf-8-sig'))
-                            LOG.info('TOML syntax OK: %s',name)
+                            if current[name] == ('symlink',):
+                                raise ValueError('Symlink not allowed')
+                            tomllib.loads((root / name).read_text(encoding='utf-8-sig'))
+                            LOG.info('TOML syntax OK: %s', name)
                         except Exception as e:
-                            errors+=1; LOG.error('Invalid mod file %s: %s',name,e)
-                initial=current
-                nowstamp=stamp(archive)
-                if nowstamp!=previous:
-                    LOG.error('Active archive metadata changed or archive missing; do not edit while playing'); errors+=1; previous=nowstamp
-                if now-last>=heartbeat:
-                    pid=game_pids[0] if game_pids else (proc.pid if proc else 0)
-                    LOG.info('Game process tree active | PID %d | uptime %.0fs | mod changes %d | validation errors %d',pid,now-start,changes,errors); last=now
-                report.update(mod_changes=changes,validation_errors=errors,uptime_seconds=round(now-start,1)); save()
-                next_scan=now+interval
+                            errors += 1
+                            LOG.error('Invalid mod file %s: %s', name, e)
+                initial = current
+                nowstamp = stamp(archive)
+                if nowstamp != previous:
+                    LOG.error('Active archive metadata changed or archive missing; do not edit while playing')
+                    errors += 1
+                    previous = nowstamp
+                if now - last >= heartbeat:
+                    pid = game_pids[0] if game_pids else (proc.pid if proc else 0)
+                    LOG.info('Game process tree active | PID %d | uptime %.0fs | mod changes %d | validation errors %d',
+                             pid, now - start, changes, errors)
+                    last = now
+                report.update(mod_changes=changes, validation_errors=errors, uptime_seconds=round(now - start, 1))
+                save()
+                next_scan = now + interval
             if root_running:
-                try: proc.wait(timeout=min(0.25, max(0.05, next_scan-time.monotonic())))
-                except subprocess.TimeoutExpired: pass
+                try:
+                    proc.wait(timeout=min(0.25, max(0.05, next_scan - time.monotonic())))
+                except subprocess.TimeoutExpired:
+                    pass
             else:
-                time.sleep(min(0.1, max(0.02, next_scan-time.monotonic())))
+                time.sleep(min(0.1, max(0.02, next_scan - time.monotonic())))
         if report.get('status') == 'startup_timeout':
             report.update(exit_code=1)
             return 1
         if proc:
-            rc=proc.wait()
+            rc = proc.wait()
         elif game_pids and game_pids[-1] in tree.exit_codes:
-            rc=tree.exit_codes[game_pids[-1]]
+            rc = tree.exit_codes[game_pids[-1]]
         elif game_pids:
-            rc=1
-            LOG.error('Game process ended without an observable exit code; reporting a conservative failure')
-            report['exit_code_observed']=False
+            rc = 1
+            LOG.error('Game process ended without an observable exit code; reporting failure')
+            report['exit_code_observed'] = False
         else:
-            rc=1
-        LOG.log(logging.INFO if rc==0 else logging.ERROR,'Game exited: %d (0x%08X)',rc,rc & 0xffffffff)
-        report.update(status='exited' if rc==0 else 'nonzero_exit',exit_code=rc)
+            rc = 1
+        LOG.log(logging.INFO if rc == 0 else logging.ERROR, 'Game exited: %d (0x%08X)', rc, rc & 0xffffffff)
+        report.update(status='exited' if rc == 0 else 'nonzero_exit', exit_code=rc)
         return rc
     finally:
-        if active: report['status']='monitor_interrupted_game_running'
-        report.update(ended=time.strftime('%Y-%m-%dT%H:%M:%S'),uptime_seconds=round(time.monotonic()-start,1)); save()
+        if active:
+            report['status'] = 'monitor_interrupted_game_running'
+        report.update(ended=time.strftime('%Y-%m-%dT%H:%M:%S'), uptime_seconds=round(time.monotonic() - start, 1))
+        save()
         tree.close()

@@ -1,3 +1,4 @@
+import sys
 import tempfile
 import threading
 import time
@@ -6,7 +7,11 @@ import hashlib
 from pathlib import Path
 from unittest.mock import patch
 
-import hook_bridge
+SRC = Path(__file__).resolve().parents[2] / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from loader import bridge as hook_bridge
 
 
 def wait_until(predicate, timeout=2):
@@ -454,8 +459,8 @@ class HookWatcherTests(unittest.TestCase):
             executable.touch()
             dll = root / hook_bridge.HOOK_DLL
             dll.touch()
-            with patch('hook_bridge.matching_process_state', return_value=([1234], [])), \
-                    patch('hook_bridge.inject_overlay', side_effect=lambda *args: (injected.set() or 0x1234)) as inject:
+            with patch('loader.bridge.matching_process_state', return_value=([1234], [])), \
+                    patch('loader.bridge.inject_overlay', side_effect=lambda *args: (injected.set() or 0x1234)) as inject:
                 watcher = hook_bridge.HookWatcher(executable, dll, 5).start()
                 try:
                     self.assertTrue(injected.wait(2))
@@ -476,8 +481,8 @@ class HookWatcherTests(unittest.TestCase):
                 'machines/dozer.mesh': ('BetterDozer', root / 'dozer.mesh'),
                 'machines/truck.toml': ('BetterTruck', root / 'truck.toml'),
             }
-            with patch('hook_bridge.matching_process_state', return_value=([1234], [])), \
-                    patch('hook_bridge.inject_overlay') as inject:
+            with patch('loader.bridge.matching_process_state', return_value=([1234], [])), \
+                    patch('loader.bridge.inject_overlay') as inject:
                 watcher = hook_bridge.start_hook_watcher(
                     root, executable, manifest, 5, overlay, status_path,
                     session_id='0123456789abcdef0123456789abcdef',
@@ -506,7 +511,7 @@ class HookWatcherTests(unittest.TestCase):
                 'machines/truck.toml': ('BetterTruck', root / 'truck.toml'),
             }
 
-            with patch('hook_bridge.matching_process_state', return_value=([1111, 2222], [])):
+            with patch('loader.bridge.matching_process_state', return_value=([1111, 2222], [])):
                 watcher = hook_bridge.HookWatcher(
                     executable, None, 5, overlay, base_status,
                     session_id='0123456789abcdef0123456789abcdef',
@@ -544,12 +549,12 @@ class HookWatcherTests(unittest.TestCase):
             dll = root / hook_bridge.HOOK_DLL
             dll.touch()
             high_handle = 0x00007FF800000000
-            with patch('hook_bridge.os.name', 'nt'), \
-                    patch('hook_bridge.ctypes.sizeof', return_value=8), \
-                    patch('hook_bridge._configure_win32', return_value=(FakeKernel32(), object())), \
-                    patch('hook_bridge._process_path', return_value=exe), \
-                    patch('hook_bridge._remote_load_library_address', return_value=0x7FF000001000), \
-                    patch('hook_bridge._modules', return_value={dll.name.casefold(): high_handle}):
+            with patch('loader.bridge.os.name', 'nt'), \
+                    patch('loader.bridge.ctypes.sizeof', return_value=8), \
+                    patch('loader.bridge._configure_win32', return_value=(FakeKernel32(), object())), \
+                    patch('loader.bridge._process_path', return_value=exe), \
+                    patch('loader.bridge._remote_load_library_address', return_value=0x7FF000001000), \
+                    patch('loader.bridge._modules', return_value={dll.name.casefold(): high_handle}):
                 result = hook_bridge.inject_overlay(4242, exe, dll)
 
         self.assertEqual(result, high_handle)
@@ -574,7 +579,7 @@ class CatalogAndPendingConfigTests(unittest.TestCase):
                     'priority': 2, 'overrides': 1,
                     'files': ['machines/truck.toml'],
                     'display_name': 'Better Dozer', 'version': '1.2',
-                    'author': 'Patryk', 'description': 'Improved blade physics',
+                    'author': 'John Doe', 'description': 'Improved blade physics',
                     'validation_error': '',
                 },
                 {
@@ -599,18 +604,22 @@ class CatalogAndPendingConfigTests(unittest.TestCase):
                 catalog=catalog,
                 profile_name='VanillaPlus',
                 available_profiles={'VanillaPlus': ['BetterDozer'], 'Full': ['BetterDozer', 'BetterTruck']},
+                debug_mode=True,
             )
+            self.assertEqual(hook_bridge.HOOK_DLL, 'dt_hook.dll')
+            self.assertEqual(manifest.parent.name, '.runtime')
             text = manifest.read_text(encoding='ascii')
             self.assertTrue(text.startswith(hook_bridge.MENU_MANAGE_MANIFEST_MAGIC + '\n'))
 
             parsed = hook_bridge.read_active_mods_manifest(manifest)
             self.assertTrue(parsed['native_menu'])
+            self.assertTrue(parsed['debug'])
             self.assertEqual(parsed['profile'], 'VanillaPlus')
             self.assertEqual(len(parsed['catalog']), 2)
             self.assertEqual(parsed['catalog'][0]['name'], 'BetterDozer')
             self.assertEqual(parsed['catalog'][0]['display_name'], 'Better Dozer')
             self.assertEqual(parsed['catalog'][0]['version'], '1.2')
-            self.assertEqual(parsed['catalog'][0]['author'], 'Patryk')
+            self.assertEqual(parsed['catalog'][0]['author'], 'John Doe')
             self.assertEqual(parsed['catalog'][0]['description'], 'Improved blade physics')
             self.assertTrue(parsed['catalog'][0]['enabled'])
             self.assertEqual(parsed['catalog'][1]['name'], 'BetterTruck')
@@ -644,6 +653,7 @@ class CatalogAndPendingConfigTests(unittest.TestCase):
                 f'SESSION\t{session_id}',
                 'PID\t4242',
                 'ACTION\tAPPLY_AND_RESTART',
+                'DEBUG\t1',
                 f'MOD\t{hex_text("BetterTruck")}\t1',
                 f'MOD\t{hex_text("BetterDozer")}\t0',
             ]) + '\n', encoding='ascii')
@@ -652,6 +662,7 @@ class CatalogAndPendingConfigTests(unittest.TestCase):
             self.assertIsNotNone(parsed)
             self.assertEqual(parsed['pid'], 4242)
             self.assertEqual(parsed['action'], 'APPLY_AND_RESTART')
+            self.assertIs(parsed['debug'], True)
             self.assertEqual(parsed['mods'], [
                 {'name': 'BetterTruck', 'enabled': True},
                 {'name': 'BetterDozer', 'enabled': False},

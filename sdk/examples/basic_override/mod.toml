@@ -1,0 +1,8 @@
+[mod]
+id = "example-override"
+name = "Example Override"
+version = "1.0.0"
+author = "John Doe"
+description = "Minimal template for a Dirt Town resource-override mod."
+enabled = true
+priority = 0

@@ -11,14 +11,21 @@ import zlib
 from pathlib import Path
 from unittest.mock import patch
 
-ML = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ML))
+ML = Path(__file__).resolve().parents[2]
+SRC = ML / 'src'
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 
-import modloader
-import monitor
-import pack_digp
-import unpack_digp
-import hook_bridge
+import loader as modloader
+from loader import (
+    archive as loader_archive,
+    bridge as hook_bridge,
+    cli as loader_cli,
+    config as loader_config,
+    monitor,
+    session as loader_session,
+)
+unpack_digp = loader_archive
 
 
 class ArchiveTests(unittest.TestCase):
@@ -30,7 +37,7 @@ class ArchiveTests(unittest.TestCase):
             original = b'base resource'
             replacement = b'actual mod payload\x00\xff'
             (source / 'asset.bin').write_bytes(original)
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             mod = root / 'replacement.bin'
             mod.write_bytes(replacement)
             modloader.build(root, root / 'prepared.pack', {'asset.bin': ('TestMod', mod)})
@@ -45,7 +52,7 @@ class ArchiveTests(unittest.TestCase):
             source = root / 'source'
             source.mkdir()
             (source / 'asset.bin').write_bytes(b'base')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
 
             with self.assertRaisesRegex(RuntimeError, 'missing tracked override'):
                 modloader.archive_resource_hashes(root / 'data.pack', {'missing.bin'})
@@ -56,7 +63,7 @@ class ArchiveTests(unittest.TestCase):
             source = root / 'source'
             source.mkdir()
             (source / 'asset.bin').write_bytes(b'base')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             replacement = root / 'replacement.bin'
             replacement.write_bytes(b'mod payload')
             modloader.build(root, root / 'active.pack', {'asset.bin': ('TestMod', replacement)})
@@ -81,7 +88,7 @@ class ArchiveTests(unittest.TestCase):
             (source / 'asset.bin').write_bytes(b'asset')
             output = root / 'new' / 'nested' / 'data.pack'
 
-            pack_digp.build(source, output)
+            loader_archive.pack_directory(source, output)
 
             self.assertTrue(output.is_file())
 
@@ -96,7 +103,7 @@ class ArchiveTests(unittest.TestCase):
             (source / 'texture.png').write_bytes(payload)
             archive = root / 'data.pack'
 
-            pack_digp.build(source, archive)
+            loader_archive.pack_directory(source, archive)
             with archive.open('rb') as stream:
                 records = list(unpack_digp.entries(stream))
                 for name, flag, pos, plain, stored in records:
@@ -109,7 +116,7 @@ class ArchiveTests(unittest.TestCase):
     def test_archive_paths_reject_windows_devices_and_invalid_chars(self):
         for name in ('textures/bad?.png', 'CON.txt', 'models/trailing./x', 'a\\b'):
             with self.subTest(name=name), self.assertRaises(ValueError):
-                pack_digp.validate(name)
+                loader_archive.validate(name)
 
     def test_mod_overlay_streams_large_replacement(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -117,7 +124,7 @@ class ArchiveTests(unittest.TestCase):
             source = root / 'source'
             source.mkdir()
             (source / 'asset.bin').write_bytes(b'original')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             replacement = root / 'replacement.bin'
             replacement_data = os.urandom(1_300_019)
             replacement.write_bytes(replacement_data)
@@ -168,7 +175,7 @@ class RecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'dirttown.exe').touch()
-            with patch.object(modloader, 'matching_process_state', return_value=([1234], [])):
+            with patch.object(loader_archive, 'matching_process_state', return_value=([1234], [])):
                 with self.assertRaisesRegex(RuntimeError, 'already running'):
                     modloader.ensure_game_stopped(root)
 
@@ -176,7 +183,7 @@ class RecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'dirttown.exe').touch()
-            with patch.object(modloader, 'matching_process_state', return_value=([], [4321])):
+            with patch.object(loader_archive, 'matching_process_state', return_value=([], [4321])):
                 with self.assertRaisesRegex(RuntimeError, 'Cannot confirm'):
                     modloader.ensure_game_stopped(root)
 
@@ -198,15 +205,15 @@ class RecoveryTests(unittest.TestCase):
             source = root / 'source'
             (source / 'machines').mkdir(parents=True)
             (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
             override.parent.mkdir(parents=True)
             override.write_text('value = 2\n', encoding='utf-8')
 
-            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), patch.object(
-                modloader, 'ensure_game_stopped', return_value=None,
-            ), patch.object(modloader, 'snapshot', return_value={}), patch.object(
-                modloader, 'start_steam', side_effect=OSError('Steam launch request failed'),
+            with patch.object(loader_session, 'find_steam_app_id', return_value='5471710'), patch.object(
+                loader_session, 'ensure_game_stopped', return_value=None,
+            ), patch.object(loader_session, 'snapshot', return_value={}), patch.object(
+                loader_session, 'start_steam', side_effect=OSError('Steam launch request failed'),
             ):
                 with self.assertRaisesRegex(OSError, 'Steam launch request failed'):
                     modloader.launch(root)
@@ -222,7 +229,7 @@ class RecoveryTests(unittest.TestCase):
             source = root / 'base'
             (source / 'machines').mkdir(parents=True)
             (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             original_bytes = (root / 'data.pack').read_bytes()
             original_stat = (root / 'data.pack').stat()
             override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
@@ -235,13 +242,13 @@ class RecoveryTests(unittest.TestCase):
             log_path.parent.mkdir()
             log_path.touch()
 
-            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
-                    patch.object(modloader, 'ensure_game_stopped'), \
-                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
-                    patch.object(modloader, 'snapshot', return_value={}), \
-                    patch.object(modloader, 'start_steam') as start_steam, \
-                    patch.object(modloader, 'supervise', return_value=0), \
-                    patch.object(modloader, 'build', side_effect=AssertionError('archive build was called')):
+            with patch.object(loader_session, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(loader_session, 'ensure_game_stopped'), \
+                    patch.object(loader_session, 'matching_process_state', return_value=([], [])), \
+                    patch.object(loader_session, 'snapshot', return_value={}), \
+                    patch.object(loader_session, 'start_steam') as start_steam, \
+                    patch.object(loader_session, 'supervise', return_value=0), \
+                    patch.object(loader_session, 'build', side_effect=AssertionError('archive build was called')):
                 result = modloader.launch_dynamic(
                     root, startup_timeout=0.1, log_path=str(log_path))
 
@@ -253,7 +260,7 @@ class RecoveryTests(unittest.TestCase):
                              (original_stat.st_size, original_stat.st_mtime_ns, original_stat.st_ino))
             self.assertFalse((root / 'modloader' / modloader.BACKUP).exists())
             self.assertFalse((root / 'modloader' / modloader.STATE).exists())
-            self.assertFalse((root / 'modloader' / hook_bridge.MANIFEST_NAME).exists())
+            self.assertFalse((root / 'modloader' / '.runtime').exists())
 
     def test_dynamic_overlay_enables_native_menu_by_default_and_avoids_redundant_archive_hashing(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -262,7 +269,7 @@ class RecoveryTests(unittest.TestCase):
             source = root / 'base'
             (source / 'machines').mkdir(parents=True)
             (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
             override.parent.mkdir(parents=True)
             override.write_text('value = 2\n', encoding='utf-8')
@@ -288,14 +295,14 @@ class RecoveryTests(unittest.TestCase):
                 fingerprint_calls += 1
                 return real_fingerprint(*args, **kwargs)
 
-            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
-                    patch.object(modloader, 'ensure_game_stopped'), \
-                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
-                    patch.object(modloader, 'snapshot', return_value={}), \
-                    patch.object(modloader, 'start_steam'), \
-                    patch.object(modloader, 'supervise', return_value=0), \
-                    patch.object(modloader, 'write_active_mods', side_effect=spy_write_active_mods), \
-                    patch.object(modloader, 'archive_fingerprint', side_effect=spy_fingerprint):
+            with patch.object(loader_session, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(loader_session, 'ensure_game_stopped'), \
+                    patch.object(loader_session, 'matching_process_state', return_value=([], [])), \
+                    patch.object(loader_session, 'snapshot', return_value={}), \
+                    patch.object(loader_session, 'start_steam'), \
+                    patch.object(loader_session, 'supervise', return_value=0), \
+                    patch.object(loader_session, 'write_active_mods', side_effect=spy_write_active_mods), \
+                    patch.object(loader_session, 'archive_fingerprint', side_effect=spy_fingerprint):
                 result = modloader.launch_dynamic(root, startup_timeout=0.1, log_path=str(log_path))
 
             self.assertEqual(result, 0)
@@ -309,7 +316,7 @@ class RecoveryTests(unittest.TestCase):
             source = root / 'base'
             (source / 'machines').mkdir(parents=True)
             (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
             override.parent.mkdir(parents=True)
             override.write_text('value = 2\n', encoding='utf-8')
@@ -317,12 +324,12 @@ class RecoveryTests(unittest.TestCase):
             log_path.parent.mkdir(parents=True)
             log_path.touch()
 
-            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
-                    patch.object(modloader, 'ensure_game_stopped'), \
-                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
-                    patch.object(modloader, 'snapshot', return_value={}), \
-                    patch.object(modloader, 'start_steam') as start_steam, \
-                    patch.object(modloader, 'supervise', return_value=0):
+            with patch.object(loader_session, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(loader_session, 'ensure_game_stopped'), \
+                    patch.object(loader_session, 'matching_process_state', return_value=([], [])), \
+                    patch.object(loader_session, 'snapshot', return_value={}), \
+                    patch.object(loader_session, 'start_steam') as start_steam, \
+                    patch.object(loader_session, 'supervise', return_value=0):
                 result = modloader.launch(root, startup_timeout=0.1, log_path=str(log_path))
 
             self.assertEqual(result, 0)
@@ -335,7 +342,7 @@ class RecoveryTests(unittest.TestCase):
             source = root / 'base'
             (source / 'machines').mkdir(parents=True)
             (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             original_bytes = (root / 'data.pack').read_bytes()
             override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
             override.parent.mkdir(parents=True)
@@ -345,20 +352,20 @@ class RecoveryTests(unittest.TestCase):
                 override.write_text('value = 3\n', encoding='utf-8')
                 return None, None
 
-            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
-                    patch.object(modloader, 'ensure_game_stopped'), \
-                    patch.object(modloader, 'snapshot', return_value={}), \
-                    patch.object(modloader, '_prepare_mod_list_hook',
+            with patch.object(loader_session, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(loader_session, 'ensure_game_stopped'), \
+                    patch.object(loader_session, 'snapshot', return_value={}), \
+                    patch.object(loader_session, '_prepare_mod_list_hook',
                                  side_effect=mutate_source_after_activation), \
-                    patch.object(modloader, 'start_steam') as start_steam, \
-                    patch.object(modloader, 'build',
+                    patch.object(loader_session, 'start_steam') as start_steam, \
+                    patch.object(loader_session, 'build',
                                  side_effect=AssertionError('archive build was called')):
                 with self.assertRaisesRegex(RuntimeError, 'source changed after activation'):
                     modloader.launch_dynamic(root, startup_timeout=0.1)
 
             start_steam.assert_not_called()
             self.assertEqual((root / 'data.pack').read_bytes(), original_bytes)
-            self.assertFalse((root / 'modloader' / hook_bridge.MANIFEST_NAME).exists())
+            self.assertFalse((root / 'modloader' / '.runtime').exists())
 
     def test_launch_refuses_to_start_when_activated_mod_resource_differs(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -367,7 +374,7 @@ class RecoveryTests(unittest.TestCase):
             source = root / 'source'
             (source / 'machines').mkdir(parents=True)
             (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             original_pack = (root / 'data.pack').read_bytes()
             override = root / 'mods' / 'BetterTruck' / 'machines' / 'truck.toml'
             override.parent.mkdir(parents=True)
@@ -383,11 +390,13 @@ class RecoveryTests(unittest.TestCase):
                     return {name: '0' * 64 for name in hashes}
                 return hashes
 
-            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), patch.object(
-                modloader, 'ensure_game_stopped', return_value=None,
-            ), patch.object(modloader, 'snapshot', return_value={}), patch.object(
-                modloader, 'archive_resource_hashes', side_effect=tampered_activation_hashes,
-            ), patch.object(modloader, 'start_steam') as start_steam:
+            with patch.object(loader_session, 'find_steam_app_id', return_value='5471710'), patch.object(
+                loader_session, 'ensure_game_stopped', return_value=None,
+            ), patch.object(loader_session, 'snapshot', return_value={}), patch.object(
+                loader_session, 'archive_resource_hashes', side_effect=tampered_activation_hashes,
+            ), patch.object(
+                loader_archive, 'archive_resource_hashes', side_effect=tampered_activation_hashes,
+            ), patch.object(loader_session, 'start_steam') as start_steam:
                 with self.assertRaisesRegex(RuntimeError, 'unexpected mod resource content'):
                     modloader.launch(root)
 
@@ -464,7 +473,7 @@ class ModManagementTests(unittest.TestCase):
             manifest = root / 'mods' / 'BetterTruck' / 'mod.toml'
             manifest.parent.mkdir(parents=True)
             manifest.write_text(
-                '# Keep this note\n[mod]\nid = "better-truck"\npriority = 120\nenabled = false # temporarily off\n\n[author]\nname = "Patryk"\n',
+                '# Keep this note\n[mod]\nid = "better-truck"\npriority = 120\nenabled = false # temporarily off\n\n[author]\nname = "John Doe"\n',
                 encoding='utf-8',
             )
 
@@ -473,7 +482,7 @@ class ModManagementTests(unittest.TestCase):
             modloader.set_mod_enabled(root, 'BetterTruck', False)
             updated = manifest.read_text(encoding='utf-8')
             self.assertIn('priority = 120', updated)
-            self.assertIn('[author]\nname = "Patryk"', updated)
+            self.assertIn('[author]\nname = "John Doe"', updated)
             self.assertIn('enabled = false # temporarily off', updated)
 
     def test_enable_command_creates_manifest_for_existing_mod(self):
@@ -554,12 +563,12 @@ class ModManagementTests(unittest.TestCase):
             source = root / 'base'
             (source / 'machines').mkdir(parents=True)
             (source / 'machines' / 'truck.toml').write_text('owner = "vanilla"\n', encoding='utf-8')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             good = root / 'mods' / 'GoodMod'
             (good / 'machines').mkdir(parents=True)
             (good / 'mod.toml').write_text(
                 '[mod]\nid = "good-mod"\nname = "Good Mod"\nversion = "2.1"\n'
-                'author = "Patryk"\ndescription = "Clean override"\nenabled = true\n',
+                'author = "John Doe"\ndescription = "Clean override"\nenabled = true\n',
                 encoding='utf-8')
             (good / 'machines' / 'truck.toml').write_text('owner = "good"\n', encoding='utf-8')
             bad = root / 'mods' / 'BadMod'
@@ -578,15 +587,15 @@ class ModManagementTests(unittest.TestCase):
             self.assertEqual(overlay['machines/truck.toml'][0], 'GoodMod')
             self.assertEqual(rows[0]['display_name'], 'Good Mod')
             self.assertEqual(rows[0]['version'], '2.1')
-            self.assertEqual(rows[0]['author'], 'Patryk')
+            self.assertEqual(rows[0]['author'], 'John Doe')
             self.assertEqual(rows[0]['description'], 'Clean override')
             self.assertIn('Invalid TOML', rows[1]['validation_error'])
 
             def fake_supervise(*_args, **_kwargs):
-                manifest = hook_bridge.read_active_mods_manifest(root / 'modloader' / hook_bridge.MANIFEST_NAME)
+                runtime = root / 'modloader' / '.runtime'
+                manifest = hook_bridge.read_active_mods_manifest(runtime / hook_bridge.MANIFEST_NAME)
                 hex_text = lambda s: s.encode('utf-8').hex().upper()
-                # Force enabling BadMod on Apply & Restart to trigger relaunch validation rollback.
-                (root / 'modloader' / 'pending-config.4242.tsv').write_text('\n'.join([
+                (runtime / 'pending-config.4242.tsv').write_text('\n'.join([
                     hook_bridge.PENDING_CONFIG_MAGIC,
                     f'SESSION\t{manifest["session_id"]}',
                     'PID\t4242',
@@ -597,17 +606,16 @@ class ModManagementTests(unittest.TestCase):
                 ]) + '\n', encoding='ascii')
                 return 0
 
-            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
-                    patch.object(modloader, 'ensure_game_stopped'), \
-                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
-                    patch.object(modloader, 'snapshot', return_value={}), \
-                    patch.object(modloader, 'start_steam'), \
-                    patch.object(modloader, 'supervise', side_effect=fake_supervise):
+            with patch.object(loader_session, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(loader_session, 'ensure_game_stopped'), \
+                    patch.object(loader_session, 'matching_process_state', return_value=([], [])), \
+                    patch.object(loader_session, 'snapshot', return_value={}), \
+                    patch.object(loader_session, 'start_steam'), \
+                    patch.object(loader_session, 'supervise', side_effect=fake_supervise):
                 result = modloader.launch(
                     root, startup_timeout=0.1, log_path=str(log_path), restart_delay=0)
 
             self.assertEqual(result, 1)
-            # Rollback must restore the previous working load-order.toml where BadMod was disabled.
             self.assertEqual(modloader.read_load_order(root), [
                 {'name': 'GoodMod', 'enabled': True},
                 {'name': 'BadMod', 'enabled': False},
@@ -623,15 +631,15 @@ class ModManagementTests(unittest.TestCase):
         import logging
         record = logging.LogRecord(
             'modloader', logging.INFO, __file__, 1,
-            '#1 Mod: BetterTruck | active | READ_OK | load-order.toml', (), None)
+            '#1 Mod: BetterTruck | active | READ_OK | config.toml', (), None)
         plain = modloader.ColorLogFormatter(use_color=False).format(record)
         colored = modloader.ColorLogFormatter(use_color=True).format(record)
         self.assertNotIn('\x1b[', plain)
         self.assertIn('\x1b[', colored)
         self.assertIn('READ_OK', colored)
         with patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
-            self.assertFalse(modloader._should_use_color(sys.stdout))
-        self.assertFalse(modloader._should_use_color(sys.stdout, no_color=True))
+            self.assertFalse(loader_cli._should_use_color(sys.stdout))
+        self.assertFalse(loader_cli._should_use_color(sys.stdout, no_color=True))
 
     def test_active_profile_persists_in_load_order_and_falls_back_if_missing(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -680,7 +688,7 @@ class ModManagementTests(unittest.TestCase):
             source = root / 'base'
             (source / 'machines').mkdir(parents=True)
             (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             modloader.save_load_order(root, [])
 
             wrapped_zip = root / 'wrapped.zip'
@@ -724,7 +732,7 @@ class ModManagementTests(unittest.TestCase):
             source = root / 'base'
             (source / 'machines').mkdir(parents=True)
             (source / 'machines' / 'truck.toml').write_text('owner = "vanilla"\n', encoding='utf-8')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             for name in ('ModA', 'ModB'):
                 mod = root / 'mods' / name
                 (mod / 'machines').mkdir(parents=True)
@@ -747,11 +755,12 @@ class ModManagementTests(unittest.TestCase):
             reports_seen = []
 
             def fake_supervise(*_args, **_kwargs):
-                manifest = hook_bridge.read_active_mods_manifest(root / 'modloader' / hook_bridge.MANIFEST_NAME)
+                runtime = root / 'modloader' / '.runtime'
+                manifest = hook_bridge.read_active_mods_manifest(runtime / hook_bridge.MANIFEST_NAME)
                 reports_seen.append(modloader.collect_mod_report(root))
                 if len(reports_seen) == 1:
                     hex_text = lambda s: s.encode('utf-8').hex().upper()
-                    (root / 'modloader' / 'pending-config.4242.tsv').write_text('\n'.join([
+                    (runtime / 'pending-config.4242.tsv').write_text('\n'.join([
                         hook_bridge.PENDING_CONFIG_MAGIC,
                         f'SESSION\t{manifest["session_id"]}',
                         'PID\t4242',
@@ -762,18 +771,17 @@ class ModManagementTests(unittest.TestCase):
                     ]) + '\n', encoding='ascii')
                 return 0
 
-            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
-                    patch.object(modloader, 'ensure_game_stopped'), \
-                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
-                    patch.object(modloader, 'snapshot', return_value={}), \
-                    patch.object(modloader, 'start_steam'), \
-                    patch.object(modloader, 'supervise', side_effect=fake_supervise), \
-                    patch.object(modloader, 'archive_check', side_effect=spy_archive_check):
+            with patch.object(loader_session, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(loader_session, 'ensure_game_stopped'), \
+                    patch.object(loader_session, 'matching_process_state', return_value=([], [])), \
+                    patch.object(loader_session, 'snapshot', return_value={}), \
+                    patch.object(loader_session, 'start_steam'), \
+                    patch.object(loader_session, 'supervise', side_effect=fake_supervise), \
+                    patch.object(loader_session, 'archive_check', side_effect=spy_archive_check):
                 result = modloader.launch_dynamic(
                     root, startup_timeout=0.1, log_path=str(log_path), restart_delay=0)
 
             self.assertEqual(result, 0)
-            # Second iteration reuses verified data.pack stamp and skips full archive_check decompression.
             self.assertEqual(archive_check_calls, 1)
             self.assertEqual(len(reports_seen), 2)
             second_report = reports_seen[1]
@@ -789,7 +797,7 @@ class ModManagementTests(unittest.TestCase):
             source = root / 'base'
             (source / 'machines').mkdir(parents=True)
             (source / 'machines' / 'truck.toml').write_text('owner = "vanilla"\n', encoding='utf-8')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             for name, prio in (('ModA', 100), ('ModB', 10)):
                 mod = root / 'mods' / name
                 (mod / 'machines').mkdir(parents=True)
@@ -804,11 +812,12 @@ class ModManagementTests(unittest.TestCase):
             winners_seen = []
 
             def fake_supervise(*_args, **_kwargs):
-                manifest = hook_bridge.read_active_mods_manifest(root / 'modloader' / hook_bridge.MANIFEST_NAME)
+                runtime = root / 'modloader' / '.runtime'
+                manifest = hook_bridge.read_active_mods_manifest(runtime / hook_bridge.MANIFEST_NAME)
                 winners_seen.append(manifest['resources']['machines/truck.toml'][0])
                 if len(winners_seen) == 1:
                     hex_text = lambda s: s.encode('utf-8').hex().upper()
-                    (root / 'modloader' / 'pending-config.4242.tsv').write_text('\n'.join([
+                    (runtime / 'pending-config.4242.tsv').write_text('\n'.join([
                         hook_bridge.PENDING_CONFIG_MAGIC,
                         f'SESSION\t{manifest["session_id"]}',
                         'PID\t4242',
@@ -818,12 +827,12 @@ class ModManagementTests(unittest.TestCase):
                     ]) + '\n', encoding='ascii')
                 return 0
 
-            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
-                    patch.object(modloader, 'ensure_game_stopped'), \
-                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
-                    patch.object(modloader, 'snapshot', return_value={}), \
-                    patch.object(modloader, 'start_steam') as start_steam, \
-                    patch.object(modloader, 'supervise', side_effect=fake_supervise):
+            with patch.object(loader_session, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(loader_session, 'ensure_game_stopped'), \
+                    patch.object(loader_session, 'matching_process_state', return_value=([], [])), \
+                    patch.object(loader_session, 'snapshot', return_value={}), \
+                    patch.object(loader_session, 'start_steam') as start_steam, \
+                    patch.object(loader_session, 'supervise', side_effect=fake_supervise):
                 result = modloader.launch(
                     root, startup_timeout=0.1, log_path=str(log_path), restart_delay=0)
 
@@ -834,7 +843,7 @@ class ModManagementTests(unittest.TestCase):
                 {'name': 'ModB', 'enabled': True},
                 {'name': 'ModA', 'enabled': True},
             ])
-            self.assertFalse((root / 'modloader' / 'pending-config.4242.tsv').exists())
+            self.assertFalse((root / 'modloader' / '.runtime').exists())
 
     def test_save_only_pending_config_updates_load_order_without_restarting(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -843,7 +852,7 @@ class ModManagementTests(unittest.TestCase):
             source = root / 'base'
             (source / 'machines').mkdir(parents=True)
             (source / 'machines' / 'truck.toml').write_text('owner = "vanilla"\n', encoding='utf-8')
-            pack_digp.build(source, root / 'data.pack')
+            loader_archive.pack_directory(source, root / 'data.pack')
             override = root / 'mods' / 'ModA' / 'machines' / 'truck.toml'
             override.parent.mkdir(parents=True)
             override.write_text('owner = "ModA"\n', encoding='utf-8')
@@ -855,30 +864,34 @@ class ModManagementTests(unittest.TestCase):
             log_path.touch()
 
             def fake_supervise(*_args, **_kwargs):
-                manifest = hook_bridge.read_active_mods_manifest(root / 'modloader' / hook_bridge.MANIFEST_NAME)
+                runtime = root / 'modloader' / '.runtime'
+                manifest = hook_bridge.read_active_mods_manifest(runtime / hook_bridge.MANIFEST_NAME)
                 hex_text = lambda s: s.encode('utf-8').hex().upper()
-                (root / 'modloader' / 'pending-config.5151.tsv').write_text('\n'.join([
+                (runtime / 'pending-config.5151.tsv').write_text('\n'.join([
                     hook_bridge.PENDING_CONFIG_MAGIC,
                     f'SESSION\t{manifest["session_id"]}',
                     'PID\t5151',
                     'ACTION\tSAVE',
+                    'DEBUG\t1',
                     f'MOD\t{hex_text("ModA")}\t0',
                 ]) + '\n', encoding='ascii')
                 return 0
 
-            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
-                    patch.object(modloader, 'ensure_game_stopped'), \
-                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
-                    patch.object(modloader, 'snapshot', return_value={}), \
-                    patch.object(modloader, 'start_steam') as start_steam, \
-                    patch.object(modloader, 'supervise', side_effect=fake_supervise):
+            with patch.object(loader_session, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(loader_session, 'ensure_game_stopped'), \
+                    patch.object(loader_session, 'matching_process_state', return_value=([], [])), \
+                    patch.object(loader_session, 'snapshot', return_value={}), \
+                    patch.object(loader_session, 'start_steam') as start_steam, \
+                    patch.object(loader_session, 'supervise', side_effect=fake_supervise):
                 result = modloader.launch_dynamic(
                     root, startup_timeout=0.1, log_path=str(log_path), restart_delay=0)
 
             self.assertEqual(result, 0)
             start_steam.assert_called_once_with('5471710')
-            self.assertEqual(modloader.read_load_order(root), [{'name': 'ModA', 'enabled': False}])
-            self.assertFalse((root / 'modloader' / 'pending-config.5151.tsv').exists())
+            cfg = modloader.read_config(root)
+            self.assertEqual(cfg['mods'], [{'name': 'ModA', 'enabled': False}])
+            self.assertIs(cfg['debug'], True)
+            self.assertFalse((root / 'modloader' / '.runtime').exists())
 
 
 class ModReportTests(unittest.TestCase):
@@ -886,7 +899,7 @@ class ModReportTests(unittest.TestCase):
         source = root / 'base'
         source.mkdir()
         (source / 'asset.bin').write_bytes(b'original')
-        pack_digp.build(source, root / 'data.pack')
+        loader_archive.pack_directory(source, root / 'data.pack')
         mod_file = root / 'mods' / 'BetterTruck' / 'asset.bin'
         mod_file.parent.mkdir(parents=True)
         mod_file.write_bytes(b'modded')
@@ -956,7 +969,7 @@ class ModReportTests(unittest.TestCase):
             root = Path(directory)
             manifest, hook_path, api_path = self._prepare_live_report(root)
             report = modloader.collect_mod_report(root, pid=4242)
-            modloader._save_final_mod_report(root, manifest)
+            modloader._save_final_mod_report(root, manifest, debug=True)
             manifest.unlink()
             hook_path.unlink()
             api_path.unlink()
@@ -1012,14 +1025,14 @@ class RuntimeArtifactTests(unittest.TestCase):
                 path.write_text(f'old log {index}', encoding='utf-8')
                 os.utime(path, ns=(base_time + index, base_time + index))
 
-            handler = modloader.setup_log_file(root)
+            handler = modloader.setup_log_file(root, debug=True)
             handler.close()
             files = list(logs.rglob('*.log'))
 
             self.assertLessEqual(len(files), 5)
             self.assertEqual(sum(path.name.endswith('.latest.log') for path in files), 1)
 
-    def test_legacy_runtime_files_are_migrated_under_modloader(self):
+    def test_legacy_runtime_files_are_migrated_and_cleaned(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'modloader.log').write_text('old log', encoding='utf-8')
@@ -1028,15 +1041,68 @@ class RuntimeArtifactTests(unittest.TestCase):
 
             with modloader.lock(root):
                 modloader.migrate_legacy_session(root)
-                handler = modloader.setup_log_file(root)
+                handler = modloader.setup_log_file(root, debug=True)
                 handler.close()
 
             self.assertFalse((root / 'modloader.log').exists())
             self.assertFalse((root / 'modloader-session.json').exists())
             self.assertFalse((root / 'modloader.lock').exists())
-            self.assertEqual((root / 'modloader' / 'modloader-session.json').read_text(encoding='utf-8'), '{"status":"exited"}')
+            self.assertFalse((root / 'modloader' / 'modloader.lock').exists())
             self.assertTrue(any(path.read_text(encoding='utf-8') == 'old log' for path in (root / 'modloader' / 'logs').rglob('*.log')))
-            self.assertTrue(any((root / 'modloader' / 'legacy').glob('modloader.lock-*')))
+
+    def test_v083_config_state_migration_and_debug_logging_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / 'modloader'
+            work.mkdir()
+            (work / 'load-order.toml').write_text(
+                '[load_order]\nversion = 1\noverlay_mode = "DYNAMIC"\n\n[[mods]]\nname = "ModA"\nenabled = true\n',
+                encoding='utf-8',
+            )
+            modloader.migrate_legacy_config(root)
+            self.assertTrue((work / 'config.toml').is_file())
+            self.assertFalse((work / 'load-order.toml').exists())
+            cfg = modloader.read_config(root)
+            self.assertEqual(cfg['overlay_mode'], 'DYNAMIC')
+            self.assertIs(cfg['debug'], False)
+            self.assertEqual(cfg['mods'], [{'name': 'ModA', 'enabled': True}])
+
+            (root / 'data.pack').write_bytes(b'fake pack bytes')
+            fp = modloader.archive_fingerprint(root)
+            (work / 'game-archive.json').write_text(
+                json.dumps({'schema': 1, **fp, 'recorded_at': '2026-12-02T00:00:00+00:00'}),
+                encoding='utf-8',
+            )
+            status, _cur, _exp = modloader.archive_baseline_status(root)
+            self.assertEqual(status, 'match')
+            self.assertTrue((work / '.state.json').is_file())
+            self.assertFalse((work / 'game-archive.json').exists())
+
+            import logging
+            logger = logging.getLogger('modloader')
+            h_clean = modloader.setup_log_file(root, debug=False)
+            logger.addHandler(h_clean)
+            logger.info('clean info line')
+            modloader.finalize_log_file(h_clean)
+            self.assertFalse((work / 'last.log').exists())
+
+            h_warn = modloader.setup_log_file(root, debug=False)
+            logger.addHandler(h_warn)
+            logger.warning('something went wrong')
+            modloader.finalize_log_file(h_warn)
+            self.assertTrue((work / 'last.log').is_file())
+            self.assertIn('something went wrong', (work / 'last.log').read_text(encoding='utf-8'))
+
+            manifest_dir = modloader.runtime_dir(root, create=True)
+            manifest = hook_bridge.write_active_mods(
+                root, {}, work / 'last.log', session_id='a' * 32,
+                mod_ids={}, file_hashes={}, archive_hash=fp['sha256'])
+            modloader._save_final_mod_report(root, manifest, debug=False, had_issues=False)
+            self.assertFalse((work / 'reports' / modloader.REPORT_NAME).exists())
+            modloader._save_final_mod_report(root, manifest, debug=True, had_issues=False)
+            self.assertTrue((work / 'reports' / modloader.REPORT_NAME).is_file())
+            modloader.cleanup_runtime_dir(root)
+            self.assertFalse(manifest_dir.exists())
 
 
 class PackCommandTests(unittest.TestCase):
@@ -1056,7 +1122,7 @@ class PackCommandTests(unittest.TestCase):
             root = Path(directory)
             self.prepare(root)
             old = root / 'data.pack'
-            pack_digp.build(root / 'data', old)
+            loader_archive.pack_directory(root / 'data', old)
             previous = old.read_bytes()
 
             modloader.pack_game_data(root)
@@ -1095,7 +1161,7 @@ class PackCommandTests(unittest.TestCase):
             root = Path(directory)
             original = root / 'data.pack'
             original.write_bytes(b'leave unchanged')
-            with patch.object(modloader, 'ensure_game_stopped', side_effect=RuntimeError('game is running')):
+            with patch.object(loader_archive, 'ensure_game_stopped', side_effect=RuntimeError('game is running')):
                 with self.assertRaisesRegex(RuntimeError, 'game is running'):
                     modloader.pack_game_data(root)
             self.assertEqual(original.read_bytes(), b'leave unchanged')
@@ -1104,11 +1170,11 @@ class PackCommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.prepare(root)
-            pack_digp.build(root / 'data', root / 'data.pack')
+            loader_archive.pack_directory(root / 'data', root / 'data.pack')
             previous = (root / 'data.pack').read_bytes()
             checks = [None, None, None, RuntimeError('game started during packing')]
 
-            with patch.object(modloader, 'ensure_game_stopped', side_effect=checks) as guard:
+            with patch.object(loader_archive, 'ensure_game_stopped', side_effect=checks) as guard:
                 with self.assertRaisesRegex(RuntimeError, 'game started during packing'):
                     modloader.pack_game_data(root)
 
@@ -1130,7 +1196,7 @@ class ProcessTreeTests(unittest.TestCase):
             elapsed = time.monotonic() - started
             self.assertEqual(result, 0)
             self.assertGreaterEqual(elapsed, 1.2)
-            report = json.loads((root / 'modloader' / 'modloader-session.json').read_text(encoding='utf-8'))
+            report = json.loads((root / 'modloader' / '.runtime' / 'session.json').read_text(encoding='utf-8'))
             self.assertEqual(report['status'], 'exited')
 
     def test_startup_timeout_tracks_game_launched_outside_launcher_tree(self):
@@ -1147,7 +1213,7 @@ class ProcessTreeTests(unittest.TestCase):
                 )
             self.assertEqual(result, 0)
             self.assertGreaterEqual(time.monotonic() - started, 0.5)
-            report = json.loads((root / 'modloader' / 'modloader-session.json').read_text(encoding='utf-8'))
+            report = json.loads((root / 'modloader' / '.runtime' / 'session.json').read_text(encoding='utf-8'))
             self.assertEqual(report['game_pid'], game.pid)
             self.assertEqual(report['status'], 'exited')
 
@@ -1161,7 +1227,7 @@ class ProcessTreeTests(unittest.TestCase):
                     game_executable=Path('missing-game.exe'), startup_timeout=0.2,
                 )
             self.assertEqual(result, 1)
-            report = json.loads((root / 'modloader' / 'modloader-session.json').read_text(encoding='utf-8'))
+            report = json.loads((root / 'modloader' / '.runtime' / 'session.json').read_text(encoding='utf-8'))
             self.assertEqual(report['status'], 'startup_timeout')
 
 
@@ -1323,7 +1389,7 @@ class ProcessUncertaintyTests(unittest.TestCase):
                     game_executable=Path('game.exe'), startup_timeout=2,
                 )
 
-            report = json.loads((root / 'modloader' / 'modloader-session.json').read_text(encoding='utf-8'))
+            report = json.loads((root / 'modloader' / '.runtime' / 'session.json').read_text(encoding='utf-8'))
             self.assertEqual(result, 1)
             self.assertEqual(report['status'], 'nonzero_exit')
             self.assertFalse(report['exit_code_observed'])

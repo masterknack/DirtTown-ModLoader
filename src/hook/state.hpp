@@ -1,0 +1,309 @@
+#pragma once
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <bcrypt.h>
+
+#include "third_party/minhook/include/MinHook.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cerrno>
+#include <cstdarg>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cwctype>
+#include <deque>
+#include <limits>
+#include <mutex>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#define ML_STRINGIFY_IMPL(x) #x
+#define ML_STRINGIFY(x) ML_STRINGIFY_IMPL(x)
+#ifdef MODLOADER_VERSION_RAW
+#define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
+#elif !defined(MODLOADER_VERSION)
+#define MODLOADER_VERSION "0.8.3"
+#endif
+
+namespace dt_hook {
+
+struct ActiveMod {
+    std::wstring id;
+    std::wstring name;
+    unsigned int overrides = 0;
+    unsigned int confirmed = 0;
+    unsigned int errors = 0;
+    unsigned int pending = 0;
+    unsigned int observed = 0;
+    unsigned int parser_errors = 0;
+};
+
+struct ActiveResource {
+    std::wstring path;
+    std::wstring mod_id;
+    std::wstring mod;
+    std::string sha256;
+    std::string state = "NOT_ACCESSED";
+    unsigned int attempts = 0;
+    unsigned int successes = 0;
+    unsigned int failures = 0;
+    unsigned int parser_errors = 0;
+    std::wstring source_relative;
+};
+
+struct ParserDiagnostic {
+    std::wstring path;
+    std::wstring mod_id;
+    std::wstring mod;
+    std::string message;
+    unsigned int occurrences = 1;
+};
+
+struct RuntimeCounts {
+    unsigned int confirmed = 0;
+    unsigned int errors = 0;
+    unsigned int pending = 0;
+    unsigned int observed = 0;
+    unsigned int total = 0;
+};
+
+struct RuntimeEvent {
+    unsigned long long sequence = 0;
+    unsigned long long elapsed_ms = 0;
+    std::string type;
+    std::wstring path;
+    std::wstring mod_id;
+    std::wstring mod;
+    std::string result;
+    std::string source;
+    size_t bytes = 0;
+    std::string detail;
+};
+
+struct CatalogMod {
+    std::wstring id;
+    std::wstring name;
+    bool enabled = true;
+    bool in_profile = true;
+    unsigned int order_index = 0;
+    int priority = 0;
+    unsigned int total_files = 0;
+    unsigned int session_overrides = 0;
+    std::vector<std::wstring> files;
+    std::wstring display_name;
+    std::wstring version;
+    std::wstring author;
+    std::wstring description;
+    std::wstring validation_error;
+};
+
+struct AvailableProfile {
+    std::wstring name;
+    std::vector<std::wstring> mods;
+};
+
+struct DraftConflict {
+    std::wstring path;
+    std::wstring winner;
+    std::vector<std::wstring> losers;
+};
+
+struct DraftPreview {
+    std::vector<unsigned int> winning_counts;
+    std::vector<unsigned int> lost_counts;
+    std::vector<unsigned int> conflicts_won;
+    std::vector<DraftConflict> conflicts;
+    std::unordered_map<std::wstring, size_t> winner_by_path;
+    unsigned int enabled_count = 0;
+    unsigned int effective_total = 0;
+};
+
+struct LiveResourceSnapshot {
+    ActiveResource resource;
+    bool has_event = false;
+    RuntimeEvent latest_event;
+};
+
+struct LiveUiSnapshot {
+    bool mod_data_valid = false;
+    std::string api_state;
+    std::string parser_hook_state;
+    std::string overlay_mode;
+    unsigned long long mod_resource_calls = 0;
+    RuntimeCounts counts;
+    unsigned int parser_errors_total = 0;
+    std::vector<ActiveMod> mods;
+    std::vector<LiveResourceSnapshot> resources;
+};
+
+struct GameByteString {
+    char* data;
+    size_t size;
+    union {
+        char inline_data[16];
+        size_t capacity;
+    } storage;
+};
+static_assert(sizeof(GameByteString) == 32);
+
+using GameMalloc = void*(__cdecl*)(size_t);
+using GameFree = void(__cdecl*)(void*);
+using ResourceOpenFunction = uintptr_t(__fastcall*)(const void*, void**);
+using UcrtCommonVfprintfFunction = int(__cdecl*)(unsigned long long, FILE*, const char*, void*, va_list);
+
+constexpr uintptr_t kResourceOpenRva = 0x00D1B030;
+constexpr uintptr_t kGameMallocRva = 0x00123F298;
+constexpr uintptr_t kGameFreeRva = 0x00123F290;
+constexpr size_t kMaxDynamicResourceBytes = 256 * 1024 * 1024;
+constexpr size_t kMaxApiEvents = 128;
+constexpr char kSupportedGameSha256[] =
+    "d8fddd701778b9c4e19ffeedc68243d49bac983c87e6900cc6d14f6997c0e898";
+constexpr char kModListAction[] = "modloader.mod_list";
+constexpr char kPendingConfigMagic[] = "DIRTTOWN_PENDING_CONFIG_V1";
+constexpr char kResourceApiMagic[] = "DIRTTOWN_RESOURCE_API_V3";
+constexpr char kMenuResourceApiMagic[] = "DIRTTOWN_RESOURCE_API_V4";
+
+// Shared runtime state
+extern HMODULE g_module;
+extern std::wstring g_log_path;
+extern std::wstring g_module_directory;
+extern std::wstring g_runtime_directory;
+extern std::wstring g_game_data_prefix;
+extern std::wstring g_mods_root;
+extern std::wstring g_mods_root_final;
+extern std::string g_session_id;
+extern std::string g_archive_hash;
+extern std::string g_overlay_mode;
+extern std::string g_draft_overlay_mode;
+extern bool g_debug_mode;
+extern bool g_draft_debug_mode;
+extern bool g_saved_debug_mode;
+extern std::vector<ActiveMod> g_mods;
+extern std::vector<ActiveResource> g_resources;
+extern bool g_has_catalog;
+extern std::wstring g_profile_name;
+extern std::wstring g_draft_profile_name;
+extern std::vector<AvailableProfile> g_available_profiles;
+extern std::vector<CatalogMod> g_initial_catalog;
+extern std::vector<CatalogMod> g_draft_catalog;
+extern std::vector<CatalogMod> g_saved_catalog;
+extern std::string g_saved_overlay_mode;
+extern std::wstring g_saved_profile_name;
+extern std::set<std::wstring> g_expanded_mods;
+extern std::vector<ParserDiagnostic> g_parser_diagnostics;
+extern std::deque<RuntimeEvent> g_api_events;
+extern unsigned long long g_next_event_sequence;
+extern unsigned long long g_events_dropped;
+extern ULONGLONG g_process_start_tick;
+extern std::unordered_map<std::wstring, size_t> g_resource_index;
+extern std::mutex g_state_mutex;
+extern bool g_mod_data_valid;
+extern bool g_panel_open;
+extern bool g_native_menu_requested;
+extern std::atomic<bool> g_native_menu_active;
+extern std::atomic<unsigned long long> g_mod_list_presses;
+extern int g_panel_tab;
+extern int g_status_filter;
+extern bool g_saved_pending_restart;
+extern bool g_request_native_quit;
+extern std::string g_manage_notice;
+extern uint32_t g_manage_notice_color;
+extern float g_cached_button_row_h;
+extern bool g_runtime_status_valid;
+extern std::string g_resource_api_state;
+extern std::string g_runtime_state;
+extern std::string g_runtime_parser_hook_state;
+extern unsigned int g_runtime_parser_errors;
+extern RuntimeCounts g_runtime_counts;
+extern unsigned long long g_runtime_hook_calls;
+extern unsigned long long g_runtime_mod_resource_calls;
+extern std::string g_game_executable_hash;
+extern std::string g_parser_hook_state;
+extern std::atomic<unsigned long long> g_resource_open_calls;
+extern std::atomic<unsigned long long> g_mod_resource_open_calls;
+extern std::atomic<bool> g_resource_status_dirty;
+extern HANDLE g_resource_status_event;
+extern ResourceOpenFunction g_original_resource_open;
+extern UcrtCommonVfprintfFunction g_original_common_vfprintf;
+
+// Common utilities & metadata (metadata.cpp)
+void log_line(const char* level, const char* format, ...);
+std::wstring module_directory();
+bool read_file(const std::wstring& path, std::string& output);
+bool decode_hex(const std::string& encoded, std::string& decoded);
+std::string encode_hex(const std::string& value);
+bool utf8_to_wide(const std::string& text, std::wstring& output);
+bool wide_to_utf8(const std::wstring& text, std::string& output);
+std::string to_utf8_lossy(const std::wstring& value);
+std::vector<std::string> split_fields(const std::string& line);
+bool valid_relative_path(const std::wstring& path);
+bool valid_mod_folder_name(const std::wstring& name);
+bool valid_hex(const std::string& text, size_t expected_size);
+bool parse_count(const std::string& text, unsigned int& value);
+bool parse_u64(const std::string& text, unsigned long long& value);
+bool parse_u32(const std::string& text, unsigned int& value);
+bool parse_i32(const std::string& text, int& value);
+std::wstring lower_key(std::wstring value);
+bool sha256_file(const std::wstring& path, std::string& digest);
+bool sha256_bytes(const std::vector<char>& bytes, std::string& digest);
+std::wstring final_path_for_handle(HANDLE handle);
+bool initialize_mods_root(const std::wstring& root, std::wstring& final_root);
+void append_event_locked(const ActiveResource& resource, const char* type,
+                         const char* result, const char* source, size_t bytes,
+                         const std::string& detail);
+bool write_hook_ready(const std::wstring& directory);
+bool read_session_metadata();
+
+// Draft load-order helpers (metadata.cpp)
+DraftPreview recompute_draft_preview(const std::vector<CatalogMod>& draft);
+void apply_draft_profile(std::vector<CatalogMod>& draft,
+                         const std::vector<AvailableProfile>& profiles,
+                         const std::wstring& profile_name);
+bool cycle_draft_profile(std::vector<CatalogMod>& draft,
+                         const std::vector<AvailableProfile>& profiles,
+                         std::wstring& active_profile);
+bool draft_has_changes(const std::vector<CatalogMod>& initial, const std::vector<CatalogMod>& draft);
+bool has_unsaved_manage_changes();
+bool draft_mod_changed(const std::vector<CatalogMod>& initial, const std::vector<CatalogMod>& draft, size_t index);
+bool toggle_draft_mod(std::vector<CatalogMod>& draft, size_t index);
+unsigned int set_all_draft_mods_enabled(std::vector<CatalogMod>& draft, bool enabled);
+bool move_draft_mod(std::vector<CatalogMod>& draft, size_t index, int delta);
+bool write_pending_mod_config(const std::wstring& directory, const std::string& session_id,
+                              DWORD pid, const std::vector<CatalogMod>& draft, const char* action,
+                              const std::string& overlay_mode = "", bool include_profile = false,
+                              const std::wstring& profile_name = L"", bool include_debug = false,
+                              bool debug_mode = false);
+
+// Resource hook & status API (resource_hook.cpp)
+bool replace_game_bytes_with_allocator(void** output, const std::vector<char>& bytes,
+                                       std::string& failure, GameMalloc game_malloc, GameFree game_free);
+bool install_resource_api();
+std::wstring resource_api_status_path();
+bool write_resource_api_status();
+bool read_resource_api_status();
+DWORD WINAPI resource_status_writer_thread(void*);
+
+// Parser diagnostic hook (parser_hook.cpp)
+void record_parser_diagnostic(const char* message);
+int __cdecl common_vfprintf_detour(unsigned long long options, FILE* stream,
+                                   const char* format, void* locale, va_list arguments);
+bool install_parser_diagnostic_hook();
+
+// Native ImGui panel (ui_panel.cpp)
+const RuntimeEvent* latest_resource_event_locked(const ActiveResource& resource);
+std::wstring runtime_event_text(const RuntimeEvent* event);
+COLORREF runtime_event_color(const RuntimeEvent* event);
+LiveUiSnapshot capture_live_ui_snapshot();
+std::vector<int> filtered_snapshot_rows(const LiveUiSnapshot& snapshot, int filter);
+bool install_native_menu();
+
+} // namespace dt_hook

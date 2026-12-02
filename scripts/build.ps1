@@ -1,5 +1,7 @@
 [CmdletBinding()]
 param(
+    [ValidateSet('dev', 'release-win64', 'sdk', 'sdk-examples')]
+    [string] $Profile = 'dev',
     [string] $Tag,
     [string] $OutputRoot,
     [switch] $Package,
@@ -20,20 +22,20 @@ function Invoke-Native {
 }
 
 $versionMatch = [regex]::Match(
-    (Get-Content -Raw (Join-Path $repoRoot 'modloader.py')),
+    (Get-Content -Raw (Join-Path $repoRoot 'src\loader\config.py')),
     "(?m)^VERSION\s*=\s*'(?<version>\d+\.\d+\.\d+)'"
 )
-if (-not $versionMatch.Success) { throw 'Could not read VERSION from modloader.py.' }
+if (-not $versionMatch.Success) { throw 'Could not read VERSION from src/loader/config.py.' }
 $version = $versionMatch.Groups['version'].Value
+
 $hookVersionMatch = [regex]::Match(
-    (Get-Content -Raw (Join-Path $repoRoot 'hook_bridge.py')),
-    "(?m)^HOOK_VERSION\s*=\s*'(?<version>\d+\.\d+\.\d+)'"
+    (Get-Content -Raw (Join-Path $repoRoot 'src\hook\state.hpp')),
+    '(?m)^#define\s+MODLOADER_VERSION\s+"(?<version>\d+\.\d+\.\d+)"'
 )
 if (-not $hookVersionMatch.Success -or $hookVersionMatch.Groups['version'].Value -ne $version) {
-    throw 'VERSION in modloader.py and HOOK_VERSION in hook_bridge.py must match.'
+    throw "VERSION in src/loader/config.py ($version) and MODLOADER_VERSION in src/hook/state.hpp must match."
 }
 
-if ($Package -and -not $Tag) { throw '-Package requires a version tag such as v0.8.0.' }
 if ($Tag) {
     if ($Tag -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
         throw "Invalid release tag '$Tag'; expected vX.Y.Z."
@@ -43,10 +45,9 @@ if ($Tag) {
     }
     if (-not $Package) { throw 'A release tag can only be used together with -Package.' }
 }
-
-$gcc = Get-Command gcc -ErrorAction SilentlyContinue
-$gpp = Get-Command g++ -ErrorAction SilentlyContinue
-if (-not $gcc -or -not $gpp) { throw 'MinGW-w64 gcc and g++ must be available in PATH.' }
+if ($Package -and -not $Tag) {
+    $Tag = "v$version"
+}
 
 $pythonCommand = Get-Command python -ErrorAction Stop
 if ($env:GITHUB_ACTIONS -eq 'true') {
@@ -63,20 +64,65 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not read the Python version.' }
 if ([version]$pythonVersionText -lt [version]'3.11') {
     throw 'The build requires Python 3.11 or newer.'
 }
-Invoke-Native $python @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $repoRoot 'requirements-build.txt'))
 
 $buildRoot = Join-Path ([IO.Path]::GetTempPath()) ("DirtTownModLoaderBuild-" + [guid]::NewGuid().ToString('N'))
 $buildRoot = [IO.Path]::GetFullPath($buildRoot)
 $expectedTempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
 $versionRoot = Join-Path $OutputRoot "v$version"
-$dllOutput = Join-Path $versionRoot 'modloader\dirt_town_mod_overlay.dll'
 New-Item -ItemType Directory -Path $buildRoot -Force | Out-Null
-New-Item -ItemType Directory -Path (Split-Path $dllOutput -Parent) -Force | Out-Null
+New-Item -ItemType Directory -Path $versionRoot -Force | Out-Null
 
 try {
-    $minhookRoot = Join-Path $repoRoot 'hook\third_party\minhook'
+    if ($Profile -eq 'sdk' -or $Profile -eq 'sdk-examples') {
+        $includeExamples = ($Profile -eq 'sdk-examples')
+        $packagePrefix = if ($includeExamples) { "DirtTown-ModLoader-SDK-Examples-v$version" } else { "DirtTown-ModLoader-SDK-v$version" }
+        $sdkStage = Join-Path $buildRoot $packagePrefix
+        New-Item -ItemType Directory -Path $sdkStage -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'sdk') -Destination (Join-Path $sdkStage 'sdk') -Recurse -Force
+        if (-not $includeExamples) {
+            $stagedExamples = Join-Path $sdkStage 'sdk\examples'
+            if (Test-Path -LiteralPath $stagedExamples) {
+                Remove-Item -LiteralPath $stagedExamples -Recurse -Force
+            }
+        }
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $sdkStage -Force
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination $sdkStage -Force
+
+        $sdkArchive = Join-Path $versionRoot "$packagePrefix.zip"
+        Compress-Archive -Path (Join-Path $sdkStage '*') -DestinationPath $sdkArchive -Force
+        $sha256 = (Get-FileHash -LiteralPath $sdkArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+        [IO.File]::WriteAllText("$sdkArchive.sha256", "$sha256  $(Split-Path $sdkArchive -Leaf)`n", [Text.UTF8Encoding]::new($false))
+        Invoke-Native $python @(
+            (Join-Path $repoRoot 'scripts\verify_release.py'), $sdkArchive,
+            '--checksum', "$sdkArchive.sha256",
+            '--profile', $Profile
+        )
+        Write-Host "SDK package ($Profile): $sdkArchive"
+        return
+    }
+
+    & $python -c "import PyInstaller" *> $null
+    if ($LASTEXITCODE -ne 0 -or $env:GITHUB_ACTIONS -eq 'true') {
+        Invoke-Native $python @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $repoRoot 'requirements-build.txt'))
+    }
+
+    if (-not (Get-Command gcc -ErrorAction SilentlyContinue) -and (Test-Path 'C:\mingw64\bin')) {
+        $env:PATH = "C:\mingw64\bin;$env:PATH"
+    }
+    $gcc = Get-Command gcc -ErrorAction SilentlyContinue
+    $gpp = Get-Command g++ -ErrorAction SilentlyContinue
+    $objdump = Get-Command objdump -ErrorAction SilentlyContinue
+    if (-not $gcc -or -not $gpp -or -not $objdump) {
+        throw 'MinGW-w64 gcc, g++, and objdump must be available in PATH (or C:\mingw64\bin).'
+    }
+
+    $dllOutput = Join-Path $versionRoot 'modloader\dt_hook.dll'
+    New-Item -ItemType Directory -Path (Split-Path $dllOutput -Parent) -Force | Out-Null
+
+    $minhookRoot = Join-Path $repoRoot 'src\hook\third_party\minhook'
     $sourceRoot = Join-Path $minhookRoot 'src'
     $includeRoot = Join-Path $minhookRoot 'include'
+    $hookSrcRoot = Join-Path $repoRoot 'src\hook'
     $objectRoot = Join-Path $buildRoot 'minhook-objects'
     New-Item -ItemType Directory -Path $objectRoot -Force | Out-Null
 
@@ -97,18 +143,21 @@ try {
         $objects += $object
     }
 
-    $versionMacro = "-DMODLOADER_VERSION_RAW=$version"
-    $linkArguments = @(
-        '-shared', '-static', '-O2', '-std=c++20', '-static-libgcc', '-static-libstdc++',
-        '-D_WIN32_WINNT=0x0601', $versionMacro, "-I$includeRoot",
-        (Join-Path $repoRoot 'hook\dirt_town_mod_overlay.cpp')
+    $hookLibSources = @(
+        (Join-Path $hookSrcRoot 'metadata.cpp'),
+        (Join-Path $hookSrcRoot 'resource_hook.cpp'),
+        (Join-Path $hookSrcRoot 'parser_hook.cpp'),
+        (Join-Path $hookSrcRoot 'ui_panel.cpp')
     )
-    $linkArguments += $objects
-    $linkArguments += @('-luser32', '-lbcrypt', '-o', $dllOutput)
+    $dllSources = @((Join-Path $hookSrcRoot 'main.cpp')) + $hookLibSources
+
+    $linkArguments = @(
+        '-shared', '-static', '-O2', '-Wall', '-Wextra', '-std=c++20',
+        '-static-libgcc', '-static-libstdc++', '-D_WIN32_WINNT=0x0601',
+        "-I$includeRoot", "-I$hookSrcRoot"
+    ) + $dllSources + $objects + @('-luser32', '-lbcrypt', '-o', $dllOutput)
     Invoke-Native $gpp.Source $linkArguments
 
-    $objdump = Get-Command objdump -ErrorAction SilentlyContinue
-    if (-not $objdump) { throw 'MinGW-w64 objdump must be available to verify hook DLL imports.' }
     $dllImports = & $objdump.Source '-p' $dllOutput
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect hook DLL imports.' }
     $runtimeImports = @($dllImports | Select-String 'DLL Name:\s*(libwinpthread-1|libstdc\+\+-6|libgcc_s_(seh|sjlj|dw2)-1)\.dll')
@@ -116,54 +165,53 @@ try {
         throw "Hook DLL depends on an unbundled MinGW runtime: $($runtimeImports -join ', ')"
     }
 
-    $parserTestExe = Join-Path $buildRoot 'parser-capture-test.exe'
-    $parserTestArguments = @(
-        '-O2', '-std=c++20', '-D_WIN32_WINNT=0x0601', $versionMacro, "-I$includeRoot",
-        (Join-Path $repoRoot 'tests\parser_capture_test.cpp')
-    )
-    $parserTestArguments += $objects
-    $parserTestArguments += @('-luser32', '-lbcrypt', '-o', $parserTestExe)
-    Invoke-Native $gpp.Source $parserTestArguments
-    Invoke-Native $parserTestExe @()
+    $hookTestSource = Join-Path $repoRoot 'tests\cpp\hook_tests.cpp'
+    if (Test-Path -LiteralPath $hookTestSource) {
+        $hookTestExe = Join-Path $buildRoot 'hook-tests.exe'
+        $testArgs = @(
+            '-O2', '-std=c++20', '-D_WIN32_WINNT=0x0601',
+            "-I$includeRoot", "-I$hookSrcRoot",
+            $hookTestSource
+        ) + $hookLibSources + $objects + @('-luser32', '-lbcrypt', '-o', $hookTestExe)
+        Invoke-Native $gpp.Source $testArgs
+        Invoke-Native $hookTestExe @()
+    }
 
     Invoke-Native $python @(
         '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--console',
-        '--name', 'modloader_dt', '--distpath', $versionRoot,
+        '--name', 'modloader_dt',
+        '--paths', (Join-Path $repoRoot 'src'),
+        '--distpath', $versionRoot,
         '--workpath', (Join-Path $buildRoot 'pyinstaller-work'),
         '--specpath', (Join-Path $buildRoot 'pyinstaller-spec'),
-        (Join-Path $repoRoot 'modloader.py')
+        (Join-Path $repoRoot 'src\modloader_entry.py')
     )
     Invoke-Native (Join-Path $versionRoot 'modloader_dt.exe') @('--help')
 
-    if ($Package) {
+    if ($Package -or $Profile -eq 'release-win64') {
         $notesPath = Join-Path $buildRoot 'release-notes.md'
         Invoke-Native $python @(
             (Join-Path $repoRoot 'scripts\extract_release_notes.py'), $version,
             '--changelog', (Join-Path $repoRoot 'CHANGELOG.md'), '--output', $notesPath
         )
-        $tagRef = "${Tag}^{commit}"
-        Invoke-Native git @('-C', $repoRoot, 'rev-parse', '--verify', $tagRef)
-        $sourceZip = Join-Path $buildRoot 'source.zip'
-        Invoke-Native git @('-C', $repoRoot, 'archive', '--format=zip', "--output=$sourceZip", $Tag)
 
-        $packageRoot = Join-Path $buildRoot "DirtTown-ModLoader-v$version"
+        $packageRoot = Join-Path $buildRoot "DirtTown-ModLoader-v$version-win64"
         New-Item -ItemType Directory -Path (Join-Path $packageRoot 'modloader') -Force | Out-Null
-        New-Item -ItemType Directory -Path (Join-Path $packageRoot 'src') -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $versionRoot 'modloader_dt.exe') -Destination $packageRoot
         Copy-Item -LiteralPath $dllOutput -Destination (Join-Path $packageRoot 'modloader')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $packageRoot
-        Copy-Item -LiteralPath (Join-Path $repoRoot 'hook\third_party\minhook\LICENSE.txt') -Destination (Join-Path $packageRoot 'MINHOOK-LICENSE.txt')
+        Copy-Item -LiteralPath (Join-Path $minhookRoot 'LICENSE.txt') -Destination (Join-Path $packageRoot 'MINHOOK-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination $packageRoot
         Copy-Item -LiteralPath (Join-Path $repoRoot 'CHANGELOG.md') -Destination $packageRoot
-        Expand-Archive -LiteralPath $sourceZip -DestinationPath (Join-Path $packageRoot 'src')
 
-        $archivePath = Join-Path $versionRoot "DirtTown-ModLoader-v$version.zip"
+        $archivePath = Join-Path $versionRoot "DirtTown-ModLoader-v$version-win64.zip"
         Compress-Archive -Path (Join-Path $packageRoot '*') -DestinationPath $archivePath -Force
         $sha256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
         [IO.File]::WriteAllText("$archivePath.sha256", "$sha256  $(Split-Path $archivePath -Leaf)`n", [Text.UTF8Encoding]::new($false))
         Invoke-Native $python @(
             (Join-Path $repoRoot 'scripts\verify_release.py'), $archivePath,
-            '--checksum', "$archivePath.sha256"
+            '--checksum', "$archivePath.sha256",
+            '--profile', 'release-win64'
         )
         Copy-Item -LiteralPath $notesPath -Destination (Join-Path $versionRoot 'release-notes.md') -Force
         Write-Host "Release package: $archivePath"
@@ -174,8 +222,12 @@ try {
         $gameModloaderDir = Join-Path $gameRoot 'modloader'
         New-Item -ItemType Directory -Path $gameModloaderDir -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $versionRoot 'modloader_dt.exe') -Destination (Join-Path $gameRoot 'modloader_dt.exe') -Force
-        Copy-Item -LiteralPath $dllOutput -Destination (Join-Path $gameModloaderDir 'dirt_town_mod_overlay.dll') -Force
-        Write-Host "Installed executable and hook DLL into $gameRoot"
+        Copy-Item -LiteralPath $dllOutput -Destination (Join-Path $gameModloaderDir 'dt_hook.dll') -Force
+        $legacyDll = Join-Path $gameModloaderDir 'dirt_town_mod_overlay.dll'
+        if (Test-Path -LiteralPath $legacyDll) {
+            Remove-Item -LiteralPath $legacyDll -Force
+        }
+        Write-Host "Installed modloader_dt.exe and modloader\dt_hook.dll into $gameRoot"
     }
 
     Write-Host "Build output: $versionRoot"

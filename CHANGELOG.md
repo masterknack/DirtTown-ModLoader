@@ -4,6 +4,22 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-02
+
+### Added
+
+- Added debug mode (`debug = false` by default in `modloader/config.toml`, `--debug` CLI flag, and a **debug: on / off** toggle in the in-game Diagnostics tab). Normal sessions write to a transient `modloader/last.log` and remove it on clean exit with no warnings or errors; enabling debug mode preserves rotated logs under `modloader/logs/` and automatically saves `modloader/reports/mod-report-latest.json`.
+- Added unified build profiles in `scripts/build.ps1` (`-Profile dev`, `-Profile release-win64`, `-Profile sdk`, and `-Profile sdk-examples`), producing lean Windows x64 player packages (`DirtTown-ModLoader-vX.Y.Z-win64.zip`) plus separate Modding SDK archives without examples (`DirtTown-ModLoader-SDK-vX.Y.Z.zip`) and with examples (`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`).
+- Added initial `sdk/` directory with mod manifest template (`sdk/templates/mod.toml`), documentation (`sdk/README.md`), and a minimal resource-override example (`sdk/examples/basic_override/`), plus internal hook scaffolding (`src/hook/script_host.hpp`) for upcoming Lua 5.4 scripting support.
+
+### Changed
+
+- Renamed the native x64 hook DLL from `dirt_town_mod_overlay.dll` to `dt_hook.dll`.
+- Consolidated user configuration into `modloader/config.toml` (`[modloader]` table), automatically migrating legacy `modloader/load-order.toml` files on first launch or save.
+- Moved all transient IPC and session files (`active-mods.tsv`, `hook-status.<PID>.tsv`, `resource-api.<PID>.tsv`, `pending-config.<PID>.tsv`, `session.json`) into a hidden `modloader/.runtime/` folder that is removed on clean exit, moved `game-archive.json` to hidden `modloader/.state.json`, and removed `modloader.lock` upon lock release.
+- Refactored the codebase into modular Python (`src/loader/`) and C++20 (`src/hook/`) packages and organized tests under `tests/python/` and `tests/cpp/`.
+- Polished in-game panel copy, footer sizing, singular/plural formatting, and English documentation.
+
 ## [0.8.2] - 2026-12-02
 
 ### Added
