@@ -136,6 +136,121 @@ int main() {
     // Verify build-injected version macro is populated.
     if (std::strlen(MODLOADER_VERSION) == 0) return 40;
 
+    // Verify signed priority parsing, draft load-order preview, reordering, toggling,
+    // conflict recalculation, and atomic pending-config serialization.
+    int parsed_priority = 0;
+    if (!parse_i32("-42", parsed_priority) || parsed_priority != -42) return 41;
+    if (!parse_i32("100", parsed_priority) || parsed_priority != 100) return 42;
+    if (parse_i32("-", parsed_priority) || parse_i32("999999999999", parsed_priority)) return 43;
+
+    std::vector<CatalogMod> initial_catalog = {
+        {L"mod-a", L"ModA", true, true, 0, 2, 2, 2, {L"machines/truck.toml", L"machines/dozer.toml"}},
+        {L"mod-b", L"ModB", true, true, 1, 1, 1, 0, {L"machines/truck.toml"}},
+        {L"mod-c", L"ModC", false, true, 2, 0, 1, 0, {L"machines/dozer.toml"}},
+    };
+    std::vector<CatalogMod> draft_catalog = initial_catalog;
+    g_draft_overlay_mode = g_overlay_mode;
+    g_draft_profile_name = g_profile_name;
+    if (draft_has_changes(initial_catalog, draft_catalog)) return 44;
+    DraftPreview preview = recompute_draft_preview(draft_catalog);
+    if (preview.enabled_count != 2 || preview.effective_total != 2 ||
+        preview.winning_counts[0] != 2 || preview.winning_counts[1] != 0 ||
+        preview.lost_counts[1] != 1 || preview.conflicts.size() != 1 ||
+        preview.conflicts[0].winner != L"ModA" || preview.conflicts[0].losers.size() != 1 ||
+        preview.conflicts[0].losers[0] != L"ModB") return 45;
+
+    // Move ModB above ModA: ModB should now win machines/truck.toml.
+    if (!move_draft_mod(draft_catalog, 1, -1) || move_draft_mod(draft_catalog, 0, -1)) return 46;
+    if (!draft_has_changes(initial_catalog, draft_catalog) ||
+        !draft_mod_changed(initial_catalog, draft_catalog, 0)) return 47;
+    preview = recompute_draft_preview(draft_catalog);
+    if (preview.winning_counts[0] != 1 || preview.winning_counts[1] != 1 ||
+        preview.lost_counts[1] != 1 || preview.conflicts.size() != 1 ||
+        preview.conflicts[0].winner != L"ModB" || preview.conflicts[0].losers[0] != L"ModA") return 48;
+
+    // Enable ModC and disable ModA: ModC should now win machines/dozer.toml with 0 conflicts.
+    if (!toggle_draft_mod(draft_catalog, 2) || !toggle_draft_mod(draft_catalog, 1)) return 49;
+    preview = recompute_draft_preview(draft_catalog);
+    if (preview.enabled_count != 2 || preview.effective_total != 2 ||
+        preview.winning_counts[0] != 1 || preview.winning_counts[1] != 0 ||
+        preview.winning_counts[2] != 1 || !preview.conflicts.empty()) return 50;
+
+    // Write and inspect pending-config.<PID>.tsv for APPLY_AND_RESTART with MODE and PROFILE.
+    const std::wstring test_dir = module_directory();
+    const DWORD test_pid = GetCurrentProcessId();
+    if (!write_pending_mod_config(test_dir, g_session_id, test_pid, draft_catalog,
+                                  "APPLY_AND_RESTART", "DYNAMIC", true, L"MyProfile")) return 51;
+    std::string pending_contents;
+    const std::wstring pending_file = test_dir + L"\\pending-config." + std::to_wstring(test_pid) + L".tsv";
+    if (!read_file(pending_file, pending_contents)) return 52;
+    DeleteFileW(pending_file.c_str());
+    if (pending_contents.find(std::string(kPendingConfigMagic) + "\nSESSION\t" + g_session_id) != 0 ||
+        pending_contents.find("\nACTION\tAPPLY_AND_RESTART\nMODE\tDYNAMIC\nPROFILE\t" +
+                              encode_hex("MyProfile") + "\n") == std::string::npos ||
+        pending_contents.find("MOD\t" + encode_hex("ModB") + "\t1\nMOD\t" + encode_hex("ModA") +
+                              "\t0\nMOD\t" + encode_hex("ModC") + "\t1\n") == std::string::npos) return 53;
+
+    // Verify V6 active-mods.tsv manifest parsing with CATALOG_META, CATALOG_ERROR, and AVAILABLE_PROFILE.
+    const std::wstring manifest_path = test_dir + L"\\active-mods.tsv";
+    const std::wstring log_file = test_dir + L"\\logs\\test.log";
+    std::string log_utf8;
+    if (!wide_to_utf8(log_file, log_utf8)) return 54;
+    const std::string v6_manifest =
+        "DIRTTOWN_MODS_V6\n"
+        "SESSION\t" + g_session_id + "\n"
+        "ARCHIVE\t" + g_archive_hash + "\n"
+        "MODE\tARCHIVE\n"
+        "LOG\t" + encode_hex(log_utf8) + "\n"
+        "NATIVE_MENU\tMOD_LIST\n"
+        "PROFILE\t" + encode_hex("MyProfile") + "\n"
+        "MOD\t" + mod_id_hex + "\t" + mod_name_hex + "\t1\n"
+        "FILE\t" + resource_path_hex + "\t" + mod_id_hex + "\t" + mod_name_hex + "\t" + std::string(64, 'a') + "\t\n"
+        "CATALOG\t" + mod_id_hex + "\t" + mod_name_hex + "\t1\t1\t0\t2\t1\t1\n"
+        "CATALOG\t" + encode_hex("disabled-mod") + "\t" + encode_hex("DisabledMod") + "\t0\t1\t1\t1\t1\t0\n"
+        "CATALOG_FILE\t" + mod_name_hex + "\t" + resource_path_hex + "\n"
+        "CATALOG_FILE\t" + encode_hex("DisabledMod") + "\t" + resource_path_hex + "\n"
+        "CATALOG_META\t" + mod_name_hex + "\t" + encode_hex("Better Truck") + "\t" +
+            encode_hex("1.4") + "\t" + encode_hex("Patryk") + "\t" + encode_hex("Fast truck") + "\n"
+        "CATALOG_ERROR\t" + encode_hex("DisabledMod") + "\t" + encode_hex("Invalid TOML in bad.toml") + "\n"
+        "AVAILABLE_PROFILE\t" + encode_hex("MyProfile") + "\n"
+        "AVAILABLE_PROFILE_MOD\t" + encode_hex("MyProfile") + "\t" + mod_name_hex + "\n";
+    if (!write_test_status(manifest_path, v6_manifest)) return 55;
+    const bool v6_ok = read_session_metadata();
+    DeleteFileW(manifest_path.c_str());
+    if (!v6_ok || !g_has_catalog || g_profile_name != L"MyProfile" ||
+        g_initial_catalog.size() != 2 || g_draft_catalog.size() != 2 ||
+        !g_draft_catalog[0].enabled || g_draft_catalog[1].enabled ||
+        g_draft_catalog[0].display_name != L"Better Truck" || g_draft_catalog[0].version != L"1.4" ||
+        g_draft_catalog[0].author != L"Patryk" || g_draft_catalog[0].description != L"Fast truck" ||
+        g_draft_catalog[1].validation_error != L"Invalid TOML in bad.toml" ||
+        g_available_profiles.size() != 1 || g_available_profiles[0].name != L"MyProfile" ||
+        g_draft_catalog[1].files.size() != 1 || g_panel_tab != 0) return 56;
+
+    // Invalid disabled mod must not be enabled by toggle_draft_mod or set_all_draft_mods_enabled.
+    if (toggle_draft_mod(g_draft_catalog, 1) || g_draft_catalog[1].enabled) return 57;
+    if (set_all_draft_mods_enabled(g_draft_catalog, true) != 1 || g_draft_catalog[1].enabled) return 58;
+    apply_draft_profile(g_draft_catalog, g_available_profiles, L"MyProfile");
+    if (!g_draft_catalog[0].in_profile || g_draft_catalog[1].in_profile) return 59;
+    apply_draft_profile(g_draft_catalog, g_available_profiles, L"");
+    if (!g_draft_catalog[0].in_profile || !g_draft_catalog[1].in_profile) return 60;
+
+    // Verify profile cycling (all -> MyProfile -> SecondProfile -> all) and unsaved mods* badge state.
+    g_available_profiles.push_back({L"SecondProfile", {L"DisabledMod"}});
+    g_draft_profile_name.clear();
+    g_saved_catalog = g_draft_catalog;
+    g_saved_overlay_mode = g_draft_overlay_mode;
+    g_saved_profile_name = g_draft_profile_name;
+    if (has_unsaved_manage_changes()) return 61;
+    if (!cycle_draft_profile(g_draft_catalog, g_available_profiles, g_draft_profile_name) ||
+        g_draft_profile_name != L"MyProfile" || !has_unsaved_manage_changes()) return 62;
+    if (!cycle_draft_profile(g_draft_catalog, g_available_profiles, g_draft_profile_name) ||
+        g_draft_profile_name != L"SecondProfile" || g_draft_catalog[0].in_profile ||
+        !g_draft_catalog[1].in_profile) return 63;
+    if (!cycle_draft_profile(g_draft_catalog, g_available_profiles, g_draft_profile_name) ||
+        !g_draft_profile_name.empty() || !g_draft_catalog[0].in_profile ||
+        !g_draft_catalog[1].in_profile) return 64;
+    if (has_unsaved_manage_changes()) return 65;
+
     if (invoke_vfprintf("fatal: data/%s: invalid model value %d",
                         "machines/truck.toml", 42) != 123) return 1;
     if (g_parser_diagnostics.size() != 1 || g_resources[0].parser_errors != 1 ||

@@ -11,6 +11,7 @@ dist/
 # Reverse-engineering notes, experiments, databases, and temporary files
 docs/
 experimental/
+tools/
 *.i64
 *.idb
 *.id0

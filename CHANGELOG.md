@@ -4,6 +4,27 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-02
+
+### Added
+
+- Rebuilt the in-game native **MODS** panel with two sub-tabs: **Load Order** (enable/disable mods, **enable all** / **disable all**, move priority **up** / **down**, expandable per-mod **files** list, live active/overridden and conflict-winner previews, compact **profile** switcher button, and **mode: dynamic / archive** toggle) and **Diagnostics** (the live resource read, event, and parser-error view). Shows a **`mods*`** indicator on the main menu button while unsaved edits exist.
+- Added central load-order configuration at `modloader/load-order.toml` (ordered highest priority first, overriding `enabled` and `priority` defaults from individual `mod.toml` files and persisting optional `overlay_mode` and `active_profile`).
+- Added **Save** and **Apply & Restart** in the in-game **MODS** panel with native clean exit, session/PID-bound `pending-config.<PID>.tsv` handoff, automatic relaunch across archive and dynamic overlay modes, and automatic rollback of `modloader/load-order.toml` if relaunch validation fails.
+- Added `--install-mod FILE.zip` to safely validate and extract mod ZIP packages into `mods/` and `--set-order MOD ...` to set priority order in `modloader/load-order.toml` from the command line.
+- Added inactive-mod pre-validation (`CATALOG_ERROR`) so broken disabled mods (unknown resources, symlinks, or TOML syntax errors) are flagged in red in both the in-game **MODS** panel and `--check-mods` and cannot be accidentally enabled from the UI.
+- Added optional `name`, `version`, `author`, and `description` metadata fields in `mod.toml` (`CATALOG_META`), displayed on mod cards in the in-game panel and in `--check-mods`.
+- Added automatic Dynamic Overlay selection when the hook DLL and verified game build are present (with safe automatic fallback to Archive Mode and explicit `--archive-mode` / `--dynamic-overlay` CLI overrides).
+- Added ANSI syntax-highlighted CLI console output with Windows Virtual Terminal support, `--no-color`, and `NO_COLOR` / `FORCE_COLOR` handling while keeping `modloader/logs/*.log` plain text.
+- Extended `--mod-report` (`mod-report-latest.json`) with the session's full `load_order`, `conflicts`, `load_order_source`, and `profile`.
+- Extended the session manifest to V6 (`DIRTTOWN_MODS_V6`) with full mod catalog, metadata, validation errors, and available profile declarations while keeping V3–V5 compatibility.
+
+### Changed
+
+- Reused the verified `data.pack` stamp across consecutive Dynamic Overlay restarts during **Apply & Restart**, skipping redundant full archive decompression when `data.pack` has not changed.
+- Updated `--check-mods` to display `#1`, `#2`, ... priority ranks, configuration source (`modloader/load-order.toml` vs `mod.toml`), mod metadata, and validation warnings for inactive mods.
+- Stopped tracking local `tools/` assets in the repository and updated release bundle checks accordingly.
+
 ## [0.8.1] - 2026-12-02
 
 ### Added

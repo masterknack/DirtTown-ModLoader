@@ -508,6 +508,378 @@ class ModManagementTests(unittest.TestCase):
             self.assertFalse((root / 'modloader' / 'profiles' / 'Missing.toml').exists())
             self.assertFalse((root / 'modloader' / 'profiles' / 'Duplicate.toml').exists())
 
+    def test_central_load_order_overrides_mod_toml_priority_and_enabled_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mod_a = root / 'mods' / 'ModA'
+            mod_b = root / 'mods' / 'ModB'
+            mod_c = root / 'mods' / 'ModC'
+            for mod, prio, enabled in ((mod_a, 500, True), (mod_b, 1, False), (mod_c, 10, True)):
+                (mod / 'machines').mkdir(parents=True)
+                (mod / 'mod.toml').write_text(
+                    f'[mod]\nid = "{mod.name.lower()}"\nenabled = {str(enabled).lower()}\npriority = {prio}\n',
+                    encoding='utf-8')
+                (mod / 'machines' / 'truck.toml').write_text(f'owner = "{mod.name}"\n', encoding='utf-8')
+            # Invalid TOML in a mod that will be disabled via load-order.toml must not block launch.
+            (mod_c / 'machines' / 'broken.toml').write_text('broken = [', encoding='utf-8')
+
+            modloader.save_load_order(root, [
+                {'name': 'ModB', 'enabled': True},
+                {'name': 'ModA', 'enabled': True},
+                {'name': 'ModC', 'enabled': False},
+                {'name': 'DeletedMod', 'enabled': True},
+            ])
+
+            overlay, rows, conflicts = modloader.analyze_mods(
+                root, {'machines/truck.toml', 'machines/broken.toml'})
+
+            self.assertEqual(overlay['machines/truck.toml'][0], 'ModB')
+            self.assertEqual([row['name'] for row in rows], ['ModB', 'ModA', 'ModC'])
+            self.assertEqual([row['status'] for row in rows], ['active', 'active', 'disabled'])
+            self.assertEqual(conflicts[0]['winner'], 'ModB')
+            self.assertEqual(conflicts[0]['losers'], ['ModA'])
+            # Disabled ModC still exposes its valid archive resource paths and flags its broken TOML.
+            self.assertEqual(rows[2]['files'], ['machines/truck.toml'])
+            self.assertIn('Invalid TOML in machines/broken.toml', rows[2]['validation_error'])
+
+            # CLI set_mod_enabled stays synchronized with modloader/load-order.toml.
+            modloader.set_mod_enabled(root, 'ModB', False)
+            updated_order = modloader.read_load_order(root)
+            self.assertEqual(updated_order[0], {'name': 'ModB', 'enabled': False})
+
+    def test_mod_metadata_and_rollback_on_failed_apply_and_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dirttown.exe').touch()
+            source = root / 'base'
+            (source / 'machines').mkdir(parents=True)
+            (source / 'machines' / 'truck.toml').write_text('owner = "vanilla"\n', encoding='utf-8')
+            pack_digp.build(source, root / 'data.pack')
+            good = root / 'mods' / 'GoodMod'
+            (good / 'machines').mkdir(parents=True)
+            (good / 'mod.toml').write_text(
+                '[mod]\nid = "good-mod"\nname = "Good Mod"\nversion = "2.1"\n'
+                'author = "Patryk"\ndescription = "Clean override"\nenabled = true\n',
+                encoding='utf-8')
+            (good / 'machines' / 'truck.toml').write_text('owner = "good"\n', encoding='utf-8')
+            bad = root / 'mods' / 'BadMod'
+            (bad / 'machines').mkdir(parents=True)
+            (bad / 'mod.toml').write_text('[mod]\nid = "bad-mod"\nenabled = false\n', encoding='utf-8')
+            (bad / 'machines' / 'truck.toml').write_text('broken = [', encoding='utf-8')
+            modloader.save_load_order(root, [
+                {'name': 'GoodMod', 'enabled': True},
+                {'name': 'BadMod', 'enabled': False},
+            ], overlay_mode='ARCHIVE')
+            log_path = root / 'modloader' / 'logs' / 'session.latest.log'
+            log_path.parent.mkdir(parents=True)
+            log_path.touch()
+
+            overlay, rows, _conflicts = modloader.analyze_mods(root, {'machines/truck.toml'})
+            self.assertEqual(overlay['machines/truck.toml'][0], 'GoodMod')
+            self.assertEqual(rows[0]['display_name'], 'Good Mod')
+            self.assertEqual(rows[0]['version'], '2.1')
+            self.assertEqual(rows[0]['author'], 'Patryk')
+            self.assertEqual(rows[0]['description'], 'Clean override')
+            self.assertIn('Invalid TOML', rows[1]['validation_error'])
+
+            def fake_supervise(*_args, **_kwargs):
+                manifest = hook_bridge.read_active_mods_manifest(root / 'modloader' / hook_bridge.MANIFEST_NAME)
+                hex_text = lambda s: s.encode('utf-8').hex().upper()
+                # Force enabling BadMod on Apply & Restart to trigger relaunch validation rollback.
+                (root / 'modloader' / 'pending-config.4242.tsv').write_text('\n'.join([
+                    hook_bridge.PENDING_CONFIG_MAGIC,
+                    f'SESSION\t{manifest["session_id"]}',
+                    'PID\t4242',
+                    'ACTION\tAPPLY_AND_RESTART',
+                    'MODE\tARCHIVE',
+                    f'MOD\t{hex_text("GoodMod")}\t1',
+                    f'MOD\t{hex_text("BadMod")}\t1',
+                ]) + '\n', encoding='ascii')
+                return 0
+
+            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(modloader, 'ensure_game_stopped'), \
+                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
+                    patch.object(modloader, 'snapshot', return_value={}), \
+                    patch.object(modloader, 'start_steam'), \
+                    patch.object(modloader, 'supervise', side_effect=fake_supervise):
+                result = modloader.launch(
+                    root, startup_timeout=0.1, log_path=str(log_path), restart_delay=0)
+
+            self.assertEqual(result, 1)
+            # Rollback must restore the previous working load-order.toml where BadMod was disabled.
+            self.assertEqual(modloader.read_load_order(root), [
+                {'name': 'GoodMod', 'enabled': True},
+                {'name': 'BadMod', 'enabled': False},
+            ])
+
+    def test_colored_cli_formatter_and_default_mode_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dirttown.exe').write_bytes(b'unverified build')
+            self.assertEqual(modloader._resolve_default_overlay_mode(root), 'ARCHIVE')
+            self.assertEqual(modloader._resolve_default_overlay_mode(root, 'DYNAMIC'), 'DYNAMIC')
+
+        import logging
+        record = logging.LogRecord(
+            'modloader', logging.INFO, __file__, 1,
+            '#1 Mod: BetterTruck | active | READ_OK | load-order.toml', (), None)
+        plain = modloader.ColorLogFormatter(use_color=False).format(record)
+        colored = modloader.ColorLogFormatter(use_color=True).format(record)
+        self.assertNotIn('\x1b[', plain)
+        self.assertIn('\x1b[', colored)
+        self.assertIn('READ_OK', colored)
+        with patch.dict(os.environ, {'NO_COLOR': '1'}, clear=False):
+            self.assertFalse(modloader._should_use_color(sys.stdout))
+        self.assertFalse(modloader._should_use_color(sys.stdout, no_color=True))
+
+    def test_active_profile_persists_in_load_order_and_falls_back_if_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'mods' / 'ModA').mkdir(parents=True)
+            modloader.create_profile(root, 'VanillaPlus', ['ModA'])
+            modloader.save_load_order(
+                root, [{'name': 'ModA', 'enabled': True}],
+                overlay_mode='DYNAMIC', active_profile='VanillaPlus')
+
+            cfg = modloader.read_load_order_config(root)
+            self.assertEqual(cfg['active_profile'], 'VanillaPlus')
+            self.assertEqual(modloader._resolve_default_profile(root), 'VanillaPlus')
+            self.assertEqual(modloader._resolve_default_profile(root, 'Explicit'), 'Explicit')
+
+            # Clearing active_profile sets it back to None.
+            modloader.save_load_order(root, [{'name': 'ModA', 'enabled': True}], active_profile='')
+            self.assertIsNone(modloader.read_load_order_config(root)['active_profile'])
+
+            # Missing saved profile safely falls back to None instead of failing launch.
+            modloader.save_load_order(root, [{'name': 'ModA', 'enabled': True}], active_profile='DeletedProfile')
+            self.assertIsNone(modloader._resolve_default_profile(root))
+
+    def test_set_order_cli_promotes_selected_mods_and_preserves_enabled_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('ModA', 'ModB', 'ModC'):
+                (root / 'mods' / name).mkdir(parents=True)
+            modloader.save_load_order(root, [
+                {'name': 'ModA', 'enabled': True},
+                {'name': 'ModB', 'enabled': False},
+                {'name': 'ModC', 'enabled': True},
+            ])
+
+            modloader.set_load_order_cli(root, ['ModC', 'ModB'])
+            self.assertEqual(modloader.read_load_order(root), [
+                {'name': 'ModC', 'enabled': True},
+                {'name': 'ModB', 'enabled': False},
+                {'name': 'ModA', 'enabled': True},
+            ])
+
+    def test_install_mod_zip_extracts_valid_packages_and_rejects_unsafe_ones(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'base'
+            (source / 'machines').mkdir(parents=True)
+            (source / 'machines' / 'truck.toml').write_text('value = 1\n', encoding='utf-8')
+            pack_digp.build(source, root / 'data.pack')
+            modloader.save_load_order(root, [])
+
+            wrapped_zip = root / 'wrapped.zip'
+            with zipfile.ZipFile(wrapped_zip, 'w') as zf:
+                zf.writestr('BetterTruck/mod.toml', '[mod]\nid = "better-truck"\nenabled = true\n')
+                zf.writestr('BetterTruck/machines/truck.toml', 'value = 2\n')
+            dest = modloader.install_mod_zip(root, wrapped_zip)
+            self.assertEqual(dest, root / 'mods' / 'BetterTruck')
+            self.assertTrue((dest / 'machines' / 'truck.toml').is_file())
+            self.assertEqual(modloader.read_load_order(root), [{'name': 'BetterTruck', 'enabled': True}])
+
+            # Duplicate install is refused cleanly.
+            with self.assertRaises(FileExistsError):
+                modloader.install_mod_zip(root, wrapped_zip)
+
+            # Flat ZIP derives mod folder name from archive stem.
+            flat_zip = root / 'FlatMod.zip'
+            with zipfile.ZipFile(flat_zip, 'w') as zf:
+                zf.writestr('machines/truck.toml', 'value = 3\n')
+            flat_dest = modloader.install_mod_zip(root, flat_zip)
+            self.assertEqual(flat_dest, root / 'mods' / 'FlatMod')
+
+            # Reject path traversal and unknown archive resource without leaving leftovers.
+            bad_traversal = root / 'evil.zip'
+            with zipfile.ZipFile(bad_traversal, 'w') as zf:
+                zf.writestr('../escape.txt', 'nope')
+            with self.assertRaisesRegex(ValueError, 'traversal'):
+                modloader.install_mod_zip(root, bad_traversal)
+
+            bad_resource = root / 'unknown.zip'
+            with zipfile.ZipFile(bad_resource, 'w') as zf:
+                zf.writestr('UnknownMod/not_in_pack.toml', 'x = 1\n')
+            with self.assertRaisesRegex(ValueError, 'unknown resource'):
+                modloader.install_mod_zip(root, bad_resource)
+            self.assertFalse((root / 'mods' / 'UnknownMod').exists())
+
+    def test_mod_report_includes_v6_load_order_and_conflicts_and_dynamic_restart_skips_archive_recheck(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dirttown.exe').touch()
+            source = root / 'base'
+            (source / 'machines').mkdir(parents=True)
+            (source / 'machines' / 'truck.toml').write_text('owner = "vanilla"\n', encoding='utf-8')
+            pack_digp.build(source, root / 'data.pack')
+            for name in ('ModA', 'ModB'):
+                mod = root / 'mods' / name
+                (mod / 'machines').mkdir(parents=True)
+                (mod / 'machines' / 'truck.toml').write_text(f'owner = "{name}"\n', encoding='utf-8')
+            dll = root / 'modloader' / hook_bridge.HOOK_DLL
+            dll.parent.mkdir(parents=True)
+            dll.touch()
+            log_path = root / 'modloader' / 'logs' / 'session.latest.log'
+            log_path.parent.mkdir(parents=True)
+            log_path.touch()
+
+            archive_check_calls = 0
+            real_archive_check = modloader.archive_check
+
+            def spy_archive_check(path, destination=None):
+                nonlocal archive_check_calls
+                archive_check_calls += 1
+                return real_archive_check(path, destination)
+
+            reports_seen = []
+
+            def fake_supervise(*_args, **_kwargs):
+                manifest = hook_bridge.read_active_mods_manifest(root / 'modloader' / hook_bridge.MANIFEST_NAME)
+                reports_seen.append(modloader.collect_mod_report(root))
+                if len(reports_seen) == 1:
+                    hex_text = lambda s: s.encode('utf-8').hex().upper()
+                    (root / 'modloader' / 'pending-config.4242.tsv').write_text('\n'.join([
+                        hook_bridge.PENDING_CONFIG_MAGIC,
+                        f'SESSION\t{manifest["session_id"]}',
+                        'PID\t4242',
+                        'ACTION\tAPPLY_AND_RESTART',
+                        'MODE\tDYNAMIC',
+                        f'MOD\t{hex_text("ModA")}\t1',
+                        f'MOD\t{hex_text("ModB")}\t1',
+                    ]) + '\n', encoding='ascii')
+                return 0
+
+            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(modloader, 'ensure_game_stopped'), \
+                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
+                    patch.object(modloader, 'snapshot', return_value={}), \
+                    patch.object(modloader, 'start_steam'), \
+                    patch.object(modloader, 'supervise', side_effect=fake_supervise), \
+                    patch.object(modloader, 'archive_check', side_effect=spy_archive_check):
+                result = modloader.launch_dynamic(
+                    root, startup_timeout=0.1, log_path=str(log_path), restart_delay=0)
+
+            self.assertEqual(result, 0)
+            # Second iteration reuses verified data.pack stamp and skips full archive_check decompression.
+            self.assertEqual(archive_check_calls, 1)
+            self.assertEqual(len(reports_seen), 2)
+            second_report = reports_seen[1]
+            self.assertEqual([row['name'] for row in second_report['load_order']], ['ModA', 'ModB'])
+            self.assertEqual(second_report['conflicts'], [{
+                'resource': 'machines/truck.toml', 'winner': 'ModA', 'losers': ['ModB'],
+            }])
+
+    def test_apply_and_restart_rebuilds_archive_and_relaunches_with_new_load_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dirttown.exe').touch()
+            source = root / 'base'
+            (source / 'machines').mkdir(parents=True)
+            (source / 'machines' / 'truck.toml').write_text('owner = "vanilla"\n', encoding='utf-8')
+            pack_digp.build(source, root / 'data.pack')
+            for name, prio in (('ModA', 100), ('ModB', 10)):
+                mod = root / 'mods' / name
+                (mod / 'machines').mkdir(parents=True)
+                (mod / 'mod.toml').write_text(
+                    f'[mod]\nid = "{name.lower()}"\nenabled = true\npriority = {prio}\n',
+                    encoding='utf-8')
+                (mod / 'machines' / 'truck.toml').write_text(f'owner = "{name}"\n', encoding='utf-8')
+            log_path = root / 'modloader' / 'logs' / 'session.latest.log'
+            log_path.parent.mkdir(parents=True)
+            log_path.touch()
+
+            winners_seen = []
+
+            def fake_supervise(*_args, **_kwargs):
+                manifest = hook_bridge.read_active_mods_manifest(root / 'modloader' / hook_bridge.MANIFEST_NAME)
+                winners_seen.append(manifest['resources']['machines/truck.toml'][0])
+                if len(winners_seen) == 1:
+                    hex_text = lambda s: s.encode('utf-8').hex().upper()
+                    (root / 'modloader' / 'pending-config.4242.tsv').write_text('\n'.join([
+                        hook_bridge.PENDING_CONFIG_MAGIC,
+                        f'SESSION\t{manifest["session_id"]}',
+                        'PID\t4242',
+                        'ACTION\tAPPLY_AND_RESTART',
+                        f'MOD\t{hex_text("ModB")}\t1',
+                        f'MOD\t{hex_text("ModA")}\t1',
+                    ]) + '\n', encoding='ascii')
+                return 0
+
+            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(modloader, 'ensure_game_stopped'), \
+                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
+                    patch.object(modloader, 'snapshot', return_value={}), \
+                    patch.object(modloader, 'start_steam') as start_steam, \
+                    patch.object(modloader, 'supervise', side_effect=fake_supervise):
+                result = modloader.launch(
+                    root, startup_timeout=0.1, log_path=str(log_path), restart_delay=0)
+
+            self.assertEqual(result, 0)
+            self.assertEqual(winners_seen, ['ModA', 'ModB'])
+            self.assertEqual(start_steam.call_count, 2)
+            self.assertEqual(modloader.read_load_order(root), [
+                {'name': 'ModB', 'enabled': True},
+                {'name': 'ModA', 'enabled': True},
+            ])
+            self.assertFalse((root / 'modloader' / 'pending-config.4242.tsv').exists())
+
+    def test_save_only_pending_config_updates_load_order_without_restarting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dirttown.exe').touch()
+            source = root / 'base'
+            (source / 'machines').mkdir(parents=True)
+            (source / 'machines' / 'truck.toml').write_text('owner = "vanilla"\n', encoding='utf-8')
+            pack_digp.build(source, root / 'data.pack')
+            override = root / 'mods' / 'ModA' / 'machines' / 'truck.toml'
+            override.parent.mkdir(parents=True)
+            override.write_text('owner = "ModA"\n', encoding='utf-8')
+            dll = root / 'modloader' / hook_bridge.HOOK_DLL
+            dll.parent.mkdir()
+            dll.touch()
+            log_path = root / 'modloader' / 'logs' / 'session.latest.log'
+            log_path.parent.mkdir()
+            log_path.touch()
+
+            def fake_supervise(*_args, **_kwargs):
+                manifest = hook_bridge.read_active_mods_manifest(root / 'modloader' / hook_bridge.MANIFEST_NAME)
+                hex_text = lambda s: s.encode('utf-8').hex().upper()
+                (root / 'modloader' / 'pending-config.5151.tsv').write_text('\n'.join([
+                    hook_bridge.PENDING_CONFIG_MAGIC,
+                    f'SESSION\t{manifest["session_id"]}',
+                    'PID\t5151',
+                    'ACTION\tSAVE',
+                    f'MOD\t{hex_text("ModA")}\t0',
+                ]) + '\n', encoding='ascii')
+                return 0
+
+            with patch.object(modloader, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(modloader, 'ensure_game_stopped'), \
+                    patch.object(modloader, 'matching_process_state', return_value=([], [])), \
+                    patch.object(modloader, 'snapshot', return_value={}), \
+                    patch.object(modloader, 'start_steam') as start_steam, \
+                    patch.object(modloader, 'supervise', side_effect=fake_supervise):
+                result = modloader.launch_dynamic(
+                    root, startup_timeout=0.1, log_path=str(log_path), restart_delay=0)
+
+            self.assertEqual(result, 0)
+            start_steam.assert_called_once_with('5471710')
+            self.assertEqual(modloader.read_load_order(root), [{'name': 'ModA', 'enabled': False}])
+            self.assertFalse((root / 'modloader' / 'pending-config.5151.tsv').exists())
+
 
 class ModReportTests(unittest.TestCase):
     def _prepare_live_report(self, root, parser_error=False, dynamic=False):

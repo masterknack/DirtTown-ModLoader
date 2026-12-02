@@ -555,5 +555,126 @@ class HookWatcherTests(unittest.TestCase):
         self.assertEqual(result, high_handle)
 
 
+class CatalogAndPendingConfigTests(unittest.TestCase):
+    def test_v6_manifest_round_trip_preserves_catalog_profile_and_disabled_mods(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'mods' / 'BetterDozer' / 'machines').mkdir(parents=True)
+            dozer_src = root / 'mods' / 'BetterDozer' / 'machines' / 'truck.toml'
+            dozer_src.write_bytes(b'power = 2\n')
+            log_path = root / 'modloader' / 'logs' / 'session.latest.log'
+            log_path.parent.mkdir(parents=True)
+            log_path.touch()
+            file_hash = hashlib.sha256(dozer_src.read_bytes()).hexdigest()
+            session_id = '0123456789abcdef0123456789abcdef'
+            catalog = [
+                {
+                    'id': 'better-dozer', 'name': 'BetterDozer',
+                    'enabled': True, 'in_profile': True,
+                    'priority': 2, 'overrides': 1,
+                    'files': ['machines/truck.toml'],
+                    'display_name': 'Better Dozer', 'version': '1.2',
+                    'author': 'Patryk', 'description': 'Improved blade physics',
+                    'validation_error': '',
+                },
+                {
+                    'id': 'better-truck', 'name': 'BetterTruck',
+                    'enabled': False, 'in_profile': True,
+                    'priority': 1, 'overrides': 0,
+                    'files': ['machines/truck.toml', 'machines/extra.toml'],
+                    'validation_error': 'Unknown resource: bad/file.toml',
+                },
+            ]
+
+            manifest = hook_bridge.write_active_mods(
+                root,
+                {'machines/truck.toml': ('BetterDozer', dozer_src)},
+                log_path,
+                session_id=session_id,
+                mod_ids={'BetterDozer': 'better-dozer'},
+                file_hashes={'machines/truck.toml': file_hash},
+                archive_hash='a' * 64,
+                overlay_mode='DYNAMIC',
+                native_menu=True,
+                catalog=catalog,
+                profile_name='VanillaPlus',
+                available_profiles={'VanillaPlus': ['BetterDozer'], 'Full': ['BetterDozer', 'BetterTruck']},
+            )
+            text = manifest.read_text(encoding='ascii')
+            self.assertTrue(text.startswith(hook_bridge.MENU_MANAGE_MANIFEST_MAGIC + '\n'))
+
+            parsed = hook_bridge.read_active_mods_manifest(manifest)
+            self.assertTrue(parsed['native_menu'])
+            self.assertEqual(parsed['profile'], 'VanillaPlus')
+            self.assertEqual(len(parsed['catalog']), 2)
+            self.assertEqual(parsed['catalog'][0]['name'], 'BetterDozer')
+            self.assertEqual(parsed['catalog'][0]['display_name'], 'Better Dozer')
+            self.assertEqual(parsed['catalog'][0]['version'], '1.2')
+            self.assertEqual(parsed['catalog'][0]['author'], 'Patryk')
+            self.assertEqual(parsed['catalog'][0]['description'], 'Improved blade physics')
+            self.assertTrue(parsed['catalog'][0]['enabled'])
+            self.assertEqual(parsed['catalog'][1]['name'], 'BetterTruck')
+            self.assertFalse(parsed['catalog'][1]['enabled'])
+            self.assertEqual(parsed['catalog'][1]['validation_error'], 'Unknown resource: bad/file.toml')
+            self.assertEqual(parsed['catalog'][1]['files'], ['machines/extra.toml', 'machines/truck.toml'])
+            self.assertEqual(parsed['available_profiles'], {
+                'Full': ['BetterDozer', 'BetterTruck'],
+                'VanillaPlus': ['BetterDozer'],
+            })
+
+            # Reject mismatched catalog file counts.
+            broken = text.replace('\t2\t0\n', '\t3\t0\n', 1)
+            manifest.write_text(broken, encoding='ascii')
+            with self.assertRaises(ValueError):
+                hook_bridge.read_active_mods_manifest(manifest)
+
+    def test_pending_mod_config_validation_discovery_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            modloader_dir = root / 'modloader'
+            modloader_dir.mkdir()
+            manifest = modloader_dir / hook_bridge.MANIFEST_NAME
+            manifest.write_text('placeholder', encoding='ascii')
+            session_id = '0123456789abcdef0123456789abcdef'
+            hex_text = lambda s: s.encode('utf-8').hex().upper()
+
+            pending_path = modloader_dir / 'pending-config.4242.tsv'
+            pending_path.write_text('\n'.join([
+                hook_bridge.PENDING_CONFIG_MAGIC,
+                f'SESSION\t{session_id}',
+                'PID\t4242',
+                'ACTION\tAPPLY_AND_RESTART',
+                f'MOD\t{hex_text("BetterTruck")}\t1',
+                f'MOD\t{hex_text("BetterDozer")}\t0',
+            ]) + '\n', encoding='ascii')
+
+            parsed = hook_bridge.find_pending_mod_config(modloader_dir, session_id)
+            self.assertIsNotNone(parsed)
+            self.assertEqual(parsed['pid'], 4242)
+            self.assertEqual(parsed['action'], 'APPLY_AND_RESTART')
+            self.assertEqual(parsed['mods'], [
+                {'name': 'BetterTruck', 'enabled': True},
+                {'name': 'BetterDozer', 'enabled': False},
+            ])
+            self.assertIsNone(hook_bridge.find_pending_mod_config(modloader_dir, 'f' * 32))
+
+            # Reject invalid action, duplicate mod, and traversal name.
+            for bad_body in (
+                f'{hook_bridge.PENDING_CONFIG_MAGIC}\nSESSION\t{session_id}\nPID\t4242\nACTION\tDELETE\n',
+                f'{hook_bridge.PENDING_CONFIG_MAGIC}\nSESSION\t{session_id}\nPID\t4242\nACTION\tSAVE\n'
+                f'MOD\t{hex_text("A")}\t1\nMOD\t{hex_text("a")}\t0\n',
+                f'{hook_bridge.PENDING_CONFIG_MAGIC}\nSESSION\t{session_id}\nPID\t4242\nACTION\tSAVE\n'
+                f'MOD\t{hex_text("../escape")}\t1\n',
+            ):
+                bad_path = modloader_dir / 'pending-config.9999.tsv'
+                bad_path.write_text(bad_body, encoding='ascii')
+                with self.assertRaises(ValueError):
+                    hook_bridge.read_pending_mod_config(bad_path, session_id=session_id, pid=9999)
+
+            hook_bridge.remove_active_mods(manifest)
+            self.assertFalse(pending_path.exists())
+            self.assertFalse((modloader_dir / 'pending-config.9999.tsv').exists())
+
+
 if __name__ == '__main__':
     unittest.main()

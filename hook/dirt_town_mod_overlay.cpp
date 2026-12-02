@@ -29,7 +29,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.1"
+#define MODLOADER_VERSION "0.8.2"
 #endif
 
 namespace {
@@ -87,6 +87,44 @@ struct RuntimeEvent {
     std::string detail;
 };
 
+struct CatalogMod {
+    std::wstring id;
+    std::wstring name;
+    bool enabled = true;
+    bool in_profile = true;
+    unsigned int order_index = 0;
+    int priority = 0;
+    unsigned int total_files = 0;
+    unsigned int session_overrides = 0;
+    std::vector<std::wstring> files;
+    std::wstring display_name;
+    std::wstring version;
+    std::wstring author;
+    std::wstring description;
+    std::wstring validation_error;
+};
+
+struct AvailableProfile {
+    std::wstring name;
+    std::vector<std::wstring> mods;
+};
+
+struct DraftConflict {
+    std::wstring path;
+    std::wstring winner;
+    std::vector<std::wstring> losers;
+};
+
+struct DraftPreview {
+    std::vector<unsigned int> winning_counts;
+    std::vector<unsigned int> lost_counts;
+    std::vector<unsigned int> conflicts_won;
+    std::vector<DraftConflict> conflicts;
+    std::unordered_map<std::wstring, size_t> winner_by_path;
+    unsigned int enabled_count = 0;
+    unsigned int effective_total = 0;
+};
+
 HMODULE g_module = nullptr;
 std::wstring g_log_path;
 std::wstring g_module_directory;
@@ -96,8 +134,19 @@ std::wstring g_mods_root_final;
 std::string g_session_id;
 std::string g_archive_hash;
 std::string g_overlay_mode = "ARCHIVE";
+std::string g_draft_overlay_mode = "ARCHIVE";
 std::vector<ActiveMod> g_mods;
 std::vector<ActiveResource> g_resources;
+bool g_has_catalog = false;
+std::wstring g_profile_name;
+std::wstring g_draft_profile_name;
+std::vector<AvailableProfile> g_available_profiles;
+std::vector<CatalogMod> g_initial_catalog;
+std::vector<CatalogMod> g_draft_catalog;
+std::vector<CatalogMod> g_saved_catalog;
+std::string g_saved_overlay_mode = "ARCHIVE";
+std::wstring g_saved_profile_name;
+std::set<std::wstring> g_expanded_mods;
 std::vector<ParserDiagnostic> g_parser_diagnostics;
 std::deque<RuntimeEvent> g_api_events;
 unsigned long long g_next_event_sequence = 0;
@@ -110,8 +159,15 @@ bool g_panel_open = false;
 bool g_native_menu_requested = false;
 std::atomic<bool> g_native_menu_active{false};
 constexpr char kModListAction[] = "modloader.mod_list";
+constexpr char kPendingConfigMagic[] = "DIRTTOWN_PENDING_CONFIG_V1";
 std::atomic<unsigned long long> g_mod_list_presses{0};
+int g_panel_tab = 0;
 int g_status_filter = 0;
+bool g_saved_pending_restart = false;
+bool g_request_native_quit = false;
+std::string g_manage_notice;
+uint32_t g_manage_notice_color = 0;
+float g_cached_button_row_h = 0.0f;
 bool g_prev_escape_down = false;
 bool g_prev_hotkey_down = false;
 bool g_runtime_status_valid = false;
@@ -291,6 +347,38 @@ bool parse_u32(const std::string& text, unsigned int& value) {
     unsigned long long parsed = 0;
     if (!parse_u64(text, parsed) || parsed > 0xFFFFFFFFull) return false;
     value = static_cast<unsigned int>(parsed);
+    return true;
+}
+
+bool parse_i32(const std::string& text, int& value) {
+    if (text.empty()) return false;
+    size_t start = 0;
+    if (text[0] == '-') {
+        if (text.size() == 1) return false;
+        start = 1;
+    }
+    for (size_t index = start; index < text.size(); ++index) {
+        if (text[index] < '0' || text[index] > '9') return false;
+    }
+    char* end = nullptr;
+    errno = 0;
+    const long long parsed = std::strtoll(text.c_str(), &end, 10);
+    if (errno == ERANGE || !end || *end != '\0' || parsed < -1000000000LL || parsed > 1000000000LL) {
+        return false;
+    }
+    value = static_cast<int>(parsed);
+    return true;
+}
+
+bool valid_mod_folder_name(const std::wstring& name) {
+    if (name.empty() || name == L"." || name == L".." ||
+        name.find(L'/') != std::wstring::npos || name.find(L'\\') != std::wstring::npos ||
+        name.find(L':') != std::wstring::npos) {
+        return false;
+    }
+    for (const wchar_t character : name) {
+        if (character < 0x20) return false;
+    }
     return true;
 }
 
@@ -704,12 +792,16 @@ bool read_session_metadata() {
         start = end + 1;
     }
     if (lines.empty()) return false;
-    const bool manifest_v5 = lines.front() == "DIRTTOWN_MODS_V5";
-    const bool has_mode_and_sources = manifest_v5 || lines.front() == "DIRTTOWN_MODS_V4";
+    const bool manifest_v6 = lines.front() == "DIRTTOWN_MODS_V6";
+    const bool manifest_v5_plus = manifest_v6 || lines.front() == "DIRTTOWN_MODS_V5";
+    const bool has_mode_and_sources = manifest_v5_plus || lines.front() == "DIRTTOWN_MODS_V4";
     if (!has_mode_and_sources && lines.front() != "DIRTTOWN_MODS_V3") return false;
 
     std::vector<ActiveMod> parsed_mods;
     std::vector<ActiveResource> parsed_resources;
+    std::vector<CatalogMod> parsed_catalog;
+    std::vector<AvailableProfile> parsed_available_profiles;
+    std::wstring parsed_profile;
     std::wstring parsed_log_path;
     std::string parsed_session_id;
     std::string parsed_archive_hash;
@@ -718,10 +810,17 @@ bool read_session_metadata() {
     bool have_archive = false;
     bool have_mode = false;
     bool native_menu = false;
+    bool have_profile = false;
     bool have_log = false;
     std::set<std::wstring> seen_mods;
     std::set<std::wstring> seen_ids;
     std::set<std::wstring> seen_paths;
+    std::unordered_map<std::wstring, size_t> catalog_index_by_name;
+    std::set<std::wstring> seen_catalog_ids;
+    std::vector<std::set<std::wstring>> seen_catalog_files;
+    std::set<std::wstring> seen_catalog_meta;
+    std::set<std::wstring> seen_catalog_error;
+    std::unordered_map<std::wstring, size_t> profile_index_by_name;
     for (size_t index = 1; index < lines.size(); ++index) {
         if (lines[index].empty()) continue;
         const std::vector<std::string> fields = split_fields(lines[index]);
@@ -752,8 +851,14 @@ bool read_session_metadata() {
             continue;
         }
         if (fields[0] == "NATIVE_MENU") {
-            if (!manifest_v5 || native_menu || fields.size() != 2 || fields[1] != "MOD_LIST") return false;
+            if (!manifest_v5_plus || native_menu || fields.size() != 2 || fields[1] != "MOD_LIST") return false;
             native_menu = true;
+            continue;
+        }
+        if (fields[0] == "PROFILE") {
+            if (!manifest_v6 || have_profile || fields.size() != 2 || !decode_hex(fields[1], decoded) ||
+                !utf8_to_wide(decoded, parsed_profile) || parsed_profile.empty()) return false;
+            have_profile = true;
             continue;
         }
         if (fields[0] == "MOD") {
@@ -793,12 +898,126 @@ bool read_session_metadata() {
             parsed_resources.push_back({std::move(path), std::move(id), std::move(mod),
                                         fields[4], "NOT_ACCESSED", 0, 0, 0, 0,
                                         std::move(source_path)});
+        } else if (fields[0] == "CATALOG") {
+            std::string id_text;
+            std::string name_text;
+            std::wstring id;
+            std::wstring name;
+            unsigned int order_index = 0;
+            int priority = 0;
+            unsigned int total_files = 0;
+            unsigned int overrides = 0;
+            if (!manifest_v6 || fields.size() != 9 ||
+                !decode_hex(fields[1], id_text) || !utf8_to_wide(id_text, id) || id.empty() ||
+                !decode_hex(fields[2], name_text) || !utf8_to_wide(name_text, name) || !valid_mod_folder_name(name) ||
+                (fields[3] != "0" && fields[3] != "1") || (fields[4] != "0" && fields[4] != "1") ||
+                !parse_count(fields[5], order_index) || order_index != parsed_catalog.size() ||
+                !parse_i32(fields[6], priority) || !parse_count(fields[7], total_files) ||
+                !parse_count(fields[8], overrides)) return false;
+            const std::wstring name_key = lower_key(name);
+            const std::wstring id_key = lower_key(id);
+            if (catalog_index_by_name.count(name_key) || !seen_catalog_ids.insert(id_key).second) return false;
+            catalog_index_by_name.emplace(name_key, parsed_catalog.size());
+            seen_catalog_files.emplace_back();
+            parsed_catalog.push_back({
+                std::move(id), std::move(name),
+                fields[3] == "1", fields[4] == "1",
+                order_index, priority, total_files, overrides, {}
+            });
+        } else if (fields[0] == "CATALOG_FILE") {
+            std::string mod_text;
+            std::string path_text;
+            std::wstring mod_name;
+            std::wstring rel_path;
+            if (!manifest_v6 || fields.size() != 3 ||
+                !decode_hex(fields[1], mod_text) || !utf8_to_wide(mod_text, mod_name) ||
+                !decode_hex(fields[2], path_text) || !utf8_to_wide(path_text, rel_path) ||
+                !valid_relative_path(rel_path)) return false;
+            const auto found = catalog_index_by_name.find(lower_key(mod_name));
+            if (found == catalog_index_by_name.end() ||
+                parsed_catalog[found->second].name != mod_name ||
+                !seen_catalog_files[found->second].insert(lower_key(rel_path)).second) return false;
+            parsed_catalog[found->second].files.push_back(std::move(rel_path));
+        } else if (fields[0] == "CATALOG_META") {
+            std::string mod_text;
+            std::wstring mod_name;
+            if (!manifest_v6 || fields.size() != 6 ||
+                !decode_hex(fields[1], mod_text) || !utf8_to_wide(mod_text, mod_name)) return false;
+            const std::wstring name_key = lower_key(mod_name);
+            const auto found = catalog_index_by_name.find(name_key);
+            if (found == catalog_index_by_name.end() ||
+                parsed_catalog[found->second].name != mod_name ||
+                !seen_catalog_meta.insert(name_key).second) return false;
+            auto decode_opt = [](const std::string& hex_field, std::wstring& out) {
+                if (hex_field.empty()) {
+                    out.clear();
+                    return true;
+                }
+                std::string raw;
+                if (!decode_hex(hex_field, raw) || raw.size() > 512) return false;
+                return utf8_to_wide(raw, out);
+            };
+            CatalogMod& target = parsed_catalog[found->second];
+            if (!decode_opt(fields[2], target.display_name) ||
+                !decode_opt(fields[3], target.version) ||
+                !decode_opt(fields[4], target.author) ||
+                !decode_opt(fields[5], target.description)) return false;
+        } else if (fields[0] == "CATALOG_ERROR") {
+            std::string mod_text;
+            std::string err_text;
+            std::wstring mod_name;
+            std::wstring err_wide;
+            if (!manifest_v6 || fields.size() != 3 ||
+                !decode_hex(fields[1], mod_text) || !utf8_to_wide(mod_text, mod_name) ||
+                !decode_hex(fields[2], err_text) || err_text.empty() || err_text.size() > 512 ||
+                !utf8_to_wide(err_text, err_wide)) return false;
+            const std::wstring name_key = lower_key(mod_name);
+            const auto found = catalog_index_by_name.find(name_key);
+            if (found == catalog_index_by_name.end() ||
+                parsed_catalog[found->second].name != mod_name ||
+                !seen_catalog_error.insert(name_key).second) return false;
+            parsed_catalog[found->second].validation_error = std::move(err_wide);
+        } else if (fields[0] == "AVAILABLE_PROFILE") {
+            std::string prof_text;
+            std::wstring prof_name;
+            if (!manifest_v6 || fields.size() != 2 ||
+                !decode_hex(fields[1], prof_text) || !utf8_to_wide(prof_text, prof_name) ||
+                prof_name.empty()) return false;
+            const std::wstring prof_key = lower_key(prof_name);
+            if (profile_index_by_name.count(prof_key)) return false;
+            profile_index_by_name.emplace(prof_key, parsed_available_profiles.size());
+            parsed_available_profiles.push_back({std::move(prof_name), {}});
+        } else if (fields[0] == "AVAILABLE_PROFILE_MOD") {
+            std::string prof_text;
+            std::string mod_text;
+            std::wstring prof_name;
+            std::wstring mod_name;
+            if (!manifest_v6 || fields.size() != 3 ||
+                !decode_hex(fields[1], prof_text) || !utf8_to_wide(prof_text, prof_name) ||
+                !decode_hex(fields[2], mod_text) || !utf8_to_wide(mod_text, mod_name) ||
+                !valid_mod_folder_name(mod_name)) return false;
+            const auto found = profile_index_by_name.find(lower_key(prof_name));
+            if (found == profile_index_by_name.end() ||
+                parsed_available_profiles[found->second].name != prof_name) return false;
+            parsed_available_profiles[found->second].mods.push_back(std::move(mod_name));
         } else {
             return false;
         }
     }
     if (!have_session || !have_archive || !have_log || (has_mode_and_sources && !have_mode) ||
-        (manifest_v5 && !native_menu)) return false;
+        (manifest_v5_plus && !native_menu)) return false;
+    if (manifest_v6) {
+        for (const CatalogMod& entry : parsed_catalog) {
+            if (entry.files.size() != entry.total_files) return false;
+        }
+        for (const ActiveMod& mod : parsed_mods) {
+            const auto found = catalog_index_by_name.find(lower_key(mod.name));
+            if (found == catalog_index_by_name.end() ||
+                parsed_catalog[found->second].name != mod.name ||
+                parsed_catalog[found->second].id != mod.id ||
+                parsed_catalog[found->second].session_overrides != mod.overrides) return false;
+        }
+    }
     if (parsed_overlay_mode == "DYNAMIC" &&
         std::any_of(parsed_resources.begin(), parsed_resources.end(),
             [](const ActiveResource& resource) { return resource.source_relative.empty(); })) return false;
@@ -849,6 +1068,21 @@ bool read_session_metadata() {
     }
     g_mods = std::move(parsed_mods);
     g_resources = std::move(parsed_resources);
+    g_has_catalog = manifest_v6;
+    g_draft_overlay_mode = g_overlay_mode;
+    g_profile_name = std::move(parsed_profile);
+    g_draft_profile_name = g_profile_name;
+    g_available_profiles = std::move(parsed_available_profiles);
+    g_initial_catalog = parsed_catalog;
+    g_saved_catalog = parsed_catalog;
+    g_saved_overlay_mode = g_overlay_mode;
+    g_saved_profile_name = g_profile_name;
+    g_draft_catalog = std::move(parsed_catalog);
+    g_expanded_mods.clear();
+    g_panel_tab = manifest_v6 ? 0 : 1;
+    g_saved_pending_restart = false;
+    g_request_native_quit = false;
+    g_manage_notice.clear();
     g_resource_index.clear();
     for (size_t index = 0; index < g_resources.size(); ++index) {
         g_resource_index.emplace(lower_key(g_resources[index].path), index);
@@ -1324,6 +1558,7 @@ const void* g_main_menu_quit_return = nullptr;
 NativeUiApi g_ui{};
 
 void render_native_mods_panel();
+bool has_unsaved_manage_changes();
 
 bool is_game_foreground() {
     HWND foreground = GetForegroundWindow();
@@ -1339,9 +1574,13 @@ bool draw_menu_button(const char* label, int style, bool flag, float scale, cons
     if (pressed && g_panel_open && label && std::strcmp(label, "settings") == 0) {
         g_panel_open = false;
     }
+    bool trigger_quit = pressed;
     if (quit_slot && !pressed && g_native_menu_active.load(std::memory_order_acquire)) {
         g_menu_same_line(0.0f, -1.0f);
-        if (g_game_menu_button("mods##modloader.mod_list", style, g_panel_open, scale, nullptr)) {
+        const char* mods_button_label = has_unsaved_manage_changes()
+            ? "mods*##modloader.mod_list"
+            : "mods##modloader.mod_list";
+        if (g_game_menu_button(mods_button_label, style, g_panel_open, scale, nullptr)) {
             g_panel_open = !g_panel_open;
             const auto presses = g_mod_list_presses.fetch_add(1, std::memory_order_release) + 1;
             log_line("INFO", "UI_BUTTON_PRESSED action=%s session=%s pid=%lu seq=%llu open=%d",
@@ -1369,8 +1608,13 @@ bool draw_menu_button(const char* label, int style, bool flag, float scale, cons
         if (g_panel_open) {
             render_native_mods_panel();
         }
+        if (g_request_native_quit) {
+            g_request_native_quit = false;
+            g_panel_open = false;
+            trigger_quit = true;
+        }
     }
-    return pressed;
+    return trigger_quit;
 }
 
 template <size_t N>
@@ -1974,6 +2218,197 @@ std::vector<int> filtered_snapshot_rows(const LiveUiSnapshot& snapshot, int filt
     return rows;
 }
 
+DraftPreview recompute_draft_preview(const std::vector<CatalogMod>& draft) {
+    DraftPreview preview;
+    preview.winning_counts.assign(draft.size(), 0);
+    preview.lost_counts.assign(draft.size(), 0);
+    preview.conflicts_won.assign(draft.size(), 0);
+
+    std::unordered_map<std::wstring, size_t> conflict_index_by_path;
+    for (size_t index = 0; index < draft.size(); ++index) {
+        const CatalogMod& mod = draft[index];
+        if (mod.enabled) ++preview.enabled_count;
+        if (!mod.enabled || !mod.in_profile || !mod.validation_error.empty()) continue;
+        for (const std::wstring& rel_path : mod.files) {
+            const std::wstring key = lower_key(rel_path);
+            const auto existing = preview.winner_by_path.find(key);
+            if (existing == preview.winner_by_path.end()) {
+                preview.winner_by_path.emplace(key, index);
+                ++preview.winning_counts[index];
+                ++preview.effective_total;
+            } else {
+                ++preview.lost_counts[index];
+                auto conflict_it = conflict_index_by_path.find(key);
+                if (conflict_it == conflict_index_by_path.end()) {
+                    const size_t conflict_idx = preview.conflicts.size();
+                    conflict_index_by_path.emplace(key, conflict_idx);
+                    preview.conflicts.push_back({rel_path, draft[existing->second].name, {mod.name}});
+                    ++preview.conflicts_won[existing->second];
+                } else {
+                    preview.conflicts[conflict_it->second].losers.push_back(mod.name);
+                }
+            }
+        }
+    }
+    return preview;
+}
+
+void apply_draft_profile(std::vector<CatalogMod>& draft,
+                         const std::vector<AvailableProfile>& profiles,
+                         const std::wstring& profile_name) {
+    if (profile_name.empty()) {
+        for (CatalogMod& mod : draft) mod.in_profile = true;
+        return;
+    }
+    const std::wstring target_key = lower_key(profile_name);
+    std::set<std::wstring> allowed;
+    for (const AvailableProfile& prof : profiles) {
+        if (lower_key(prof.name) == target_key) {
+            for (const std::wstring& mod_name : prof.mods) {
+                allowed.insert(lower_key(mod_name));
+            }
+            break;
+        }
+    }
+    for (CatalogMod& mod : draft) {
+        mod.in_profile = allowed.count(lower_key(mod.name)) > 0;
+    }
+}
+
+bool cycle_draft_profile(std::vector<CatalogMod>& draft,
+                         const std::vector<AvailableProfile>& profiles,
+                         std::wstring& active_profile) {
+    if (profiles.empty()) {
+        active_profile.clear();
+        apply_draft_profile(draft, profiles, active_profile);
+        return false;
+    }
+    if (active_profile.empty()) {
+        active_profile = profiles[0].name;
+    } else {
+        const std::wstring current_key = lower_key(active_profile);
+        size_t found = profiles.size();
+        for (size_t index = 0; index < profiles.size(); ++index) {
+            if (lower_key(profiles[index].name) == current_key) {
+                found = index;
+                break;
+            }
+        }
+        if (found + 1 < profiles.size()) {
+            active_profile = profiles[found + 1].name;
+        } else {
+            active_profile.clear();
+        }
+    }
+    apply_draft_profile(draft, profiles, active_profile);
+    return true;
+}
+
+bool catalog_differs(const std::vector<CatalogMod>& left, const std::vector<CatalogMod>& right) {
+    if (left.size() != right.size()) return true;
+    for (size_t index = 0; index < right.size(); ++index) {
+        if (left[index].name != right[index].name || left[index].enabled != right[index].enabled) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool draft_has_changes(const std::vector<CatalogMod>& initial, const std::vector<CatalogMod>& draft) {
+    if (g_draft_overlay_mode != g_overlay_mode || g_draft_profile_name != g_profile_name) return true;
+    return catalog_differs(initial, draft);
+}
+
+bool has_unsaved_manage_changes() {
+    if (!g_has_catalog) return false;
+    if (g_draft_overlay_mode != g_saved_overlay_mode || g_draft_profile_name != g_saved_profile_name) return true;
+    return catalog_differs(g_saved_catalog, g_draft_catalog);
+}
+
+bool draft_mod_changed(const std::vector<CatalogMod>& initial, const std::vector<CatalogMod>& draft, size_t index) {
+    if (index >= draft.size() || index >= initial.size()) return true;
+    return initial[index].name != draft[index].name ||
+        initial[index].enabled != draft[index].enabled ||
+        initial[index].in_profile != draft[index].in_profile;
+}
+
+bool toggle_draft_mod(std::vector<CatalogMod>& draft, size_t index) {
+    if (index >= draft.size()) return false;
+    if (!draft[index].enabled && !draft[index].validation_error.empty()) {
+        return false;
+    }
+    draft[index].enabled = !draft[index].enabled;
+    return true;
+}
+
+unsigned int set_all_draft_mods_enabled(std::vector<CatalogMod>& draft, bool enabled) {
+    unsigned int skipped_invalid = 0;
+    for (CatalogMod& mod : draft) {
+        if (enabled && !mod.validation_error.empty()) {
+            ++skipped_invalid;
+            continue;
+        }
+        mod.enabled = enabled;
+    }
+    return skipped_invalid;
+}
+
+bool move_draft_mod(std::vector<CatalogMod>& draft, size_t index, int delta) {
+    if (index >= draft.size() || delta == 0) return false;
+    const long long target = static_cast<long long>(index) + static_cast<long long>(delta);
+    if (target < 0 || target >= static_cast<long long>(draft.size())) return false;
+    std::swap(draft[index], draft[static_cast<size_t>(target)]);
+    return true;
+}
+
+bool write_pending_mod_config(const std::wstring& directory, const std::string& session_id,
+                              DWORD pid, const std::vector<CatalogMod>& draft, const char* action,
+                              const std::string& overlay_mode = "", bool include_profile = false,
+                              const std::wstring& profile_name = L"") {
+    if (directory.empty() || session_id.size() != 32 || pid == 0 || !action) return false;
+    if (std::strcmp(action, "SAVE") != 0 && std::strcmp(action, "APPLY_AND_RESTART") != 0) return false;
+    if (!overlay_mode.empty() && overlay_mode != "ARCHIVE" && overlay_mode != "DYNAMIC") return false;
+
+    std::string payload = std::string(kPendingConfigMagic) +
+        "\nSESSION\t" + session_id +
+        "\nPID\t" + std::to_string(pid) +
+        "\nACTION\t" + action + "\n";
+    if (!overlay_mode.empty()) {
+        payload += "MODE\t" + overlay_mode + "\n";
+    }
+    if (include_profile) {
+        std::string prof_utf8;
+        if (!wide_to_utf8(profile_name, prof_utf8)) return false;
+        payload += "PROFILE\t" + (prof_utf8.empty() ? std::string() : encode_hex(prof_utf8)) + "\n";
+    }
+    for (const CatalogMod& mod : draft) {
+        std::string name_utf8;
+        if (!valid_mod_folder_name(mod.name) || !wide_to_utf8(mod.name, name_utf8) || name_utf8.empty()) {
+            return false;
+        }
+        payload += "MOD\t" + encode_hex(name_utf8) + "\t" + (mod.enabled ? "1" : "0") + "\n";
+    }
+
+    const std::wstring destination = directory + L"\\pending-config." + std::to_wstring(pid) + L".tsv";
+    static std::atomic<unsigned long long> write_seq{0};
+    const unsigned long long seq = write_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+    const std::wstring temporary = destination + L"." + std::to_wstring(GetTickCount64()) +
+        L"." + std::to_wstring(seq) + L".tmp";
+    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const BOOL ok = WriteFile(file, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr) &&
+        written == payload.size() && FlushFileBuffers(file);
+    CloseHandle(file);
+    if (!ok || !MoveFileExW(temporary.c_str(), destination.c_str(),
+                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temporary.c_str());
+        return false;
+    }
+    return true;
+}
+
 void draw_wrapped_line(int font_style, const std::string& text, float wrap_width,
                        uint32_t color, float bottom_gap) {
     const ImVec2 cursor = unpack_vec2(g_ui.get_cursor_screen_pos());
@@ -1981,6 +2416,524 @@ void draw_wrapped_line(int font_style, const std::string& text, float wrap_width
     g_ui.draw_text(font_style, pack_vec2(cursor), text.c_str(), wrap_width, color);
     const ImVec2 advance{std::max(1.0f, wrap_width), std::max(12.0f, measured.y) + bottom_gap};
     g_ui.dummy(&advance);
+}
+
+void render_manage_tab(const LiveUiSnapshot& snapshot, float avail_w, float font_sz, int theme_kind) {
+    const DraftPreview preview = recompute_draft_preview(g_draft_catalog);
+    const bool dirty = draft_has_changes(g_initial_catalog, g_draft_catalog);
+    const bool profile_changed = g_draft_profile_name != g_profile_name;
+
+    std::string subtitle;
+    uint32_t subtitle_color = im_col32(161, 178, 199);
+    if (!g_manage_notice.empty()) {
+        subtitle = g_manage_notice;
+        subtitle_color = g_manage_notice_color ? g_manage_notice_color : im_col32(119, 220, 165);
+    } else if (dirty) {
+        subtitle = "Unsaved changes | Higher in list wins conflicts | Click Save or Apply & Restart.";
+        subtitle_color = im_col32(235, 190, 111);
+    } else if (g_saved_pending_restart) {
+        subtitle = "Load-order changes saved — restart the game (or click Apply & Restart) to activate them.";
+        subtitle_color = im_col32(119, 220, 165);
+    } else {
+        subtitle = "Higher in list = higher priority (wins conflicts) | " +
+            std::to_string(preview.enabled_count) + "/" + std::to_string(g_draft_catalog.size()) +
+            " enabled | " + std::to_string(preview.effective_total) + " effective overrides";
+        if (!preview.conflicts.empty()) {
+            subtitle += " | " + std::to_string(preview.conflicts.size()) + " conflict(s)";
+        }
+    }
+    draw_wrapped_line(4, subtitle, avail_w, subtitle_color, font_sz * 0.36f);
+
+    // Primary action bar: Apply & Restart | Save | Reset | Mode toggle
+    if (g_game_menu_button("apply & restart##modloader.apply_restart", theme_kind,
+                           dirty || g_saved_pending_restart, 0.88f, nullptr)) {
+        if (write_pending_mod_config(g_module_directory, g_session_id, GetCurrentProcessId(),
+                                     g_draft_catalog, "APPLY_AND_RESTART", g_draft_overlay_mode,
+                                     profile_changed, g_draft_profile_name)) {
+            g_saved_pending_restart = true;
+            g_saved_catalog = g_draft_catalog;
+            g_saved_overlay_mode = g_draft_overlay_mode;
+            g_saved_profile_name = g_draft_profile_name;
+            g_manage_notice = "Applying updated load order and restarting Dirt Town...";
+            g_manage_notice_color = im_col32(119, 220, 165);
+            log_line("INFO", "UI_APPLY_AND_RESTART session=%s pid=%lu mods=%u mode=%s",
+                     g_session_id.c_str(), GetCurrentProcessId(),
+                     static_cast<unsigned int>(g_draft_catalog.size()), g_draft_overlay_mode.c_str());
+            g_request_native_quit = true;
+            g_panel_open = false;
+            return;
+        }
+        g_manage_notice = "Could not save pending load order. Check modloader/ permissions.";
+        g_manage_notice_color = im_col32(255, 126, 126);
+        log_line("ERROR", "failed to write pending-config for APPLY_AND_RESTART");
+    }
+    g_menu_same_line(0.0f, font_sz * 0.30f);
+    if (g_game_menu_button("save##modloader.save_order", theme_kind, dirty, 0.88f, nullptr)) {
+        if (write_pending_mod_config(g_module_directory, g_session_id, GetCurrentProcessId(),
+                                     g_draft_catalog, "SAVE", g_draft_overlay_mode,
+                                     profile_changed, g_draft_profile_name)) {
+            g_saved_pending_restart = true;
+            g_saved_catalog = g_draft_catalog;
+            g_saved_overlay_mode = g_draft_overlay_mode;
+            g_saved_profile_name = g_draft_profile_name;
+            g_manage_notice = "Saved load order. Restart the game (or click Apply & Restart) to apply.";
+            g_manage_notice_color = im_col32(119, 220, 165);
+            log_line("INFO", "UI_CONFIG_SAVED session=%s pid=%lu mods=%u mode=%s",
+                     g_session_id.c_str(), GetCurrentProcessId(),
+                     static_cast<unsigned int>(g_draft_catalog.size()), g_draft_overlay_mode.c_str());
+        } else {
+            g_manage_notice = "Could not save pending load order. Check modloader/ permissions.";
+            g_manage_notice_color = im_col32(255, 126, 126);
+            log_line("ERROR", "failed to write pending-config for SAVE");
+        }
+    }
+    g_menu_same_line(0.0f, font_sz * 0.30f);
+    if (g_game_menu_button("reset##modloader.reset_order", theme_kind, false, 0.88f, nullptr)) {
+        g_draft_catalog = g_initial_catalog;
+        g_draft_overlay_mode = g_overlay_mode;
+        g_draft_profile_name = g_profile_name;
+        g_manage_notice = "Reverted to this session's initial load order.";
+        g_manage_notice_color = im_col32(161, 178, 199);
+    }
+    g_menu_same_line(0.0f, font_sz * 0.30f);
+    const char* mode_btn = g_draft_overlay_mode == "DYNAMIC"
+        ? "mode: dynamic##modloader.mode_toggle"
+        : "mode: archive##modloader.mode_toggle";
+    if (g_game_menu_button(mode_btn, theme_kind, g_draft_overlay_mode == "DYNAMIC", 0.88f, nullptr)) {
+        g_draft_overlay_mode = (g_draft_overlay_mode == "DYNAMIC") ? "ARCHIVE" : "DYNAMIC";
+        g_manage_notice = g_draft_overlay_mode == "DYNAMIC"
+            ? "Switched to DYNAMIC overlay (fast restarts, no data.pack repack) — click Apply & Restart."
+            : "Switched to ARCHIVE mode (builds modded data.pack) — click Apply & Restart.";
+        g_manage_notice_color = im_col32(235, 190, 111);
+    }
+
+    // Secondary bar: Enable All | Disable All | Optional profile switcher
+    const ImVec2 subbar_gap{avail_w, font_sz * 0.22f};
+    g_ui.dummy(&subbar_gap);
+    if (g_game_menu_button("enable all##modloader.enable_all", theme_kind, false, 0.78f, nullptr)) {
+        const unsigned int skipped = set_all_draft_mods_enabled(g_draft_catalog, true);
+        if (skipped > 0) {
+            g_manage_notice = "Enabled valid mods (" + std::to_string(skipped) + " invalid mod(s) kept disabled).";
+            g_manage_notice_color = im_col32(235, 190, 111);
+        } else {
+            g_manage_notice.clear();
+        }
+    }
+    g_menu_same_line(0.0f, font_sz * 0.28f);
+    if (g_game_menu_button("disable all##modloader.disable_all", theme_kind, false, 0.78f, nullptr)) {
+        set_all_draft_mods_enabled(g_draft_catalog, false);
+        g_manage_notice.clear();
+    }
+    if (!g_available_profiles.empty()) {
+        g_menu_same_line(0.0f, font_sz * 0.35f);
+        const std::string prof_label = g_draft_profile_name.empty()
+            ? "profile: all##modloader.prof_cycle"
+            : ("profile: " + to_utf8_lossy(g_draft_profile_name) + "##modloader.prof_cycle");
+        if (g_game_menu_button(prof_label.c_str(), theme_kind, !g_draft_profile_name.empty(), 0.78f, nullptr)) {
+            cycle_draft_profile(g_draft_catalog, g_available_profiles, g_draft_profile_name);
+            g_manage_notice = g_draft_profile_name.empty()
+                ? "Profile set to all mods — click Save or Apply & Restart."
+                : ("Profile set to " + to_utf8_lossy(g_draft_profile_name) + " — click Save or Apply & Restart.");
+            g_manage_notice_color = im_col32(235, 190, 111);
+        }
+    }
+
+    const ImVec2 bar_gap{avail_w, font_sz * 0.36f};
+    g_ui.dummy(&bar_gap);
+
+    const float list_height = std::clamp(font_sz * 15.0f, 200.0f, 395.0f);
+    const ImVec2 child_size{avail_w, list_height};
+    size_t pending_toggle = std::numeric_limits<size_t>::max();
+    size_t pending_move_index = std::numeric_limits<size_t>::max();
+    int pending_move_delta = 0;
+
+    if (g_ui.begin_child("##modloader.manage_scroll", &child_size, 0, 0)) {
+        const ImVec2 inner_avail = unpack_vec2(g_ui.get_content_region_avail());
+        const float card_w = std::max(220.0f, inner_avail.x - 4.0f);
+        const float pad_x = font_sz * 0.55f;
+        const float pad_y = font_sz * 0.34f;
+        const float text_w = std::max(140.0f, card_w - pad_x * 2.0f);
+        const float line_gap = font_sz * 0.15f;
+        const float btn_row_est = g_cached_button_row_h > 4.0f ? g_cached_button_row_h : font_sz * 1.85f;
+        void* const draw_list = g_ui.get_window_draw_list();
+
+        if (!snapshot.mod_data_valid) {
+            draw_wrapped_line(2, "No active mod session loaded.", text_w, im_col32(224, 231, 241), font_sz * 0.3f);
+        } else if (g_draft_catalog.empty()) {
+            draw_wrapped_line(2, "No mod folders found in mods/.", text_w, im_col32(224, 231, 241), font_sz * 0.3f);
+        } else {
+            for (size_t index = 0; index < g_draft_catalog.size(); ++index) {
+                const CatalogMod& mod = g_draft_catalog[index];
+                const bool changed = draft_mod_changed(g_initial_catalog, g_draft_catalog, index);
+                const bool has_error = !mod.validation_error.empty();
+                const bool expanded = g_expanded_mods.count(mod.id) > 0;
+                const std::string id_utf8 = to_utf8_lossy(mod.id);
+                const std::string name_utf8 = to_utf8_lossy(mod.display_name.empty() ? mod.name : mod.display_name);
+                std::string title = "#" + std::to_string(index + 1) + "  " + name_utf8;
+                if (!mod.version.empty()) title += " v" + to_utf8_lossy(mod.version);
+                title += " [" + id_utf8 + "]";
+                if (!mod.in_profile) title += "  (not in profile)";
+
+                std::string meta_line;
+                if (!mod.author.empty()) meta_line += "by " + to_utf8_lossy(mod.author);
+                if (!mod.description.empty()) {
+                    if (!meta_line.empty()) meta_line += " — ";
+                    meta_line += to_utf8_lossy(mod.description);
+                }
+
+                std::string details;
+                uint32_t detail_color = im_col32(161, 178, 199);
+                if (has_error) {
+                    details = "INVALID: " + to_utf8_lossy(mod.validation_error);
+                    detail_color = im_col32(255, 126, 126);
+                } else if (!mod.enabled) {
+                    details = "DISABLED | " + std::to_string(mod.total_files) + " file(s) (will not load)";
+                    detail_color = im_col32(142, 152, 168);
+                } else if (!mod.in_profile) {
+                    details = "ENABLED (excluded by profile) | " + std::to_string(mod.total_files) + " file(s)";
+                    detail_color = im_col32(235, 190, 111);
+                } else {
+                    const unsigned int wins = preview.winning_counts[index];
+                    const unsigned int lost = preview.lost_counts[index];
+                    const unsigned int conflicts_won = preview.conflicts_won[index];
+                    details = "ENABLED | " + std::to_string(mod.total_files) + " file(s) (" +
+                        std::to_string(wins) + " active";
+                    if (lost > 0) details += ", " + std::to_string(lost) + " overridden";
+                    details += ")";
+                    if (conflicts_won > 0) {
+                        details += " | wins " + std::to_string(conflicts_won) + " conflict(s)";
+                    }
+                    if (wins == 0 || lost > 0) detail_color = im_col32(235, 190, 111);
+                    else detail_color = im_col32(119, 220, 165);
+                }
+                if (changed && !has_error) details += " | pending restart";
+
+                // Pre-compute expanded file lines if toggled open.
+                std::vector<std::pair<std::string, uint32_t>> file_lines;
+                float files_h = 0.0f;
+                if (expanded && !mod.files.empty()) {
+                    file_lines.reserve(mod.files.size());
+                    for (const std::wstring& rel_path : mod.files) {
+                        std::string line = "  • " + to_utf8_lossy(rel_path);
+                        uint32_t color = im_col32(142, 152, 168);
+                        if (mod.enabled && mod.in_profile && !has_error) {
+                            const auto win_it = preview.winner_by_path.find(lower_key(rel_path));
+                            if (win_it != preview.winner_by_path.end() && win_it->second == index) {
+                                line += "  [ACTIVE]";
+                                color = im_col32(119, 220, 165);
+                            } else if (win_it != preview.winner_by_path.end()) {
+                                line += "  [OVERRIDDEN by " + to_utf8_lossy(g_draft_catalog[win_it->second].name) + "]";
+                                color = im_col32(235, 190, 111);
+                            }
+                        } else {
+                            line += "  [INACTIVE]";
+                        }
+                        const float fh = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, line.c_str(), text_w)).y);
+                        files_h += fh + line_gap;
+                        file_lines.push_back({std::move(line), color});
+                    }
+                    files_h += font_sz * 0.15f;
+                }
+
+                const ImVec2 card_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+                const float h1 = std::max(14.0f, unpack_vec2(g_ui.measure_text(2, title.c_str(), text_w)).y);
+                const float h_meta = meta_line.empty()
+                    ? 0.0f
+                    : std::max(12.0f, unpack_vec2(g_ui.measure_text(4, meta_line.c_str(), text_w)).y) + line_gap;
+                const float h2 = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, details.c_str(), text_w)).y);
+                const float btn_y = card_pos.y + pad_y + h1 + line_gap + h_meta + h2 + font_sz * 0.25f;
+                const float card_h = (btn_y - card_pos.y) + btn_row_est + files_h + pad_y;
+
+                const ImVec2 rect_min{card_pos.x, card_pos.y};
+                const ImVec2 rect_max{card_pos.x + card_w, card_pos.y + card_h};
+                const uint32_t bg_color = has_error
+                    ? im_col32(58, 28, 34, 190)
+                    : ((mod.enabled && mod.in_profile) ? im_col32(39, 53, 76, 200) : im_col32(28, 34, 46, 165));
+                g_ui.add_rect_filled(draw_list, &rect_min, &rect_max, bg_color, 6.0f, 0);
+                if (has_error || changed) {
+                    const ImVec2 bar_min{card_pos.x, card_pos.y + 3.0f};
+                    const ImVec2 bar_max{card_pos.x + 4.0f, card_pos.y + card_h - 3.0f};
+                    const uint32_t bar_color = has_error
+                        ? im_col32(255, 110, 110, 240)
+                        : im_col32(235, 190, 111, 235);
+                    g_ui.add_rect_filled(draw_list, &bar_min, &bar_max, bar_color, 2.0f, 0);
+                }
+
+                const uint32_t title_color = has_error
+                    ? im_col32(255, 190, 190)
+                    : (mod.enabled ? im_col32(243, 247, 252) : im_col32(164, 174, 189));
+                float text_y = card_pos.y + pad_y;
+                g_ui.draw_text(2, pack_vec2({card_pos.x + pad_x, text_y}), title.c_str(), text_w, title_color);
+                text_y += h1 + line_gap;
+                if (!meta_line.empty()) {
+                    g_ui.draw_text(4, pack_vec2({card_pos.x + pad_x, text_y}),
+                                   meta_line.c_str(), text_w, im_col32(174, 192, 214));
+                    text_y += h_meta;
+                }
+                g_ui.draw_text(4, pack_vec2({card_pos.x + pad_x, text_y}), details.c_str(), text_w, detail_color);
+
+                const ImVec2 btn_pos{card_pos.x + pad_x, btn_y};
+                g_ui.set_cursor_screen_pos(&btn_pos);
+                const std::string id_suffix = encode_hex(id_utf8);
+                const std::string toggle_label = (has_error ? "invalid##ml.tog."
+                    : (mod.enabled ? "enabled##ml.tog." : "disabled##ml.tog.")) + id_suffix;
+                if (g_game_menu_button(toggle_label.c_str(), theme_kind, mod.enabled && !has_error, 0.80f, nullptr)) {
+                    if (has_error && !mod.enabled) {
+                        g_manage_notice = "Cannot enable " + to_utf8_lossy(mod.name) +
+                            ": " + to_utf8_lossy(mod.validation_error);
+                        g_manage_notice_color = im_col32(255, 126, 126);
+                    } else {
+                        pending_toggle = index;
+                    }
+                }
+                if (index > 0) {
+                    g_menu_same_line(0.0f, font_sz * 0.28f);
+                    const std::string up_label = "up##ml.up." + id_suffix;
+                    if (g_game_menu_button(up_label.c_str(), theme_kind, false, 0.80f, nullptr)) {
+                        pending_move_index = index;
+                        pending_move_delta = -1;
+                    }
+                }
+                if (index + 1 < g_draft_catalog.size()) {
+                    g_menu_same_line(0.0f, font_sz * 0.28f);
+                    const std::string down_label = "down##ml.dn." + id_suffix;
+                    if (g_game_menu_button(down_label.c_str(), theme_kind, false, 0.80f, nullptr)) {
+                        pending_move_index = index;
+                        pending_move_delta = 1;
+                    }
+                }
+                if (mod.total_files > 0) {
+                    g_menu_same_line(0.0f, font_sz * 0.28f);
+                    const std::string files_label = (expanded ? "hide files##ml.fl." : ("files (" + std::to_string(mod.total_files) + ")##ml.fl.")) + id_suffix;
+                    if (g_game_menu_button(files_label.c_str(), theme_kind, expanded, 0.80f, nullptr)) {
+                        if (expanded) g_expanded_mods.erase(mod.id);
+                        else g_expanded_mods.insert(mod.id);
+                    }
+                }
+
+                const ImVec2 after_buttons = unpack_vec2(g_ui.get_cursor_screen_pos());
+                const float measured_btn_h = after_buttons.y - btn_y;
+                if (measured_btn_h > 6.0f && measured_btn_h < font_sz * 4.0f) {
+                    g_cached_button_row_h = measured_btn_h;
+                }
+
+                float content_bottom = after_buttons.y;
+                if (!file_lines.empty()) {
+                    float fy = after_buttons.y + font_sz * 0.15f;
+                    for (const auto& [fline, fcolor] : file_lines) {
+                        const float fh = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, fline.c_str(), text_w)).y);
+                        g_ui.draw_text(4, pack_vec2({card_pos.x + pad_x, fy}), fline.c_str(), text_w, fcolor);
+                        fy += fh + line_gap;
+                    }
+                    content_bottom = fy;
+                }
+
+                const float final_bottom = std::max(card_pos.y + card_h, content_bottom + pad_y);
+                const ImVec2 next_pos{card_pos.x, final_bottom};
+                g_ui.set_cursor_screen_pos(&next_pos);
+                const ImVec2 card_gap{card_w, font_sz * 0.25f};
+                g_ui.dummy(&card_gap);
+            }
+
+            if (!preview.conflicts.empty()) {
+                const ImVec2 card_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+                const std::string conflict_header = "Conflict preview (" +
+                    std::to_string(preview.conflicts.size()) + " shared file(s))";
+                std::vector<std::string> lines;
+                lines.reserve(preview.conflicts.size());
+                float body_h = 0.0f;
+                for (const DraftConflict& conflict : preview.conflicts) {
+                    std::string line = to_utf8_lossy(conflict.path) + " -> " + to_utf8_lossy(conflict.winner) + " (overrides ";
+                    for (size_t i = 0; i < conflict.losers.size(); ++i) {
+                        if (i > 0) line += ", ";
+                        line += to_utf8_lossy(conflict.losers[i]);
+                    }
+                    line += ")";
+                    body_h += std::max(12.0f, unpack_vec2(g_ui.measure_text(4, line.c_str(), text_w)).y) + line_gap;
+                    lines.push_back(std::move(line));
+                }
+                const float h1 = std::max(14.0f, unpack_vec2(g_ui.measure_text(2, conflict_header.c_str(), text_w)).y);
+                const float card_h = pad_y * 2.0f + h1 + line_gap + body_h;
+                const ImVec2 rect_min{card_pos.x, card_pos.y};
+                const ImVec2 rect_max{card_pos.x + card_w, card_pos.y + card_h};
+                g_ui.add_rect_filled(draw_list, &rect_min, &rect_max, im_col32(46, 39, 32, 185), 6.0f, 0);
+                g_ui.draw_text(2, pack_vec2({card_pos.x + pad_x, card_pos.y + pad_y}),
+                               conflict_header.c_str(), text_w, im_col32(235, 190, 111));
+                float y = card_pos.y + pad_y + h1 + line_gap;
+                for (const std::string& line : lines) {
+                    const float lh = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, line.c_str(), text_w)).y);
+                    g_ui.draw_text(4, pack_vec2({card_pos.x + pad_x, y}), line.c_str(), text_w, im_col32(226, 232, 240));
+                    y += lh + line_gap;
+                }
+                const ImVec2 step{card_w, card_h + font_sz * 0.25f};
+                g_ui.dummy(&step);
+            }
+        }
+    }
+    g_ui.end_child();
+
+    if (pending_toggle < g_draft_catalog.size()) {
+        toggle_draft_mod(g_draft_catalog, pending_toggle);
+        g_manage_notice.clear();
+    } else if (pending_move_index < g_draft_catalog.size() && pending_move_delta != 0) {
+        move_draft_mod(g_draft_catalog, pending_move_index, pending_move_delta);
+        g_manage_notice.clear();
+    }
+}
+
+void render_diagnostics_tab(const LiveUiSnapshot& snapshot, float avail_w, float font_sz, int theme_kind) {
+    std::string subtitle;
+    uint32_t subtitle_color = im_col32(161, 178, 199);
+    if (!snapshot.mod_data_valid) {
+        subtitle = "Mod session information is unavailable.";
+    } else if (snapshot.api_state == "UNSUPPORTED_BUILD") {
+        subtitle = "Resource API does not support this game executable.";
+        subtitle_color = im_col32(235, 190, 111);
+    } else if (snapshot.api_state != "ACTIVE") {
+        subtitle = "Resource API unavailable (" + snapshot.api_state + ").";
+        subtitle_color = im_col32(235, 190, 111);
+    } else {
+        subtitle = "API active | read OK " + std::to_string(snapshot.counts.confirmed) +
+            " | errors " + std::to_string(snapshot.counts.errors) +
+            " | pending " + std::to_string(snapshot.counts.pending) + "/" +
+            std::to_string(snapshot.counts.total) + " | mod calls " +
+            std::to_string(snapshot.mod_resource_calls) + " | parser errors " +
+            std::to_string(snapshot.parser_errors_total);
+        if (snapshot.counts.errors > 0 || snapshot.parser_errors_total > 0)
+            subtitle_color = im_col32(255, 126, 126);
+        else if (snapshot.counts.pending > 0)
+            subtitle_color = im_col32(235, 190, 111);
+        else
+            subtitle_color = im_col32(119, 220, 165);
+    }
+    draw_wrapped_line(4, subtitle, avail_w, subtitle_color, font_sz * 0.42f);
+
+    static constexpr const char* kFilterLabels[4] = {
+        "all##modloader.filter_all",
+        "errors##modloader.filter_errors",
+        "not used##modloader.filter_pending",
+        "read ok##modloader.filter_ok",
+    };
+    for (int index = 0; index < 4; ++index) {
+        if (index > 0) g_menu_same_line(0.0f, font_sz * 0.35f);
+        if (g_game_menu_button(kFilterLabels[index], theme_kind, g_status_filter == index, 0.90f, nullptr)) {
+            g_status_filter = index;
+        }
+    }
+
+    const ImVec2 filter_gap{avail_w, font_sz * 0.42f};
+    g_ui.dummy(&filter_gap);
+
+    const float list_height = std::clamp(font_sz * 16.5f, 210.0f, 420.0f);
+    const ImVec2 child_size{avail_w, list_height};
+    if (g_ui.begin_child("##modloader.mods_scroll", &child_size, 0, 0)) {
+        const ImVec2 inner_avail = unpack_vec2(g_ui.get_content_region_avail());
+        const float card_w = std::max(220.0f, inner_avail.x - 4.0f);
+        const float pad_x = font_sz * 0.55f;
+        const float pad_y = font_sz * 0.35f;
+        const float text_w = std::max(140.0f, card_w - pad_x * 2.0f);
+        const float line_gap = font_sz * 0.16f;
+        void* const draw_list = g_ui.get_window_draw_list();
+
+        const std::vector<int> rows = filtered_snapshot_rows(snapshot, g_status_filter);
+        if (!snapshot.mod_data_valid) {
+            draw_wrapped_line(2, "No active mod session loaded.", text_w, im_col32(224, 231, 241), font_sz * 0.3f);
+        } else if (rows.empty()) {
+            const char* empty_msg = (snapshot.mods.empty() && snapshot.resources.empty())
+                ? "No active mods for this session."
+                : "No resources match this status filter.";
+            draw_wrapped_line(2, empty_msg, text_w, im_col32(224, 231, 241), font_sz * 0.3f);
+        } else {
+            const std::string source_label = snapshot.overlay_mode == "DYNAMIC" ? "mods/" : "data.pack";
+            for (const int row_index : rows) {
+                const ImVec2 card_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+                if (row_index < static_cast<int>(snapshot.mods.size())) {
+                    const ActiveMod& mod = snapshot.mods[static_cast<size_t>(row_index)];
+                    const std::string title = to_utf8_lossy(mod.name) + " [" + to_utf8_lossy(mod.id) + "]";
+                    std::string details;
+                    uint32_t detail_color = im_col32(161, 178, 199);
+                    if (snapshot.api_state != "ACTIVE") {
+                        details = source_label + " | resource API unavailable";
+                    } else if (mod.overrides == 0) {
+                        details = "No winning resource overrides";
+                    } else {
+                        details = source_label + " | overrides " + std::to_string(mod.overrides) +
+                            " | read OK " + std::to_string(mod.confirmed) +
+                            " | read errors " + std::to_string(mod.errors) +
+                            " | not requested " + std::to_string(mod.pending) +
+                            " | parser errors " + std::to_string(mod.parser_errors);
+                        if (mod.errors > 0 || mod.parser_errors > 0) detail_color = im_col32(255, 126, 126);
+                        else if (mod.pending > 0) detail_color = im_col32(235, 190, 111);
+                        else detail_color = im_col32(119, 220, 165);
+                    }
+                    const float h1 = std::max(14.0f, unpack_vec2(g_ui.measure_text(2, title.c_str(), text_w)).y);
+                    const float h2 = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, details.c_str(), text_w)).y);
+                    const float card_h = pad_y * 2.0f + h1 + line_gap + h2;
+                    const ImVec2 rect_min{card_pos.x, card_pos.y};
+                    const ImVec2 rect_max{card_pos.x + card_w, card_pos.y + card_h};
+                    g_ui.add_rect_filled(draw_list, &rect_min, &rect_max, im_col32(39, 53, 76, 195), 6.0f, 0);
+                    g_ui.draw_text(2, pack_vec2({card_pos.x + pad_x, card_pos.y + pad_y}),
+                                   title.c_str(), text_w, im_col32(243, 247, 252));
+                    g_ui.draw_text(4, pack_vec2({card_pos.x + pad_x, card_pos.y + pad_y + h1 + line_gap}),
+                                   details.c_str(), text_w, detail_color);
+                    const ImVec2 step{card_w, card_h + font_sz * 0.25f};
+                    g_ui.dummy(&step);
+                } else {
+                    const LiveResourceSnapshot& entry = snapshot.resources[
+                        static_cast<size_t>(row_index) - snapshot.mods.size()];
+                    const ActiveResource& resource = entry.resource;
+                    const std::string path_text = to_utf8_lossy(resource.path);
+                    std::string details;
+                    uint32_t detail_color = im_col32(161, 178, 199);
+                    if (snapshot.api_state != "ACTIVE") {
+                        details = "Resource API unavailable for this build or session";
+                    } else if (resource.state == "READ_OK") {
+                        details = "READ_OK";
+                        detail_color = im_col32(119, 220, 165);
+                    } else if (resource.state == "READ_ERROR") {
+                        details = "READ_ERROR";
+                        detail_color = im_col32(255, 126, 126);
+                    } else if (resource.state == "READ_OK_WITH_ERRORS") {
+                        details = "READ_OK_WITH_ERRORS";
+                        detail_color = im_col32(235, 190, 111);
+                    } else {
+                        details = "NOT_ACCESSED";
+                        detail_color = im_col32(235, 190, 111);
+                    }
+                    details += " | attempts " + std::to_string(resource.attempts) +
+                        " (ok " + std::to_string(resource.successes) +
+                        ", errors " + std::to_string(resource.failures) + ") | parser " +
+                        std::to_string(resource.parser_errors);
+                    if (resource.parser_errors > 0) detail_color = im_col32(255, 126, 126);
+
+                    const RuntimeEvent* latest = entry.has_event ? &entry.latest_event : nullptr;
+                    const std::string event_line = to_utf8_lossy(runtime_event_text(latest));
+                    const uint32_t event_color = colorref_to_imcol32(runtime_event_color(latest));
+
+                    const float indent = font_sz * 0.45f;
+                    const float res_card_w = std::max(180.0f, card_w - indent);
+                    const float res_text_w = std::max(120.0f, res_card_w - pad_x * 2.0f);
+                    const float h1 = std::max(13.0f, unpack_vec2(g_ui.measure_text(2, path_text.c_str(), res_text_w)).y);
+                    const float h2 = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, details.c_str(), res_text_w)).y);
+                    const float h3 = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, event_line.c_str(), res_text_w)).y);
+                    const float card_h = pad_y * 2.0f + h1 + line_gap + h2 + line_gap + h3;
+
+                    const ImVec2 rect_min{card_pos.x + indent, card_pos.y};
+                    const ImVec2 rect_max{card_pos.x + indent + res_card_w, card_pos.y + card_h};
+                    g_ui.add_rect_filled(draw_list, &rect_min, &rect_max, im_col32(30, 42, 62, 175), 5.0f, 0);
+                    g_ui.draw_text(2, pack_vec2({rect_min.x + pad_x, rect_min.y + pad_y}),
+                                   path_text.c_str(), res_text_w, im_col32(236, 242, 250));
+                    g_ui.draw_text(4, pack_vec2({rect_min.x + pad_x, rect_min.y + pad_y + h1 + line_gap}),
+                                   details.c_str(), res_text_w, detail_color);
+                    g_ui.draw_text(4, pack_vec2({rect_min.x + pad_x, rect_min.y + pad_y + h1 + line_gap + h2 + line_gap}),
+                                   event_line.c_str(), res_text_w, event_color);
+                    const ImVec2 step{card_w, card_h + font_sz * 0.22f};
+                    g_ui.dummy(&step);
+                }
+            }
+        }
+    }
+    g_ui.end_child();
 }
 
 void render_native_mods_panel() {
@@ -1998,9 +2951,21 @@ void render_native_mods_panel() {
             const ImVec2 header_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
 
             const std::string mode_label = snapshot.overlay_mode == "DYNAMIC" ? "DYNAMIC OVERLAY" : "ARCHIVE MODE";
-            const std::string header_sub = snapshot.mod_data_valid
-                ? (mode_label + " | " + std::to_string(snapshot.mods.size()) + " MODS")
-                : "SESSION UNAVAILABLE";
+            std::string header_sub;
+            if (!snapshot.mod_data_valid) {
+                header_sub = "SESSION UNAVAILABLE";
+            } else if (g_has_catalog) {
+                const unsigned int enabled_now = static_cast<unsigned int>(std::count_if(
+                    g_draft_catalog.begin(), g_draft_catalog.end(),
+                    [](const CatalogMod& item) { return item.enabled; }));
+                header_sub = mode_label + " | " + std::to_string(enabled_now) + "/" +
+                    std::to_string(g_draft_catalog.size()) + " ENABLED";
+                if (!g_draft_profile_name.empty()) {
+                    header_sub += " | PROFILE: " + to_utf8_lossy(g_draft_profile_name);
+                }
+            } else {
+                header_sub = mode_label + " | " + std::to_string(snapshot.mods.size()) + " MODS";
+            }
             g_ui.panel_header("MODS", avail_w, header_sub.c_str(), 0, font_sz * 1.4f, 4);
             const ImVec2 after_header = unpack_vec2(g_ui.get_cursor_screen_pos());
 
@@ -2011,165 +2976,34 @@ void render_native_mods_panel() {
             }
             g_ui.set_cursor_screen_pos(&after_header);
 
-            std::string subtitle;
-            uint32_t subtitle_color = im_col32(161, 178, 199);
-            if (!snapshot.mod_data_valid) {
-                subtitle = "Mod session information is unavailable.";
-            } else if (snapshot.api_state == "UNSUPPORTED_BUILD") {
-                subtitle = "Resource API does not support this game executable.";
-                subtitle_color = im_col32(235, 190, 111);
-            } else if (snapshot.api_state != "ACTIVE") {
-                subtitle = "Resource API unavailable (" + snapshot.api_state + ").";
-                subtitle_color = im_col32(235, 190, 111);
-            } else {
-                subtitle = "API active | read OK " + std::to_string(snapshot.counts.confirmed) +
-                    " | errors " + std::to_string(snapshot.counts.errors) +
-                    " | pending " + std::to_string(snapshot.counts.pending) + "/" +
-                    std::to_string(snapshot.counts.total) + " | mod calls " +
-                    std::to_string(snapshot.mod_resource_calls) + " | parser errors " +
-                    std::to_string(snapshot.parser_errors_total);
-                if (snapshot.counts.errors > 0 || snapshot.parser_errors_total > 0)
-                    subtitle_color = im_col32(255, 126, 126);
-                else if (snapshot.counts.pending > 0)
-                    subtitle_color = im_col32(235, 190, 111);
-                else
-                    subtitle_color = im_col32(119, 220, 165);
-            }
-            draw_wrapped_line(4, subtitle, avail_w, subtitle_color, font_sz * 0.45f);
-
             const int theme_kind = g_ui.panel_theme_kind();
-            static constexpr const char* kFilterLabels[4] = {
-                "all##modloader.filter_all",
-                "errors##modloader.filter_errors",
-                "not used##modloader.filter_pending",
-                "read ok##modloader.filter_ok",
-            };
-            for (int index = 0; index < 4; ++index) {
-                if (index > 0) g_menu_same_line(0.0f, font_sz * 0.35f);
-                if (g_game_menu_button(kFilterLabels[index], theme_kind, g_status_filter == index, 0.92f, nullptr)) {
-                    g_status_filter = index;
+            if (g_has_catalog) {
+                if (g_game_menu_button("load order##modloader.tab_manage", theme_kind, g_panel_tab == 0, 0.94f, nullptr)) {
+                    g_panel_tab = 0;
                 }
+                g_menu_same_line(0.0f, font_sz * 0.35f);
+                if (g_game_menu_button("diagnostics##modloader.tab_diag", theme_kind, g_panel_tab == 1, 0.94f, nullptr)) {
+                    g_panel_tab = 1;
+                }
+                const ImVec2 tab_gap{avail_w, font_sz * 0.35f};
+                g_ui.dummy(&tab_gap);
+            } else {
+                g_panel_tab = 1;
             }
 
-            const ImVec2 filter_gap{avail_w, font_sz * 0.45f};
-            g_ui.dummy(&filter_gap);
-
-            const float list_height = std::clamp(font_sz * 17.5f, 220.0f, 440.0f);
-            const ImVec2 child_size{avail_w, list_height};
-            if (g_ui.begin_child("##modloader.mods_scroll", &child_size, 0, 0)) {
-                const ImVec2 inner_avail = unpack_vec2(g_ui.get_content_region_avail());
-                const float card_w = std::max(220.0f, inner_avail.x - 4.0f);
-                const float pad_x = font_sz * 0.55f;
-                const float pad_y = font_sz * 0.35f;
-                const float text_w = std::max(140.0f, card_w - pad_x * 2.0f);
-                const float line_gap = font_sz * 0.16f;
-                void* const draw_list = g_ui.get_window_draw_list();
-
-                const std::vector<int> rows = filtered_snapshot_rows(snapshot, g_status_filter);
-                if (!snapshot.mod_data_valid) {
-                    draw_wrapped_line(2, "No active mod session loaded.", text_w, im_col32(224, 231, 241), font_sz * 0.3f);
-                } else if (rows.empty()) {
-                    const char* empty_msg = (snapshot.mods.empty() && snapshot.resources.empty())
-                        ? "No active mods for this session."
-                        : "No resources match this status filter.";
-                    draw_wrapped_line(2, empty_msg, text_w, im_col32(224, 231, 241), font_sz * 0.3f);
-                } else {
-                    const std::string source_label = snapshot.overlay_mode == "DYNAMIC" ? "mods/" : "data.pack";
-                    for (const int row_index : rows) {
-                        const ImVec2 card_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
-                        if (row_index < static_cast<int>(snapshot.mods.size())) {
-                            const ActiveMod& mod = snapshot.mods[static_cast<size_t>(row_index)];
-                            const std::string title = to_utf8_lossy(mod.name) + " [" + to_utf8_lossy(mod.id) + "]";
-                            std::string details;
-                            uint32_t detail_color = im_col32(161, 178, 199);
-                            if (snapshot.api_state != "ACTIVE") {
-                                details = source_label + " | resource API unavailable";
-                            } else if (mod.overrides == 0) {
-                                details = "No winning resource overrides";
-                            } else {
-                                details = source_label + " | overrides " + std::to_string(mod.overrides) +
-                                    " | read OK " + std::to_string(mod.confirmed) +
-                                    " | read errors " + std::to_string(mod.errors) +
-                                    " | not requested " + std::to_string(mod.pending) +
-                                    " | parser errors " + std::to_string(mod.parser_errors);
-                                if (mod.errors > 0 || mod.parser_errors > 0) detail_color = im_col32(255, 126, 126);
-                                else if (mod.pending > 0) detail_color = im_col32(235, 190, 111);
-                                else detail_color = im_col32(119, 220, 165);
-                            }
-                            const float h1 = std::max(14.0f, unpack_vec2(g_ui.measure_text(2, title.c_str(), text_w)).y);
-                            const float h2 = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, details.c_str(), text_w)).y);
-                            const float card_h = pad_y * 2.0f + h1 + line_gap + h2;
-                            const ImVec2 rect_min{card_pos.x, card_pos.y};
-                            const ImVec2 rect_max{card_pos.x + card_w, card_pos.y + card_h};
-                            g_ui.add_rect_filled(draw_list, &rect_min, &rect_max, im_col32(39, 53, 76, 195), 6.0f, 0);
-                            g_ui.draw_text(2, pack_vec2({card_pos.x + pad_x, card_pos.y + pad_y}),
-                                           title.c_str(), text_w, im_col32(243, 247, 252));
-                            g_ui.draw_text(4, pack_vec2({card_pos.x + pad_x, card_pos.y + pad_y + h1 + line_gap}),
-                                           details.c_str(), text_w, detail_color);
-                            const ImVec2 step{card_w, card_h + font_sz * 0.25f};
-                            g_ui.dummy(&step);
-                        } else {
-                            const LiveResourceSnapshot& entry = snapshot.resources[
-                                static_cast<size_t>(row_index) - snapshot.mods.size()];
-                            const ActiveResource& resource = entry.resource;
-                            const std::string path_text = to_utf8_lossy(resource.path);
-                            std::string details;
-                            uint32_t detail_color = im_col32(161, 178, 199);
-                            if (snapshot.api_state != "ACTIVE") {
-                                details = "Resource API unavailable for this build or session";
-                            } else if (resource.state == "READ_OK") {
-                                details = "READ_OK";
-                                detail_color = im_col32(119, 220, 165);
-                            } else if (resource.state == "READ_ERROR") {
-                                details = "READ_ERROR";
-                                detail_color = im_col32(255, 126, 126);
-                            } else if (resource.state == "READ_OK_WITH_ERRORS") {
-                                details = "READ_OK_WITH_ERRORS";
-                                detail_color = im_col32(235, 190, 111);
-                            } else {
-                                details = "NOT_ACCESSED";
-                                detail_color = im_col32(235, 190, 111);
-                            }
-                            details += " | attempts " + std::to_string(resource.attempts) +
-                                " (ok " + std::to_string(resource.successes) +
-                                ", errors " + std::to_string(resource.failures) + ") | parser " +
-                                std::to_string(resource.parser_errors);
-                            if (resource.parser_errors > 0) detail_color = im_col32(255, 126, 126);
-
-                            const RuntimeEvent* latest = entry.has_event ? &entry.latest_event : nullptr;
-                            const std::string event_line = to_utf8_lossy(runtime_event_text(latest));
-                            const uint32_t event_color = colorref_to_imcol32(runtime_event_color(latest));
-
-                            const float indent = font_sz * 0.45f;
-                            const float res_card_w = std::max(180.0f, card_w - indent);
-                            const float res_text_w = std::max(120.0f, res_card_w - pad_x * 2.0f);
-                            const float h1 = std::max(13.0f, unpack_vec2(g_ui.measure_text(2, path_text.c_str(), res_text_w)).y);
-                            const float h2 = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, details.c_str(), res_text_w)).y);
-                            const float h3 = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, event_line.c_str(), res_text_w)).y);
-                            const float card_h = pad_y * 2.0f + h1 + line_gap + h2 + line_gap + h3;
-
-                            const ImVec2 rect_min{card_pos.x + indent, card_pos.y};
-                            const ImVec2 rect_max{card_pos.x + indent + res_card_w, card_pos.y + card_h};
-                            g_ui.add_rect_filled(draw_list, &rect_min, &rect_max, im_col32(30, 42, 62, 175), 5.0f, 0);
-                            g_ui.draw_text(2, pack_vec2({rect_min.x + pad_x, rect_min.y + pad_y}),
-                                           path_text.c_str(), res_text_w, im_col32(236, 242, 250));
-                            g_ui.draw_text(4, pack_vec2({rect_min.x + pad_x, rect_min.y + pad_y + h1 + line_gap}),
-                                           details.c_str(), res_text_w, detail_color);
-                            g_ui.draw_text(4, pack_vec2({rect_min.x + pad_x, rect_min.y + pad_y + h1 + line_gap + h2 + line_gap}),
-                                           event_line.c_str(), res_text_w, event_color);
-                            const ImVec2 step{card_w, card_h + font_sz * 0.22f};
-                            g_ui.dummy(&step);
-                        }
-                    }
-                }
+            if (g_panel_tab == 0 && g_has_catalog) {
+                render_manage_tab(snapshot, avail_w, font_sz, theme_kind);
+            } else {
+                render_diagnostics_tab(snapshot, avail_w, font_sz, theme_kind);
             }
-            g_ui.end_child();
 
-            const ImVec2 footer_gap{avail_w, font_sz * 0.35f};
+            const ImVec2 footer_gap{avail_w, font_sz * 0.30f};
             g_ui.dummy(&footer_gap);
-            const char* footer = snapshot.parser_hook_state == "ACTIVE"
-                ? "DirtTown ModLoader v" MODLOADER_VERSION " | Matching fatal diagnostics link to modded files; no report is not parser proof."
-                : "DirtTown ModLoader v" MODLOADER_VERSION " | Parser diagnostics are unavailable for this build or hook session.";
+            const char* footer = (g_panel_tab == 0 && g_has_catalog)
+                ? "DirtTown ModLoader v" MODLOADER_VERSION " | Saved to modloader/load-order.toml (overrides mod.toml defaults)."
+                : (snapshot.parser_hook_state == "ACTIVE"
+                    ? "DirtTown ModLoader v" MODLOADER_VERSION " | Matching fatal diagnostics link to modded files; no report is not parser proof."
+                    : "DirtTown ModLoader v" MODLOADER_VERSION " | Parser diagnostics are unavailable for this build or hook session.");
             g_ui.panel_footer(footer);
 
             g_ui.panel_frame_end(frame_state);

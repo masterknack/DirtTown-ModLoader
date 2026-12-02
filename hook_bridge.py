@@ -18,13 +18,15 @@ MANIFEST_NAME = 'active-mods.tsv'
 MANIFEST_MAGIC_V3 = 'DIRTTOWN_MODS_V3'
 MANIFEST_MAGIC = 'DIRTTOWN_MODS_V4'
 MENU_MANIFEST_MAGIC = 'DIRTTOWN_MODS_V5'
+MENU_MANAGE_MANIFEST_MAGIC = 'DIRTTOWN_MODS_V6'
+PENDING_CONFIG_MAGIC = 'DIRTTOWN_PENDING_CONFIG_V1'
 RESOURCE_API_NAME = 'resource-api.tsv'
 RESOURCE_API_MAGIC_V1 = 'DIRTTOWN_RESOURCE_API_V1'
 RESOURCE_API_MAGIC_V2 = 'DIRTTOWN_RESOURCE_API_V2'
 RESOURCE_API_MAGIC = 'DIRTTOWN_RESOURCE_API_V3'
 MENU_RESOURCE_API_MAGIC = 'DIRTTOWN_RESOURCE_API_V4'
 HOOK_STATUS_MAGIC = 'DIRTTOWN_HOOK_V1'
-HOOK_VERSION = '0.8.1'
+HOOK_VERSION = '0.8.2'
 
 def _hex_text(value):
     return value.encode('utf-8').hex().upper()
@@ -46,8 +48,15 @@ def _valid_relative_path(value):
     return all(part not in ('', '.', '..') for part in parts)
 
 
+def _valid_mod_folder_name(value):
+    return (isinstance(value, str) and bool(value) and '/' not in value and '\\' not in value
+            and ':' not in value and value not in {'.', '..'}
+            and all(ord(character) >= 32 for character in value))
+
+
 def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
-                      file_hashes=None, archive_hash=None, overlay_mode='ARCHIVE', native_menu=False):
+                      file_hashes=None, archive_hash=None, overlay_mode='ARCHIVE',
+                      native_menu=False, catalog=None, profile_name=None, available_profiles=None):
     """Atomically write every active mod and each winning archive replacement."""
     session_id = session_id or uuid.uuid4().hex
     if not _valid_session_id(session_id):
@@ -58,6 +67,12 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
         raise ValueError('Overlay mode must be ARCHIVE or DYNAMIC')
     if type(native_menu) is not bool:
         raise ValueError('native_menu must be a boolean')
+    if catalog is not None and not native_menu:
+        raise ValueError('Catalog metadata requires native_menu=True')
+    if profile_name is not None and (
+            not isinstance(profile_name, str) or not profile_name or
+            any(ord(character) < 32 for character in profile_name)):
+        raise ValueError('Invalid profile name for active mod manifest')
     if any(not isinstance(name, str) or not name or not isinstance(mod_id, str) or not mod_id
            for name, mod_id in mod_ids.items()):
         raise ValueError('Every active mod must have a non-empty name and mod ID')
@@ -109,8 +124,94 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
                     source_relative.split('/', 1)[0].casefold() != owner.casefold()):
                 raise ValueError(f'Dynamic override source does not belong to mod {owner}: {source_path}')
             source_paths[relative] = source_relative
+
+    catalog_rows = []
+    catalog_file_rows = []
+    catalog_meta_rows = []
+    catalog_error_rows = []
+    available_profile_rows = []
+    if catalog is not None:
+        seen_cat_names = set()
+        seen_cat_ids = set()
+        cat_by_name = {}
+        for order_index, entry in enumerate(catalog):
+            if not isinstance(entry, dict):
+                raise ValueError('Catalog entries must be dictionaries')
+            cat_name = entry.get('name')
+            cat_id = entry.get('id', cat_name)
+            cat_enabled = entry.get('enabled')
+            cat_in_profile = entry.get('in_profile', True)
+            cat_priority = entry.get('priority', 0)
+            cat_overrides = entry.get('overrides', counts.get(cat_name, 0))
+            cat_files = entry.get('files', [])
+            cat_error = entry.get('validation_error', '') or ''
+            cat_display_name = entry.get('display_name', '') or ''
+            cat_version = entry.get('version', '') or ''
+            cat_author = entry.get('author', '') or ''
+            cat_description = entry.get('description', '') or ''
+            if (not _valid_mod_folder_name(cat_name) or not isinstance(cat_id, str) or not cat_id or
+                    any(ord(character) < 32 for character in cat_id) or
+                    type(cat_enabled) is not bool or type(cat_in_profile) is not bool or
+                    type(cat_priority) is not int or abs(cat_priority) > 1_000_000_000 or
+                    type(cat_overrides) is not int or cat_overrides < 0 or cat_overrides > 1_000_000 or
+                    not isinstance(cat_files, (list, tuple, set)) or
+                    any(not isinstance(text, str) or len(text) > 512 or any(ord(c) < 32 for c in text)
+                        for text in (cat_error, cat_display_name, cat_version, cat_author, cat_description))):
+                raise ValueError(f'Invalid catalog entry in active mod manifest: {cat_name!r}')
+            name_key = cat_name.casefold()
+            id_key = cat_id.casefold()
+            if name_key in seen_cat_names or id_key in seen_cat_ids:
+                raise ValueError(f'Duplicate mod identity in catalog: {cat_name}')
+            seen_cat_names.add(name_key)
+            seen_cat_ids.add(id_key)
+            seen_files = set()
+            clean_files = []
+            for rel in sorted(cat_files):
+                if not _valid_relative_path(rel) or '\\' in rel:
+                    raise ValueError(f'Invalid catalog file path for {cat_name}: {rel!r}')
+                rel_key = rel.casefold()
+                if rel_key in seen_files:
+                    raise ValueError(f'Duplicate catalog file path for {cat_name}: {rel}')
+                seen_files.add(rel_key)
+                clean_files.append(rel)
+            cat_by_name[name_key] = (cat_name, cat_id, cat_overrides)
+            catalog_rows.append(
+                f'CATALOG\t{_hex_text(cat_id)}\t{_hex_text(cat_name)}\t'
+                f'{1 if cat_enabled else 0}\t{1 if cat_in_profile else 0}\t'
+                f'{order_index}\t{cat_priority}\t{len(clean_files)}\t{cat_overrides}'
+            )
+            for rel in clean_files:
+                catalog_file_rows.append(f'CATALOG_FILE\t{_hex_text(cat_name)}\t{_hex_text(rel)}')
+            if any((cat_display_name, cat_version, cat_author, cat_description)):
+                catalog_meta_rows.append(
+                    f'CATALOG_META\t{_hex_text(cat_name)}\t{_hex_text(cat_display_name)}\t'
+                    f'{_hex_text(cat_version)}\t{_hex_text(cat_author)}\t{_hex_text(cat_description)}'
+                )
+            if cat_error:
+                catalog_error_rows.append(f'CATALOG_ERROR\t{_hex_text(cat_name)}\t{_hex_text(cat_error)}')
+        for name, mod_id in mod_ids.items():
+            matched = cat_by_name.get(name.casefold())
+            if matched is None or matched[0] != name or matched[1] != mod_id or matched[2] != counts.get(name, 0):
+                raise ValueError(f'Active mod {name} does not match catalog metadata')
+        if available_profiles:
+            seen_profiles = set()
+            for prof_name, prof_mods in sorted(available_profiles.items(), key=lambda item: item[0].casefold()):
+                if (not isinstance(prof_name, str) or not prof_name or
+                        any(ord(c) < 32 for c in prof_name) or prof_name.casefold() in seen_profiles):
+                    raise ValueError(f'Invalid available profile in active mod manifest: {prof_name!r}')
+                seen_profiles.add(prof_name.casefold())
+                available_profile_rows.append(f'AVAILABLE_PROFILE\t{_hex_text(prof_name)}')
+                for prof_mod in sorted(prof_mods, key=str.casefold):
+                    if not _valid_mod_folder_name(prof_mod):
+                        raise ValueError(f'Invalid profile mod name in active mod manifest: {prof_mod!r}')
+                    available_profile_rows.append(
+                        f'AVAILABLE_PROFILE_MOD\t{_hex_text(prof_name)}\t{_hex_text(prof_mod)}'
+                    )
+
+    magic = (MENU_MANAGE_MANIFEST_MAGIC if catalog is not None else
+             MENU_MANIFEST_MAGIC if native_menu else MANIFEST_MAGIC)
     rows = [
-        MENU_MANIFEST_MAGIC if native_menu else MANIFEST_MAGIC,
+        magic,
         f'SESSION\t{session_id}',
         f'ARCHIVE\t{archive_hash}',
         f'MODE\t{overlay_mode}',
@@ -118,6 +219,8 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
     ]
     if native_menu:
         rows.append('NATIVE_MENU\tMOD_LIST')
+    if catalog is not None and profile_name:
+        rows.append(f'PROFILE\t{_hex_text(profile_name)}')
     rows.extend(
         f'MOD\t{_hex_text(mod_ids.get(name, name))}\t{_hex_text(name)}\t{count}'
         for name, count in sorted(counts.items())
@@ -127,6 +230,11 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
         f'{_hex_text(owner)}\t{file_hashes[relative]}\t{_hex_text(source_paths.get(relative, ""))}'
         for relative, (owner, _source) in sorted(overlay.items())
     )
+    rows.extend(catalog_rows)
+    rows.extend(catalog_file_rows)
+    rows.extend(catalog_meta_rows)
+    rows.extend(catalog_error_rows)
+    rows.extend(available_profile_rows)
     payload = ('\n'.join(rows) + '\n').encode('ascii')
 
     descriptor, temporary = tempfile.mkstemp(prefix='.active-mods-', suffix='.tmp', dir=folder)
@@ -156,7 +264,10 @@ def read_active_mods_manifest(path):
         lines = path.read_text(encoding='ascii').splitlines()
     except (OSError, UnicodeError) as error:
         raise ValueError(f'Could not read active mod manifest: {error}') from error
-    versions = {MANIFEST_MAGIC_V3: 3, MANIFEST_MAGIC: 4, MENU_MANIFEST_MAGIC: 5}
+    versions = {
+        MANIFEST_MAGIC_V3: 3, MANIFEST_MAGIC: 4,
+        MENU_MANIFEST_MAGIC: 5, MENU_MANAGE_MANIFEST_MAGIC: 6,
+    }
     if not lines or lines[0] not in versions:
         raise ValueError('Unsupported active mod manifest format')
     manifest_version = versions[lines[0]]
@@ -174,15 +285,32 @@ def read_active_mods_manifest(path):
             raise ValueError(f'Invalid {label} in active mod manifest')
         return int(value)
 
+    def signed_int(value, label):
+        if not re.fullmatch(r'-?[0-9]+', value or ''):
+            raise ValueError(f'Invalid {label} in active mod manifest')
+        parsed = int(value)
+        if abs(parsed) > 1_000_000_000:
+            raise ValueError(f'{label} out of range in active mod manifest')
+        return parsed
+
     session_id = None
     archive_hash = None
     log_path = None
     overlay_mode = 'ARCHIVE'
     mode_seen = False
     native_menu = False
+    profile_name = None
     mods = {}
     resources = {}
     source_paths = {}
+    catalog = []
+    catalog_by_name = {}
+    catalog_ids = set()
+    catalog_file_seen = {}
+    catalog_meta_seen = set()
+    catalog_error_seen = set()
+    available_profiles = {}
+    available_profiles_folded = {}
     for line in lines[1:]:
         if not line:
             continue
@@ -202,9 +330,16 @@ def read_active_mods_manifest(path):
             else:
                 raise ValueError(f'Duplicate or invalid {fields[0]} field in active mod manifest')
         elif fields[0] == 'NATIVE_MENU':
-            if manifest_version != 5 or native_menu or fields != ['NATIVE_MENU', 'MOD_LIST']:
+            if manifest_version < 5 or native_menu or fields != ['NATIVE_MENU', 'MOD_LIST']:
                 raise ValueError('Invalid native menu declaration in active mod manifest')
             native_menu = True
+        elif fields[0] == 'PROFILE':
+            if manifest_version < 6 or profile_name is not None or len(fields) != 2:
+                raise ValueError('Invalid profile declaration in active mod manifest')
+            decoded_profile = decode_text(fields[1], 'profile name')
+            if not decoded_profile or any(ord(character) < 32 for character in decoded_profile):
+                raise ValueError('Invalid profile name in active mod manifest')
+            profile_name = decoded_profile
         elif fields[0] == 'MOD':
             if len(fields) != 4:
                 raise ValueError('Malformed mod row in active mod manifest')
@@ -237,11 +372,100 @@ def read_active_mods_manifest(path):
                 raise ValueError('Dynamic resource row is missing its source path')
             if source_relative:
                 source_paths[relative] = source_relative
+        elif fields[0] == 'CATALOG':
+            if manifest_version < 6 or len(fields) != 9:
+                raise ValueError('Malformed catalog row in active mod manifest')
+            cat_id = decode_text(fields[1], 'catalog mod ID')
+            cat_name = decode_text(fields[2], 'catalog mod name')
+            if (not cat_id or not _valid_mod_folder_name(cat_name) or
+                    fields[3] not in {'0', '1'} or fields[4] not in {'0', '1'}):
+                raise ValueError('Invalid catalog mod fields in active mod manifest')
+            order_index = count(fields[5], 'catalog order index')
+            if order_index != len(catalog):
+                raise ValueError('Non-sequential catalog order index in active mod manifest')
+            cat_priority = signed_int(fields[6], 'catalog priority')
+            total_files = count(fields[7], 'catalog file count')
+            cat_overrides = count(fields[8], 'catalog override count')
+            name_key = cat_name.casefold()
+            id_key = cat_id.casefold()
+            if name_key in catalog_by_name or id_key in catalog_ids:
+                raise ValueError('Duplicate mod identity in active mod catalog')
+            entry = {
+                'id': cat_id, 'name': cat_name,
+                'enabled': fields[3] == '1', 'in_profile': fields[4] == '1',
+                'order_index': order_index, 'priority': cat_priority,
+                'total_files': total_files, 'overrides': cat_overrides,
+                'files': [], 'display_name': '', 'version': '', 'author': '',
+                'description': '', 'validation_error': '',
+            }
+            catalog.append(entry)
+            catalog_by_name[name_key] = entry
+            catalog_ids.add(id_key)
+            catalog_file_seen[name_key] = set()
+        elif fields[0] == 'CATALOG_FILE':
+            if manifest_version < 6 or len(fields) != 3:
+                raise ValueError('Malformed catalog file row in active mod manifest')
+            cat_name = decode_text(fields[1], 'catalog file mod name')
+            rel = decode_text(fields[2], 'catalog file path')
+            name_key = cat_name.casefold()
+            entry = catalog_by_name.get(name_key)
+            if (entry is None or entry['name'] != cat_name or
+                    not _valid_relative_path(rel) or '\\' in rel or rel.endswith('/')):
+                raise ValueError('Invalid catalog file reference in active mod manifest')
+            rel_key = rel.casefold()
+            if rel_key in catalog_file_seen[name_key]:
+                raise ValueError('Duplicate catalog file path in active mod manifest')
+            catalog_file_seen[name_key].add(rel_key)
+            entry['files'].append(rel)
+        elif fields[0] == 'CATALOG_META':
+            if manifest_version < 6 or len(fields) != 6:
+                raise ValueError('Malformed catalog metadata row in active mod manifest')
+            cat_name = decode_text(fields[1], 'catalog metadata mod name')
+            name_key = cat_name.casefold()
+            entry = catalog_by_name.get(name_key)
+            if entry is None or entry['name'] != cat_name or name_key in catalog_meta_seen:
+                raise ValueError('Invalid or duplicate catalog metadata row in active mod manifest')
+            catalog_meta_seen.add(name_key)
+            decoded_meta = [decode_text(value, 'catalog metadata field') if value else '' for value in fields[2:6]]
+            if any(len(text) > 512 or any(ord(c) < 32 for c in text) for text in decoded_meta):
+                raise ValueError('Invalid catalog metadata text in active mod manifest')
+            entry['display_name'], entry['version'], entry['author'], entry['description'] = decoded_meta
+        elif fields[0] == 'CATALOG_ERROR':
+            if manifest_version < 6 or len(fields) != 3:
+                raise ValueError('Malformed catalog error row in active mod manifest')
+            cat_name = decode_text(fields[1], 'catalog error mod name')
+            name_key = cat_name.casefold()
+            entry = catalog_by_name.get(name_key)
+            if entry is None or entry['name'] != cat_name or name_key in catalog_error_seen:
+                raise ValueError('Invalid or duplicate catalog error row in active mod manifest')
+            error_text = decode_text(fields[2], 'catalog error text')
+            if not error_text or len(error_text) > 512 or any(ord(c) < 32 for c in error_text):
+                raise ValueError('Invalid catalog error message in active mod manifest')
+            catalog_error_seen.add(name_key)
+            entry['validation_error'] = error_text
+        elif fields[0] == 'AVAILABLE_PROFILE':
+            if manifest_version < 6 or len(fields) != 2:
+                raise ValueError('Malformed available profile row in active mod manifest')
+            prof_name = decode_text(fields[1], 'available profile name')
+            prof_key = prof_name.casefold()
+            if not prof_name or any(ord(c) < 32 for c in prof_name) or prof_key in available_profiles_folded:
+                raise ValueError('Invalid or duplicate available profile in active mod manifest')
+            available_profiles_folded[prof_key] = prof_name
+            available_profiles[prof_name] = []
+        elif fields[0] == 'AVAILABLE_PROFILE_MOD':
+            if manifest_version < 6 or len(fields) != 3:
+                raise ValueError('Malformed available profile mod row in active mod manifest')
+            prof_name = decode_text(fields[1], 'available profile name')
+            mod_name = decode_text(fields[2], 'available profile mod name')
+            canonical_prof = available_profiles_folded.get(prof_name.casefold())
+            if canonical_prof != prof_name or not _valid_mod_folder_name(mod_name):
+                raise ValueError('Invalid available profile mod entry in active mod manifest')
+            available_profiles[prof_name].append(mod_name)
         else:
             raise ValueError(f'Unknown row in active mod manifest: {fields[0]}')
 
     if (session_id is None or archive_hash is None or log_path is None or
-            (manifest_version >= 4 and not mode_seen) or (manifest_version == 5 and not native_menu)):
+            (manifest_version >= 4 and not mode_seen) or (manifest_version >= 5 and not native_menu)):
         raise ValueError('Active mod manifest is incomplete')
     if overlay_mode == 'DYNAMIC' and len(source_paths) != len(resources):
         raise ValueError('Every dynamic resource must have exactly one mod source path')
@@ -255,17 +479,151 @@ def read_active_mods_manifest(path):
         actual_counts[mod_id.casefold()] += 1
     if any(mod['overrides'] != actual_counts[key] for key, mod in mods.items()):
         raise ValueError('Mod override counts do not match manifest resource rows')
+    if manifest_version >= 6:
+        for entry in catalog:
+            if len(entry['files']) != entry['total_files']:
+                raise ValueError('Catalog file counts do not match CATALOG_FILE rows')
+        for mod in mods.values():
+            entry = catalog_by_name.get(mod['name'].casefold())
+            if entry is None or entry['name'] != mod['name'] or entry['id'] != mod['id'] or entry['overrides'] != mod['overrides']:
+                raise ValueError('Active mod row does not match catalog in active mod manifest')
     return {
         'session_id': session_id,
         'archive_sha256': archive_hash,
         'overlay_mode': overlay_mode,
         'native_menu': native_menu,
+        'profile': profile_name,
         'log_path': log_path,
         'mods': {row['name']: row['id'] for row in mods.values()},
         'resources': {relative: (name, mod_id, sha256)
                       for relative, mod_id, name, sha256 in resources.values()},
         'source_paths': source_paths,
+        'catalog': catalog,
+        'available_profiles': available_profiles,
     }
+
+
+def read_pending_mod_config(path, *, session_id=None, pid=None):
+    """Read and validate pending load-order changes saved by the in-game MODS panel."""
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('Pending mod config must be a regular file')
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError('Pending mod config exceeds 1 MiB')
+    try:
+        lines = path.read_text(encoding='ascii').splitlines()
+    except (OSError, UnicodeError) as error:
+        raise ValueError(f'Could not read pending mod config: {error}') from error
+    if not lines or lines[0] != PENDING_CONFIG_MAGIC:
+        raise ValueError('Unsupported pending mod config format')
+
+    parsed_session = None
+    parsed_pid = None
+    action = None
+    overlay_mode = None
+    profile_seen = False
+    profile_name = None
+    entries = []
+    seen = set()
+    for line in lines[1:]:
+        if not line:
+            continue
+        fields = line.split('\t')
+        kind = fields[0]
+        if kind == 'SESSION':
+            if len(fields) != 2 or parsed_session is not None or not _valid_session_id(fields[1]):
+                raise ValueError('Invalid SESSION field in pending mod config')
+            parsed_session = fields[1]
+        elif kind == 'PID':
+            if len(fields) != 2 or parsed_pid is not None or not fields[1].isdecimal():
+                raise ValueError('Invalid PID field in pending mod config')
+            value = int(fields[1])
+            if value <= 0 or value > 0xFFFFFFFF:
+                raise ValueError('PID out of range in pending mod config')
+            parsed_pid = value
+        elif kind == 'ACTION':
+            if len(fields) != 2 or action is not None or fields[1] not in {'SAVE', 'APPLY_AND_RESTART'}:
+                raise ValueError('Invalid ACTION field in pending mod config')
+            action = fields[1]
+        elif kind == 'MODE':
+            if len(fields) != 2 or overlay_mode is not None or fields[1] not in {'ARCHIVE', 'DYNAMIC'}:
+                raise ValueError('Invalid MODE field in pending mod config')
+            overlay_mode = fields[1]
+        elif kind == 'PROFILE':
+            if len(fields) != 2 or profile_seen:
+                raise ValueError('Invalid PROFILE field in pending mod config')
+            profile_seen = True
+            if fields[1]:
+                if not re.fullmatch(r'(?:[0-9A-Fa-f]{2})+', fields[1]):
+                    raise ValueError('Invalid encoded profile name in pending mod config')
+                try:
+                    decoded_profile = bytes.fromhex(fields[1]).decode('utf-8')
+                except UnicodeError as error:
+                    raise ValueError('Invalid UTF-8 profile name in pending mod config') from error
+                if not decoded_profile or any(ord(character) < 32 for character in decoded_profile):
+                    raise ValueError('Invalid profile name in pending mod config')
+                profile_name = decoded_profile
+            else:
+                profile_name = ''
+        elif kind == 'MOD':
+            if len(fields) != 3 or fields[2] not in {'0', '1'}:
+                raise ValueError('Invalid MOD row in pending mod config')
+            if not re.fullmatch(r'(?:[0-9A-Fa-f]{2})+', fields[1]):
+                raise ValueError('Invalid encoded mod name in pending mod config')
+            try:
+                name = bytes.fromhex(fields[1]).decode('utf-8')
+            except UnicodeError as error:
+                raise ValueError('Invalid UTF-8 mod name in pending mod config') from error
+            if not _valid_mod_folder_name(name):
+                raise ValueError(f'Unsafe mod name in pending mod config: {name!r}')
+            key = name.casefold()
+            if key in seen:
+                raise ValueError(f'Duplicate mod in pending mod config: {name}')
+            seen.add(key)
+            entries.append({'name': name, 'enabled': fields[2] == '1'})
+        else:
+            raise ValueError(f'Unknown row in pending mod config: {kind}')
+
+    if parsed_session is None or parsed_pid is None or action is None:
+        raise ValueError('Pending mod config is incomplete')
+    if session_id is not None and parsed_session != session_id:
+        raise ValueError('Pending mod config belongs to a different session')
+    if pid is not None and parsed_pid != pid:
+        raise ValueError('Pending mod config belongs to a different process')
+    return {
+        'session_id': parsed_session,
+        'pid': parsed_pid,
+        'action': action,
+        'overlay_mode': overlay_mode,
+        'profile': profile_name if profile_seen else None,
+        'mods': entries,
+    }
+
+
+def find_pending_mod_config(directory, session_id, pid=None):
+    """Find the newest valid pending mod configuration file for this session."""
+    folder = Path(directory)
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    candidates = []
+    for path in folder.glob('pending-config.*.tsv'):
+        match = re.fullmatch(r'pending-config\.(\d+)\.tsv', path.name)
+        if not match or path.is_symlink() or not path.is_file():
+            continue
+        file_pid = int(match.group(1))
+        if pid is not None and file_pid != pid:
+            continue
+        try:
+            mtime = path.stat().st_mtime_ns
+        except OSError:
+            continue
+        candidates.append((mtime, file_pid, path))
+    for _mtime, file_pid, path in sorted(candidates, reverse=True):
+        try:
+            return read_pending_mod_config(path, session_id=session_id, pid=file_pid)
+        except ValueError as error:
+            LOG.warning('Ignoring invalid pending mod config %s: %s', path.name, error)
+    return None
 
 
 def resource_api_status_path(path, pid):
@@ -726,6 +1084,10 @@ def remove_active_mods(path):
     paths.extend(
         candidate for candidate in path.parent.glob('hook-status.*.tsv')
         if re.fullmatch(r'hook-status\.\d+\.tsv', candidate.name)
+    )
+    paths.extend(
+        candidate for candidate in path.parent.glob('pending-config.*.tsv')
+        if re.fullmatch(r'pending-config\.\d+\.tsv', candidate.name)
     )
     for target in paths:
         if target.is_symlink():

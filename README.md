@@ -2,11 +2,22 @@
 
 ## Description
 
-DirtTown ModLoader lets you install resource-replacement mods for **Dirt Town Demo**. It applies files from your `mods/` folders to the game's `data.pack` (or supplies them dynamically at load time with `--dynamic-overlay`), starts the game through Steam, and restores the original archive after the game closes. The current release is **0.8.1**.
+DirtTown ModLoader lets you install resource-replacement mods for **Dirt Town Demo**. It supplies mod files directly at load time with Dynamic Overlay on the supported game build (or applies them to `data.pack` in Archive Mode with `--archive-mode`), starts the game through Steam, and restores the original archive after the game closes. The current release is **0.8.2**.
 
 [Download the latest release](https://github.com/masterknack/DirtTown-ModLoader/releases/latest)
 
 See the [changelog](CHANGELOG.md) for changes and fixes by version.
+
+## Screenshots
+
+### In-game native MODS panel (Load Order & Diagnostics)
+![In-game native MODS panel](images/game_mod.png)
+
+### Modded vehicle loaded in-game (custom dozer blade & TOML override)
+![Modded vehicle in Dirt Town Demo](images/ingame_mod.png)
+
+### Colorized CLI launcher & live hook handshake
+![DirtTown ModLoader console output](images/console.png)
 
 ## Features
 
@@ -17,11 +28,12 @@ See the [changelog](CHANGELOG.md) for changes and fixes by version.
 - Verify the activated archive and every winning mod resource before asking Steam to start the game.
 - Export a combined per-mod and per-resource report with archive, hook, read, and parser-diagnostic status.
 - Track live resource reads and matching parser diagnostics through the game's internal resource API; query them with `--runtime-status`.
-- Enable or disable mods from the command line, and create profiles without hand-editing TOML files.
+- Enable, disable, reorder (`--set-order`), or install mods from ZIP archives (`--install-mod`) from the command line, and create profiles without hand-editing TOML files.
 - Warn when `data.pack` differs from the last accepted fingerprint, which may indicate a game update.
 - Replace existing text and binary resources, including TOML, mesh, image, font, and sound files.
 - Resolve conflicts between mods with configurable priorities.
-- Show a native **MODS** button beside **Quit** in the game's main menu that opens an in-game Dear ImGui tracking panel listing active mods, replaced files, live read results, and parser diagnostics.
+- Show a native **MODS** button beside **Quit** in the game's main menu that opens an in-game Dear ImGui panel with a **Load Order** manager (toggle mods ON/OFF, reorder priority, inspect mod metadata and files, switch profiles and overlay mode, preview conflicts, **Save**, and **Apply & Restart** with automatic rollback on invalid relaunches) and a **Diagnostics** tab showing live read results and parser diagnostics.
+- Use ANSI colorized CLI output on interactive terminals (with `--no-color` and `NO_COLOR` opt-out; log files remain plain text).
 - Filter the in-game resource list by read errors, unused resources, and successful reads; scroll natively through large lists.
 - Launch the game through Steam and restore the original `data.pack` after a normal session.
 - Build a modded archive for inspection without launching the game or replacing the original.
@@ -34,8 +46,7 @@ See the [changelog](CHANGELOG.md) for changes and fixes by version.
 - `hook_bridge.py` injects the DLL and validates its session-bound, per-resource status API.
 - `hook/` contains the 64-bit x64 hook DLL implementing the native in-game **MODS** menu panel, dynamic resource overrides, and reverse-engineered resource/parser diagnostics.
 - `pack_digp.py` and `unpack_digp.py` implement the DIGP archive tools used for packing, extraction, and validation.
-- `tools/` contains optional Blender and command-line utilities for supported static DIGM v2 meshes. See [`tools/README.md`](tools/README.md) for installation and format limits.
-- `tests/` contains the Python regression suite for archive handling, mod resolution, monitoring, and the resource API.
+- `tests/` contains the Python and C++ regression suites for archive handling, mod resolution, load order, monitoring, and the resource API.
 
 ## Requirements
 
@@ -84,11 +95,17 @@ If two mods replace the same file, the one with the higher priority wins. Add `m
 ```toml
 [mod]
 id = "better-truck"
+name = "Better Truck"
+version = "1.0"
+author = "Patryk"
+description = "Improved truck torque and suspension."
 enabled = true
 priority = 100
 ```
 
-`id` is optional and gives a mod a stable identifier in runtime reports. If omitted, the folder name is used. IDs must be unique among installed mods. The default priority is `0`; negative integers are allowed. If priorities are equal, the mod folder name that comes later alphabetically wins. A mod without `mod.toml` is enabled by default.
+`id`, `name`, `version`, `author`, and `description` are optional. `id` gives a mod a stable identifier in runtime reports (defaulting to the folder name) and must be unique among installed mods; `name`, `version`, `author`, and `description` appear on the mod card in the in-game **MODS** panel and in `--check-mods`. The default priority is `0`; negative integers are allowed. If priorities are equal, the mod folder name that comes later alphabetically wins. A mod without `mod.toml` is enabled by default.
+
+When you save changes from the in-game **MODS** panel (or create `modloader/load-order.toml`), that central file overrides the `enabled` and `priority` defaults from individual `mod.toml` manifests so updating a mod folder does not overwrite your load order. Mods in `modloader/load-order.toml` are listed from highest priority (wins conflicts) to lowest priority; newly installed mods not yet listed fall back to their `mod.toml` defaults. CLI `--enable-mod` and `--disable-mod` keep `modloader/load-order.toml` in sync when it exists.
 
 ### Profiles (optional)
 
@@ -108,14 +125,16 @@ Create a profile from existing mod folders without writing TOML by hand:
 .\modloader_dt.exe --list-profiles
 ```
 
-Toggle a mod from the command line. Other manifest fields and comments are preserved:
+Toggle or reorder mods, or install a mod directly from a ZIP archive, from the command line:
 
 ```powershell
 .\modloader_dt.exe --disable-mod BetterTruck
 .\modloader_dt.exe --enable-mod BetterTruck
+.\modloader_dt.exe --set-order BetterDozer BetterTruck
+.\modloader_dt.exe --install-mod .\BetterTruck.zip
 ```
 
-These commands refuse to change mod files while the game is running or a recovery session is pending.
+These commands refuse to change mod files while the game is running or a recovery session is pending. `--install-mod` validates ZIP paths, checks that every resource exists in `data.pack` and parses valid TOML, and refuses to overwrite an existing mod folder.
 
 ## Check and launch mods
 
@@ -137,10 +156,11 @@ The result is saved as `modloader/data.modded.pack`. To play with the archive wo
 
 ### Dynamic resource overlay (no `data.pack` replacement)
 
-To supply existing resource paths directly from enabled mod folders when the game opens them, run:
+To supply existing resource paths directly from enabled mod folders when the game opens them, ModLoader automatically selects **Dynamic Overlay** when the included hook DLL is present and the game executable matches the supported build (falling back safely to Archive Mode otherwise). You can also force a mode from the command line or switch modes inside the in-game **MODS** panel:
 
 ```powershell
 .\modloader_dt.exe --dynamic-overlay
+.\modloader_dt.exe --archive-mode
 ```
 
 The loader resolves mod priority/conflicts and checks each winning source hash. For a tracked exact path, the in-game hook calls the normal archive loader, then replaces its returned byte buffer with the mod file before returning to the game. Other paths continue through `data.pack`. If a source is missing, has changed since activation, or cannot be copied into the game's buffer, the hook reports a fallback and preserves the successful archive result when available. This mode requires the included hook DLL and the supported game executable build listed in [the hook notes](hook/README.md); it fails closed for unverified builds. The loader does not write a modded archive or replace `data.pack` in this mode.
@@ -151,7 +171,12 @@ The source file is hash-checked again when requested. Editing it during a sessio
 
 On the supported Dirt Town Demo build, ModLoader enables a native **MODS** button beside **Quit** in the main menu by default (pass `--no-native-menu` to disable it). Clicking **MODS** (or pressing **Ctrl+F10** in the main menu) opens the native **MODS** panel directly inside the game's own UI — styled like the game's Settings panel, with no separate floating Windows badge or popup window. Close the panel with its **close** button, **Esc**, **Ctrl+F10**, or by clicking **MODS** again. Each press of **MODS** records `UI_BUTTON_PRESSED` in the session log; use `--runtime-status` for the live count or `--mod-report` for the saved result.
 
-When the included hook DLL is available, it confirms its session and PID to ModLoader before the launcher records the hook as ready. The native **MODS** panel displays every enabled mod selected by the current profile (including mods with zero winning replacements), gives each mod its own aggregate status, and lists every winning replaced path beneath it so mods such as BetterDozer and BetterTruck are tracked independently. If the hook DLL is missing or the game executable has changed to an unsupported build, archive launches safely fall back without crashing and keep archive verification active.
+When the included hook DLL is available, it confirms its session and PID to ModLoader before the launcher records the hook as ready. The native **MODS** panel has two tabs:
+
+- **Load Order**: lists every installed mod folder (including disabled, out-of-profile, and invalid mods) from highest priority to lowest priority. Toggle mods **enabled/disabled** (or use **enable all** / **disable all**), reorder priority with **up/down**, expand **files (N)** to inspect active vs overridden paths, cycle profiles (`profile: ...`) and **mode: dynamic / archive**, review live conflict-winner previews, then click **save** (applies on next restart) or **apply & restart** (cleanly exits the game, updates `modloader/load-order.toml` including `active_profile` and `overlay_mode`, and automatically relaunches with automatic rollback if a relaunch fails validation). If you close the panel with unsaved edits, the main menu button shows **`mods*`** as a reminder.
+- **Diagnostics**: displays every active mod selected by the current profile, per-mod aggregate counts, and every winning replaced path with live read status, latest runtime events, and parser diagnostics.
+
+If the hook DLL is missing or the game executable has changed to an unsupported build, archive launches safely fall back without crashing and keep archive verification active.
 
 In archive mode, ModLoader reads the activated archive again and verifies its SHA-256 and the decoded SHA-256 of every winning override. In dynamic mode, the list shows the selected mods and winning resource sources without placing them in `data.pack`; the archive hash remains the baseline. The runtime event identifies which source actually supplied each requested path.
 

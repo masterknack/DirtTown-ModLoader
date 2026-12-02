@@ -22,7 +22,6 @@ REQUIRED_ENTRIES = {
     "src/modloader.py",
     "src/hook_bridge.py",
     "src/hook/dirt_town_mod_overlay.cpp",
-    "src/tools/README.md",
 }
 
 

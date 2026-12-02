@@ -1,18 +1,19 @@
 """DirtTown ModLoader: resource replacement and Steam session manager. Python 3.11+."""
-import shutil, argparse, logging, os, re, struct, tempfile, tomllib, sys, hashlib, json, uuid
+import shutil, argparse, logging, os, re, struct, tempfile, time, tomllib, sys, hashlib, json, uuid, zipfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from pack_digp import encode, validate, write_payload, build as pack_directory
 from unpack_digp import entries, decode, payload_chunks
 from monitor import DEFAULT_STARTUP_TIMEOUT, matching_process_state, supervise, snapshot, stamp
-from hook_bridge import (HOOK_DLL, MANIFEST_NAME, RESOURCE_API_NAME, hook_ready,
+from hook_bridge import (HOOK_DLL, MANIFEST_NAME, RESOURCE_API_NAME,
+                         find_pending_mod_config, hook_ready,
                          read_active_mods_manifest, read_resource_api_status,
                          remove_active_mods, resource_api_status_path,
                          start_hook_watcher, write_active_mods)
 
 LOG = logging.getLogger('modloader')
-VERSION = '0.8.1'
+VERSION = '0.8.2'
 MOD_DIR = 'modloader'
 BACKUP = 'data.pack.original'
 STAGED = 'data.pack.staged'
@@ -23,10 +24,122 @@ LEGACY_STAGED = 'data.pack.modloader-staged'
 LEGACY_STATE = 'data.pack.modloader-state.json'
 LEGACY_LOCK = 'modloader.lock'
 ARCHIVE_BASELINE = 'game-archive.json'
+LOAD_ORDER_FILE = 'load-order.toml'
+DEFAULT_RESTART_DELAY = 2.0
+SUPPORTED_HOOK_GAME_SHA256 = 'd8fddd701778b9c4e19ffeedc68243d49bac983c87e6900cc6d14f6997c0e898'
 PROFILE_DIR = 'profiles'
 REPORT_DIR = 'reports'
 REPORT_NAME = 'mod-report-latest.json'
 MOD_ID_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
+
+_ANSI_RESET = '\x1b[0m'
+_ANSI_DIM = '\x1b[90m'
+_ANSI_CYAN = '\x1b[36m'
+_ANSI_BRIGHT_CYAN = '\x1b[96m'
+_ANSI_GREEN = '\x1b[92m'
+_ANSI_YELLOW = '\x1b[93m'
+_ANSI_RED = '\x1b[91m'
+_ANSI_MAGENTA = '\x1b[95m'
+_ANSI_BOLD = '\x1b[1m'
+_CLI_TOKEN_PATTERN = re.compile(
+    r'(?P<err>\b(?:READ_ERROR|ERROR_REPORTED|HOOK_FAILED|UNSUPPORTED_BUILD|INVALID)\b|fatal:)'
+    r'|(?P<ok>\b(?:READ_OK|OVERRIDDEN|ACTIVE|READY|VERIFIED_PRESENT|enabled|active)\b)'
+    r'|(?P<warn>\b(?:READ_OK_WITH_ERRORS|NOT_ACCESSED|FALLBACK|disabled|not in profile|Conflict winner|Conflict)\b)'
+    r'|(?P<accent>#\d+\b|\bv\d+\.\d+\.\d+\b|\b(?:DYNAMIC|ARCHIVE)\b|\b(?:load-order\.toml|mod\.toml|data\.pack)\b|\bsha256=[0-9a-f]{8,64}\b)'
+)
+
+
+def _enable_windows_ansi():
+    if os.name != 'nt':
+        return True
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        enabled_any = False
+        for handle_id in (-11, -12):  # STD_OUTPUT_HANDLE, STD_ERROR_HANDLE
+            handle = kernel32.GetStdHandle(handle_id)
+            if not handle or handle == ctypes.c_void_p(-1).value:
+                continue
+            mode = ctypes.c_uint32()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                if mode.value & 0x0004:
+                    enabled_any = True
+                elif kernel32.SetConsoleMode(handle, mode.value | 0x0004):
+                    enabled_any = True
+        return enabled_any
+    except Exception:
+        return False
+
+
+def _should_use_color(stream, no_color=False):
+    if no_color or os.environ.get('NO_COLOR'):
+        return False
+    if os.environ.get('FORCE_COLOR'):
+        _enable_windows_ansi()
+        return True
+    try:
+        is_tty = bool(stream and stream.isatty())
+    except Exception:
+        is_tty = False
+    if not is_tty:
+        return False
+    if os.name == 'nt':
+        return _enable_windows_ansi() or bool(os.environ.get('WT_SESSION') or os.environ.get('ANSICON'))
+    return os.environ.get('TERM', '').lower() != 'dumb'
+
+
+def highlight_cli_text(text):
+    """Apply lightweight ANSI syntax highlighting to console log messages."""
+    def replace(match):
+        token = match.group(0)
+        if match.group('err'):
+            return f'{_ANSI_BOLD}{_ANSI_RED}{token}{_ANSI_RESET}'
+        if match.group('ok'):
+            return f'{_ANSI_GREEN}{token}{_ANSI_RESET}'
+        if match.group('warn'):
+            return f'{_ANSI_YELLOW}{token}{_ANSI_RESET}'
+        if match.group('accent'):
+            color = _ANSI_MAGENTA if token.startswith('sha256=') else _ANSI_BRIGHT_CYAN
+            return f'{color}{token}{_ANSI_RESET}'
+        return token
+    return _CLI_TOKEN_PATTERN.sub(replace, text)
+
+
+class ColorLogFormatter(logging.Formatter):
+    _LEVEL_COLORS = {
+        logging.DEBUG: _ANSI_DIM,
+        logging.INFO: _ANSI_CYAN,
+        logging.WARNING: _ANSI_YELLOW,
+        logging.ERROR: f'{_ANSI_BOLD}{_ANSI_RED}',
+        logging.CRITICAL: f'{_ANSI_BOLD}{_ANSI_RED}',
+    }
+
+    def __init__(self, use_color=False):
+        super().__init__('%(asctime)s [%(levelname)s] %(message)s', datefmt='%H:%M:%S')
+        self.use_color = bool(use_color)
+
+    def format(self, record):
+        if not self.use_color:
+            return super().format(record)
+        timestamp = f'{_ANSI_DIM}{self.formatTime(record, self.datefmt)}{_ANSI_RESET}'
+        level_color = self._LEVEL_COLORS.get(record.levelno, '')
+        level = f'{level_color}[{record.levelname}]{_ANSI_RESET}'
+        message = highlight_cli_text(record.getMessage())
+        if record.exc_info:
+            exc_text = self.formatException(record.exc_info)
+            message = f'{message}\n{_ANSI_RED}{exc_text}{_ANSI_RESET}'
+        return f'{timestamp} {level} {message}'
+
+
+def _configure_console_logging(no_color=False):
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(ColorLogFormatter(use_color=_should_use_color(sys.stdout, no_color=no_color)))
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    for existing in list(root_logger.handlers):
+        root_logger.removeHandler(existing)
+    root_logger.addHandler(handler)
+    return handler
 
 def mod_dir(root):
     path = root / MOD_DIR
@@ -349,6 +462,336 @@ def _set_enabled_manifest_text(text, enabled):
     suffix = '' if not text or text.endswith(('\n', '\r')) else newline
     return text + suffix + f'[mod]{newline}enabled = {str(enabled).lower()}{newline}'
 
+_UNSET = object()
+MAX_ZIP_INSTALL_FILES = 5000
+MAX_ZIP_INSTALL_BYTES = 512 * 1024 * 1024
+
+
+def load_order_path(root):
+    return mod_dir(root) / LOAD_ORDER_FILE
+
+
+def read_load_order_config(root):
+    """Read central modloader/load-order.toml (mods list + optional overlay_mode and active_profile)."""
+    folder = root / MOD_DIR
+    if folder.is_symlink():
+        raise ValueError('modloader directory must not be a symlink')
+    path = folder / LOAD_ORDER_FILE
+    if path.is_symlink():
+        raise ValueError(f'Load order file must not be a symlink: {path}')
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise ValueError(f'Load order path must be a regular file: {path}')
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError(f'Load order file exceeds 1 MiB: {path}')
+    document = tomllib.loads(path.read_text(encoding='utf-8-sig'))
+    header = document.get('load_order')
+    if not isinstance(header, dict) or type(header.get('version')) is not int or header.get('version') != 1:
+        raise ValueError(f'Invalid [load_order] header in {path}; expected version = 1')
+    overlay_mode = header.get('overlay_mode')
+    if overlay_mode is not None and overlay_mode not in {'ARCHIVE', 'DYNAMIC'}:
+        raise ValueError(f'Invalid overlay_mode in {path}; expected ARCHIVE or DYNAMIC')
+    active_profile = header.get('active_profile')
+    if active_profile is not None:
+        if not isinstance(active_profile, str):
+            raise ValueError(f'Invalid active_profile in {path}; expected a string')
+        active_profile = _profile_name(active_profile) if active_profile else None
+    raw_mods = document.get('mods', [])
+    if not isinstance(raw_mods, list):
+        raise ValueError(f'Invalid [[mods]] table list in {path}')
+    entries_list = []
+    seen = set()
+    for item in raw_mods:
+        if not isinstance(item, dict):
+            raise ValueError(f'Each [[mods]] entry in {path} must be a table')
+        name = item.get('name')
+        enabled = item.get('enabled')
+        if not isinstance(name, str) or not name or '/' in name or '\\' in name or ':' in name or name in {'.', '..'}:
+            raise ValueError(f'Invalid mod folder name in {path}: {name!r}')
+        validate(name)
+        if type(enabled) is not bool:
+            raise ValueError(f'Invalid enabled value for {name} in {path}; expected true or false')
+        folded = name.casefold()
+        if folded in seen:
+            raise ValueError(f'Duplicate mod entry in {path}: {name}')
+        seen.add(folded)
+        entries_list.append({'name': name, 'enabled': enabled})
+    return {'mods': entries_list, 'overlay_mode': overlay_mode, 'active_profile': active_profile}
+
+
+def read_load_order(root):
+    """Read central modloader/load-order.toml mod list if present (highest priority first)."""
+    config = read_load_order_config(root)
+    return config['mods'] if config is not None else None
+
+
+def _snapshot_load_order_bytes(root):
+    path = root / MOD_DIR / LOAD_ORDER_FILE
+    if path.is_symlink() or not path.is_file():
+        return None
+    return path.read_bytes()
+
+
+def _restore_load_order_bytes(root, previous_bytes):
+    path = load_order_path(root)
+    if previous_bytes is None:
+        if path.exists() and not path.is_symlink() and path.is_file():
+            path.unlink()
+    else:
+        _atomic_write(path, previous_bytes)
+
+
+def save_load_order(root, entries_list, overlay_mode=None, active_profile=_UNSET):
+    """Atomically write central modloader/load-order.toml (highest priority first)."""
+    if overlay_mode is not None and overlay_mode not in {'ARCHIVE', 'DYNAMIC'}:
+        raise ValueError('overlay_mode must be ARCHIVE or DYNAMIC')
+    if active_profile is not _UNSET and active_profile not in (None, ''):
+        if not isinstance(active_profile, str):
+            raise ValueError('active_profile must be a string or None')
+        active_profile = _profile_name(active_profile)
+    existing = None
+    if overlay_mode is None or active_profile is _UNSET:
+        try:
+            existing = read_load_order_config(root)
+        except (OSError, ValueError):
+            existing = None
+    if overlay_mode is None and existing is not None:
+        overlay_mode = existing.get('overlay_mode')
+    if active_profile is _UNSET:
+        active_profile = existing.get('active_profile') if existing is not None else None
+    elif active_profile == '':
+        active_profile = None
+    normalized = []
+    seen = set()
+    for item in entries_list:
+        if not isinstance(item, dict):
+            raise ValueError('Load order entries must be dictionaries')
+        name = item.get('name')
+        enabled = item.get('enabled')
+        if not isinstance(name, str) or not name or '/' in name or '\\' in name or ':' in name or name in {'.', '..'}:
+            raise ValueError(f'Invalid mod folder name in load order: {name!r}')
+        validate(name)
+        if type(enabled) is not bool:
+            raise ValueError(f'Invalid enabled value for {name} in load order; expected true or false')
+        folded = name.casefold()
+        if folded in seen:
+            raise ValueError(f'Duplicate mod in load order: {name}')
+        seen.add(folded)
+        normalized.append({'name': name, 'enabled': enabled})
+    lines = [
+        '# Managed by DirtTown ModLoader.',
+        '# Mods are listed from highest priority (wins conflicts) to lowest priority.',
+        '[load_order]',
+        'version = 1',
+    ]
+    if overlay_mode in {'ARCHIVE', 'DYNAMIC'}:
+        lines.append(f'overlay_mode = {json.dumps(overlay_mode)}')
+    if active_profile:
+        lines.append(f'active_profile = {json.dumps(active_profile)}')
+    for entry in normalized:
+        lines.extend([
+            '',
+            '[[mods]]',
+            f'name = {json.dumps(entry["name"], ensure_ascii=False)}',
+            f'enabled = {"true" if entry["enabled"] else "false"}',
+        ])
+    text = '\n'.join(lines) + '\n'
+    tomllib.loads(text)
+    destination = load_order_path(root)
+    _atomic_write(destination, text.encode('utf-8'))
+    return destination
+
+
+def _resolve_default_profile(root, explicit_profile=None):
+    if explicit_profile is not None:
+        return explicit_profile
+    try:
+        cfg = read_load_order_config(root)
+    except (OSError, ValueError):
+        return None
+    saved = cfg.get('active_profile') if cfg is not None else None
+    if not saved:
+        return None
+    try:
+        read_profile(root, saved)
+        return saved
+    except (OSError, ValueError) as error:
+        LOG.warning('Saved active_profile %r is unavailable (%s); falling back to all mods', saved, error)
+        return None
+
+
+def set_load_order_cli(root, ordered_names):
+    """Set mod priority order in modloader/load-order.toml from the command line."""
+    ensure_game_stopped(root)
+    if has_recovery_artifacts(root):
+        raise RuntimeError('Recover the previous session before changing mod load order')
+    if not ordered_names:
+        raise ValueError('Provide at least one mod folder name for --set-order')
+    mods_folder = root / 'mods'
+    if mods_folder.is_symlink():
+        raise ValueError('mods must not be a symlink')
+    if not mods_folder.is_dir():
+        raise FileNotFoundError(f'Mods directory not found: {mods_folder}')
+
+    archive = root / 'data.pack'
+    archive_names = set()
+    if archive.is_file() and not archive.is_symlink():
+        with archive.open('rb') as src:
+            archive_names = {record[0] for record in entries(src)}
+    _overlay, current_rows, _conflicts = analyze_mods(root, archive_names)
+    current_by_key = {row['name'].casefold(): row for row in current_rows}
+
+    result = []
+    seen = set()
+    for raw_name in ordered_names:
+        mod_path = _safe_mod_folder(root, raw_name)
+        key = mod_path.name.casefold()
+        if key in seen:
+            raise ValueError(f'Duplicate mod in --set-order: {raw_name}')
+        seen.add(key)
+        row = current_by_key.get(key)
+        result.append({'name': mod_path.name, 'enabled': bool(row['enabled']) if row else True})
+    # Keep remaining installed mods below the explicitly ordered ones in their existing relative order.
+    for row in current_rows:
+        key = row['name'].casefold()
+        if key not in seen:
+            seen.add(key)
+            result.append({'name': row['name'], 'enabled': bool(row['enabled'])})
+
+    destination = save_load_order(root, result)
+    LOG.info('Updated load order (%d mods): %s', len(result), destination)
+    for rank, entry in enumerate(result, start=1):
+        LOG.info('#%d %s | %s', rank, entry['name'], 'enabled' if entry['enabled'] else 'disabled')
+    return destination
+
+
+def install_mod_zip(root, archive_path):
+    """Safely validate and extract a mod ZIP package into mods/."""
+    ensure_game_stopped(root)
+    if has_recovery_artifacts(root):
+        raise RuntimeError('Recover the previous session before installing a mod')
+    zip_path = Path(archive_path).expanduser()
+    if zip_path.is_symlink() or not zip_path.is_file():
+        raise FileNotFoundError(f'Mod ZIP file not found or not a regular file: {zip_path}')
+    game_archive = root / 'data.pack'
+    if game_archive.is_symlink() or not game_archive.is_file():
+        raise FileNotFoundError(f'Game archive not found: {game_archive}')
+    with game_archive.open('rb') as src:
+        valid_resources = {record[0] for record in entries(src)}
+
+    mods_folder = root / 'mods'
+    if mods_folder.is_symlink():
+        raise ValueError('mods must not be a symlink')
+    mods_folder.mkdir(exist_ok=True)
+
+    with zipfile.ZipFile(zip_path, 'r') as bundle:
+        infos = bundle.infolist()
+        if len(infos) > MAX_ZIP_INSTALL_FILES:
+            raise ValueError(f'Mod ZIP contains too many entries (limit {MAX_ZIP_INSTALL_FILES})')
+        file_entries = []
+        total_uncompressed = 0
+        for info in infos:
+            raw_name = info.filename.replace('\\', '/')
+            if raw_name.startswith('/') or ':' in raw_name:
+                raise ValueError(f'Unsafe path in mod ZIP: {info.filename!r}')
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise ValueError(f'Symlinks are not allowed in mod ZIP: {info.filename!r}')
+            if info.is_dir() or raw_name.endswith('/'):
+                continue
+            parts = raw_name.split('/')
+            if any(part in ('', '.', '..') for part in parts):
+                raise ValueError(f'Unsafe path traversal in mod ZIP: {info.filename!r}')
+            # Skip common macOS metadata clutter.
+            if parts[0] == '__MACOSX' or parts[-1] == '.DS_Store':
+                continue
+            total_uncompressed += info.file_size
+            if total_uncompressed > MAX_ZIP_INSTALL_BYTES:
+                raise ValueError('Mod ZIP uncompressed size exceeds the 512 MiB safety limit')
+            file_entries.append((info, parts))
+
+        if not file_entries:
+            raise ValueError('Mod ZIP contains no installable files')
+
+        # Detect whether all files share a single top-level mod folder or sit directly at ZIP root.
+        top_segments = {parts[0] for _info, parts in file_entries}
+        has_single_wrapper = (
+            len(top_segments) == 1
+            and all(len(parts) >= 2 for _info, parts in file_entries)
+            and next(iter(top_segments)).casefold() not in {
+                name.split('/', 1)[0].casefold() for name in valid_resources if '/' in name
+            }
+        )
+        if has_single_wrapper:
+            mod_name = next(iter(top_segments))
+            rel_entries = [(info, '/'.join(parts[1:])) for info, parts in file_entries]
+        else:
+            mod_name = re.sub(r'[^A-Za-z0-9_-]+', '_', zip_path.stem).strip('_-') or 'InstalledMod'
+            rel_entries = [(info, '/'.join(parts)) for info, parts in file_entries]
+
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', mod_name):
+            raise ValueError(f'Invalid mod folder name {mod_name!r}; use letters, numbers, _ or - (max 64 chars)')
+        if any(existing.name.casefold() == mod_name.casefold() for existing in mods_folder.iterdir()):
+            raise FileExistsError(f'Mod folder already exists in mods/: {mod_name}')
+
+        seen_rel = set()
+        resource_count = 0
+        default_enabled = True
+        with tempfile.TemporaryDirectory(dir=mods_folder, prefix='.installing-mod-') as temp:
+            staging = Path(temp) / mod_name
+            staging.mkdir()
+            for info, rel in rel_entries:
+                validate(rel)
+                rel_key = rel.casefold()
+                if rel_key in seen_rel:
+                    raise ValueError(f'Duplicate file path in mod ZIP: {rel}')
+                seen_rel.add(rel_key)
+                if rel_key != 'mod.toml' and rel not in valid_resources:
+                    raise ValueError(f'Mod ZIP contains unknown resource not in data.pack: {rel}')
+                target = staging.joinpath(*rel.split('/'))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.open(info, 'r') as src_member, target.open('wb') as dst_file:
+                    written_bytes = 0
+                    while True:
+                        chunk = src_member.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        written_bytes += len(chunk)
+                        if written_bytes > MAX_ZIP_INSTALL_BYTES:
+                            raise ValueError('Mod ZIP entry exceeded safety limit while extracting')
+                        dst_file.write(chunk)
+                if rel_key == 'mod.toml':
+                    cfg = tomllib.loads(target.read_text(encoding='utf-8-sig')).get('mod', {})
+                    if not isinstance(cfg, dict):
+                        raise ValueError('Invalid [mod] table in mod.toml')
+                    if 'id' in cfg and (not isinstance(cfg['id'], str) or not MOD_ID_PATTERN.fullmatch(cfg['id'])):
+                        raise ValueError('Invalid mod id in mod.toml')
+                    if 'enabled' in cfg:
+                        if type(cfg['enabled']) is not bool:
+                            raise ValueError('Invalid enabled value in mod.toml')
+                        default_enabled = cfg['enabled']
+                    if 'priority' in cfg and type(cfg['priority']) is not int:
+                        raise ValueError('Invalid priority value in mod.toml')
+                else:
+                    if rel.lower().endswith('.toml'):
+                        tomllib.loads(target.read_text(encoding='utf-8-sig'))
+                    resource_count += 1
+            if resource_count == 0:
+                raise ValueError('Mod ZIP contains no matching game resource files')
+            destination = mods_folder / mod_name
+            os.rename(staging, destination)
+
+    configured = read_load_order_config(root)
+    if configured is not None:
+        entries_list = list(configured['mods'])
+        if all(item['name'].casefold() != mod_name.casefold() for item in entries_list):
+            entries_list.append({'name': mod_name, 'enabled': default_enabled})
+            save_load_order(root, entries_list)
+    LOG.info('Installed mod %s (%d resource overrides) into %s', mod_name, resource_count, destination)
+    return destination
+
+
 def set_mod_enabled(root, name, enabled):
     ensure_game_stopped(root)
     if has_recovery_artifacts(root): raise RuntimeError('Recover the previous session before changing mod settings')
@@ -366,6 +809,18 @@ def set_mod_enabled(root, name, enabled):
     if tomllib.loads(updated).get('mod', {}).get('enabled') is not enabled:
         raise ValueError(f'Could not update enabled in {manifest}')
     _atomic_write(manifest, updated.encode('utf-8'))
+    configured = read_load_order(root)
+    if configured is not None:
+        matched = False
+        for entry in configured:
+            if entry['name'].casefold() == mod.name.casefold():
+                entry['name'] = mod.name
+                entry['enabled'] = enabled
+                matched = True
+                break
+        if not matched:
+            configured.append({'name': mod.name, 'enabled': enabled})
+        save_load_order(root, configured)
     LOG.info('Mod %s is now %s', mod.name, 'enabled' if enabled else 'disabled')
 
 def create_profile(root, name, mod_names):
@@ -403,12 +858,94 @@ def create_profile(root, name, mod_names):
     LOG.info('Created profile %s (%d selected mods): %s', name, len(selected), destination)
     return destination
 
+def _clean_metadata_field(config, key, max_length):
+    value = config.get(key)
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise ValueError(f'Invalid {key} metadata; expected a string')
+    cleaned = ' '.join(value.replace('\r', ' ').replace('\n', ' ').split())
+    cleaned = ''.join(ch if ord(ch) >= 32 else ' ' for ch in cleaned).strip()
+    return cleaned[:max_length]
+
+
+def _inspect_inactive_mod(mod, names):
+    """Validate and list archive resource paths inside an inactive mod without raising."""
+    files = []
+    first_error = ''
+    manifest = mod / 'mod.toml'
+    try:
+        for p in sorted(mod.rglob('*')):
+            if p.is_symlink():
+                if not first_error:
+                    first_error = f'Symlink in mod: {p.name}'
+                continue
+            if not p.is_file() or p == manifest:
+                continue
+            rel = p.relative_to(mod).as_posix()
+            try:
+                validate(rel)
+            except ValueError as error:
+                if not first_error:
+                    first_error = f'Invalid path {rel}: {error}'
+                continue
+            if rel not in names:
+                if not first_error:
+                    first_error = f'Unknown resource: {rel}'
+                continue
+            if rel.lower().endswith('.toml'):
+                try:
+                    tomllib.loads(p.read_text(encoding='utf-8-sig'))
+                except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
+                    if not first_error:
+                        first_error = f'Invalid TOML in {rel}: {error}'
+                    continue
+            files.append(rel)
+    except OSError as error:
+        if not first_error:
+            first_error = f'Could not read mod files: {error}'
+    return files, first_error[:240]
+
+
+def _load_available_profiles(root):
+    """Load valid named profiles from modloader/profiles/ for in-game switching."""
+    try:
+        folder = _profile_folder(root)
+    except ValueError:
+        return {}
+    if not folder.is_dir():
+        return {}
+    profiles = {}
+    for path in sorted(folder.iterdir()):
+        if path.is_symlink() or not path.is_file() or path.suffix.lower() != '.toml':
+            continue
+        try:
+            document = tomllib.loads(path.read_text(encoding='utf-8-sig'))
+            config = document.get('profile')
+            if not isinstance(config, dict):
+                continue
+            selected = config.get('mods')
+            if not isinstance(selected, list):
+                continue
+            read_profile(root, path.stem)
+            profiles[path.stem] = [str(item) for item in selected]
+        except Exception:
+            continue
+    return profiles
+
+
 def analyze_mods(root, names, profile=None):
     """Resolve exact-path overrides and explain profile selection and conflicts."""
     folder = root / 'mods'
     folder.mkdir(exist_ok=True)
     if folder.is_symlink(): raise ValueError('mods must not be a symlink')
     selected = read_profile(root, profile) if profile else None
+    configured_order = read_load_order(root)
+    order_lookup = (
+        {entry['name'].casefold(): (index, entry['enabled'])
+         for index, entry in enumerate(configured_order)}
+        if configured_order is not None else {}
+    )
     found, rows, candidates = [], [], {}
     available = set()
     used_ids = {}
@@ -428,43 +965,118 @@ def analyze_mods(root, names, profile=None):
         if previous is not None and previous != mod.name:
             raise ValueError(f'Duplicate mod id {mod_id!r}: {previous} and {mod.name}')
         used_ids[mod_id.casefold()] = mod.name
-        enabled = config.get('enabled', True)
-        if type(enabled) is not bool: raise ValueError(f'Invalid enabled value: {mod.name}; expected true or false')
+        manifest_enabled = config.get('enabled', True)
+        if type(manifest_enabled) is not bool:
+            raise ValueError(f'Invalid enabled value: {mod.name}; expected true or false')
+        manifest_priority = config.get('priority', 0)
+        if type(manifest_priority) is not int:
+            raise ValueError(f'Invalid priority: {mod.name}')
+        meta = {
+            'display_name': _clean_metadata_field(config, 'name', 96),
+            'version': _clean_metadata_field(config, 'version', 48),
+            'author': _clean_metadata_field(config, 'author', 64),
+            'description': _clean_metadata_field(config, 'description', 200),
+        }
+
+        if folded_name in order_lookup:
+            order_index, enabled = order_lookup[folded_name]
+            priority = len(configured_order) - order_index
+            order_key = (1, -order_index, mod.name)
+            config_source = 'load-order.toml'
+        else:
+            enabled = manifest_enabled
+            priority = manifest_priority
+            order_key = (0, priority, mod.name)
+            config_source = 'mod.toml'
+
+        in_profile = selected is None or folded_name in selected
         if not enabled:
-            rows.append({'name': mod.name, 'id': mod_id, 'status': 'disabled', 'priority': config.get('priority', 0), 'overrides': 0})
+            inactive_files, validation_error = _inspect_inactive_mod(mod, names)
+            rows.append({
+                'name': mod.name, 'id': mod_id, 'status': 'disabled',
+                'enabled': False, 'in_profile': in_profile,
+                'priority': priority, 'order_key': order_key,
+                'config_source': config_source,
+                'overrides': 0, 'files': inactive_files,
+                'validation_error': validation_error, **meta,
+            })
             continue
-        priority = config.get('priority', 0)
-        if type(priority) is not int: raise ValueError(f'Invalid priority: {mod.name}')
-        if selected is not None and folded_name not in selected:
-            rows.append({'name': mod.name, 'id': mod_id, 'status': 'not in profile', 'priority': priority, 'overrides': 0})
+        if not in_profile:
+            inactive_files, validation_error = _inspect_inactive_mod(mod, names)
+            rows.append({
+                'name': mod.name, 'id': mod_id, 'status': 'not in profile',
+                'enabled': True, 'in_profile': False,
+                'priority': priority, 'order_key': order_key,
+                'config_source': config_source,
+                'overrides': 0, 'files': inactive_files,
+                'validation_error': validation_error, **meta,
+            })
             continue
-        found.append((priority, mod.name, mod_id, mod))
-        rows.append({'name': mod.name, 'id': mod_id, 'status': 'active', 'priority': priority, 'overrides': 0})
+        row = {
+            'name': mod.name, 'id': mod_id, 'status': 'active',
+            'enabled': True, 'in_profile': True,
+            'priority': priority, 'order_key': order_key,
+            'config_source': config_source,
+            'overrides': 0, 'files': [], 'validation_error': '', **meta,
+        }
+        found.append((order_key, priority, mod.name, mod_id, mod, row))
+        rows.append(row)
     if selected is not None:
         missing = sorted(selected - available)
         if missing: raise ValueError('Profile references missing mod folders: ' + ', '.join(missing))
-    for priority, name, mod_id, mod in sorted(found):
+    for order_key, priority, name, mod_id, mod, row in sorted(found, key=lambda item: item[0]):
+        mod_files = []
         for p in sorted(mod.rglob('*')):
             if p.is_symlink(): raise ValueError(f'Symlink in mod: {p}')
             if not p.is_file() or p == mod / 'mod.toml': continue
             rel = p.relative_to(mod).as_posix(); validate(rel)
             if rel not in names: raise ValueError(f'Unknown resource: {name}/{rel}')
             if rel.lower().endswith('.toml'): tomllib.loads(p.read_text(encoding='utf-8-sig'))
-            candidates.setdefault(rel, []).append((priority, name, mod_id, p))
+            mod_files.append(rel)
+            candidates.setdefault(rel, []).append((order_key, priority, name, mod_id, p))
+        row['files'] = mod_files
     overlay, conflicts = {}, []
     effective = {}
     for rel, options in candidates.items():
-        options.sort(key=lambda item: (item[0], item[1]))
+        options.sort(key=lambda item: item[0])
         winner = options[-1]
-        overlay[rel] = (winner[1], winner[3])
-        effective[winner[1]] = effective.get(winner[1], 0) + 1
+        overlay[rel] = (winner[2], winner[4])
+        effective[winner[2]] = effective.get(winner[2], 0) + 1
         if len(options) > 1:
-            conflicts.append({'resource': rel, 'losers': [item[1] for item in options[:-1]], 'winner': winner[1], 'winner_priority': winner[0]})
+            conflicts.append({
+                'resource': rel,
+                'losers': [item[2] for item in options[:-1]],
+                'winner': winner[2],
+                'winner_priority': winner[1],
+            })
+    rows.sort(key=lambda item: item['order_key'], reverse=True)
     for row in rows:
         row['overrides'] = effective.get(row['name'], 0)
     return overlay, rows, conflicts
 
-def mods(root, names, profile=None, include_mod_ids=False):
+
+def build_mod_catalog(rows):
+    """Convert analyze_mods rows (highest priority first) into V6 manifest catalog entries."""
+    return [
+        {
+            'id': row['id'],
+            'name': row['name'],
+            'enabled': bool(row['enabled']),
+            'in_profile': bool(row['in_profile']),
+            'priority': int(row['priority']),
+            'overrides': int(row['overrides']),
+            'files': list(row.get('files', ())),
+            'display_name': row.get('display_name', ''),
+            'version': row.get('version', ''),
+            'author': row.get('author', ''),
+            'description': row.get('description', ''),
+            'validation_error': row.get('validation_error', ''),
+        }
+        for row in rows
+    ]
+
+
+def mods(root, names, profile=None, include_mod_ids=False, include_catalog=False):
     """Resolve exact-path replacements for all archive resource types."""
     overlay, rows, conflicts = analyze_mods(root, names, profile)
     for row in rows:
@@ -476,6 +1088,10 @@ def mods(root, names, profile=None, include_mod_ids=False):
             LOG.info('Mod skipped: %s (%s)', row['name'], row['status'])
     for conflict in conflicts:
         LOG.warning('Conflict: %s: %s -> %s (winner priority=%s)', conflict['resource'], ', '.join(conflict['losers']), conflict['winner'], conflict['winner_priority'])
+    if include_catalog:
+        return (overlay,
+                {row['name']: row['id'] for row in rows if row['status'] == 'active'},
+                build_mod_catalog(rows))
     if include_mod_ids:
         return overlay, {row['name']: row['id'] for row in rows if row['status'] == 'active'}
     return overlay
@@ -485,9 +1101,20 @@ def preview_mods(root, profile=None):
     with original.open('rb') as src: names = {record[0] for record in entries(src)}
     overlay, rows, conflicts = analyze_mods(root, names, profile)
     active = sum(row['status'] == 'active' for row in rows)
-    LOG.info('Mod preview (%s): %d active mods, %d effective resource overrides, %d conflicts', profile or 'default selection', active, len(overlay), len(conflicts))
-    for row in rows:
-        LOG.info('Mod: %s (id=%s) | %s | priority=%s | effective overrides=%d', row['name'], row['id'], row['status'], row['priority'], row['overrides'])
+    cfg = read_load_order_config(root)
+    order_source = 'modloader/load-order.toml' if cfg is not None else 'mod.toml defaults'
+    LOG.info('Mod preview (%s | order: %s): %d active mods, %d effective resource overrides, %d conflicts',
+             profile or 'default selection', order_source, active, len(overlay), len(conflicts))
+    for rank, row in enumerate(rows, start=1):
+        meta_parts = []
+        if row.get('version'): meta_parts.append(f'v{row["version"]}')
+        if row.get('author'): meta_parts.append(f'by {row["author"]}')
+        meta_suffix = f' ({", ".join(meta_parts)})' if meta_parts else ''
+        err_suffix = f' | INVALID: {row["validation_error"]}' if row.get('validation_error') else ''
+        LOG.info('#%d Mod: %s%s (id=%s) | %s | priority=%s (%s) | effective overrides=%d/%d%s',
+                 rank, row['name'], meta_suffix, row['id'], row['status'],
+                 row['priority'], row.get('config_source', 'mod.toml'),
+                 row['overrides'], len(row.get('files', ())), err_suffix)
     for conflict in conflicts:
         LOG.warning('Conflict winner: %s | %s loses to %s (priority=%s)', conflict['resource'], ', '.join(conflict['losers']), conflict['winner'], conflict['winner_priority'])
     return overlay
@@ -926,12 +1553,47 @@ def collect_mod_report(root, pid=None):
             'resources': resources,
         })
 
+    load_order_report = []
+    conflicts_report = []
+    if manifest.get('catalog'):
+        winner_by_path = {}
+        conflict_by_path = {}
+        for rank, entry in enumerate(manifest['catalog'], start=1):
+            load_order_report.append({
+                'rank': rank,
+                'name': entry['name'],
+                'id': entry['id'],
+                'enabled': entry['enabled'],
+                'in_profile': entry['in_profile'],
+                'priority': entry['priority'],
+                'total_files': entry['total_files'],
+                'active_overrides': entry['overrides'],
+                'validation_error': entry.get('validation_error', ''),
+            })
+            if not entry['enabled'] or not entry['in_profile'] or entry.get('validation_error'):
+                continue
+            for rel in entry.get('files', ()):
+                key = rel.casefold()
+                if key not in winner_by_path:
+                    winner_by_path[key] = entry['name']
+                else:
+                    conflict = conflict_by_path.get(key)
+                    if conflict is None:
+                        conflict = {'resource': rel, 'winner': winner_by_path[key], 'losers': [entry['name']]}
+                        conflict_by_path[key] = conflict
+                        conflicts_report.append(conflict)
+                    else:
+                        conflict['losers'].append(entry['name'])
+    load_order_source = 'modloader/load-order.toml' if (folder / LOAD_ORDER_FILE).is_file() else 'mod.toml defaults'
+
     return {
         'schema_version': 1,
         'generated_at_utc': datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'),
         'session': {
             'session_id': manifest['session_id'],
             'overlay_mode': manifest['overlay_mode'],
+            'profile': manifest.get('profile'),
+            'load_order_source': load_order_source,
             'archive_sha256': manifest['archive_sha256'],
             'archive_matches_current': archive_matches,
             'hook_ready': hook_is_ready,
@@ -951,6 +1613,8 @@ def collect_mod_report(root, pid=None):
             'parser_errors': ('captures matching fatal formatted messages after injection; paths must exactly identify a tracked resource'
                               if parser_hook_active else 'NOT_MONITORED'),
         },
+        'load_order': load_order_report,
+        'conflicts': conflicts_report,
         'mods': mods_report,
         'warnings': warnings,
     }
@@ -994,6 +1658,20 @@ def show_mod_report(root, pid=None, output_path=None):
             for error in resource['parser_errors']:
                 LOG.error('    Parser error: %s', error['message'])
     for warning in report.get('warnings', []): LOG.warning('Report warning: %s', warning)
+    if report.get('load_order'):
+        LOG.info('Load order (%s | profile=%s):',
+                 session.get('load_order_source', 'mod.toml defaults'),
+                 session.get('profile') or 'all mods')
+        for item in report['load_order']:
+            state_label = ('disabled' if not item['enabled'] else
+                           'not in profile' if not item['in_profile'] else 'active')
+            err_suffix = f' | INVALID: {item["validation_error"]}' if item.get('validation_error') else ''
+            LOG.info('  #%d %s [%s] | %s | overrides=%d/%d%s',
+                     item['rank'], item['name'], item['id'], state_label,
+                     item['active_overrides'], item['total_files'], err_suffix)
+    for conflict in report.get('conflicts', []):
+        LOG.warning('Conflict winner: %s | %s loses to %s',
+                    conflict['resource'], ', '.join(conflict['losers']), conflict['winner'])
     for event in session.get('events', []):
         message = ('Event seq=%d pid=%d type=%s result=%s source=%s mod=%s path=%s bytes=%d detail=%s' %
                    (event['sequence'], event['pid'], event['type'], event['result'], event['source'],
@@ -1046,7 +1724,8 @@ def start_steam(app_id):
 
 def _prepare_mod_list_hook(root, exe, overlay, startup_timeout, log_path,
                            session_id, mod_ids, file_hashes, archive_hash,
-                           overlay_mode='ARCHIVE', required=False, native_menu=True):
+                           overlay_mode='ARCHIVE', required=False, native_menu=True,
+                           catalog=None, profile_name=None, available_profiles=None):
     if required and not log_path:
         raise RuntimeError('The in-game API requires a writable ModLoader log path')
     if required:
@@ -1059,7 +1738,10 @@ def _prepare_mod_list_hook(root, exe, overlay, startup_timeout, log_path,
             manifest = write_active_mods(
                 root, overlay, log_path, session_id=session_id,
                 mod_ids=mod_ids, file_hashes=file_hashes, archive_hash=archive_hash,
-                overlay_mode=overlay_mode, native_menu=native_menu)
+                overlay_mode=overlay_mode, native_menu=native_menu,
+                catalog=catalog if native_menu else None,
+                profile_name=profile_name if native_menu else None,
+                available_profiles=available_profiles if native_menu else None)
         except (OSError, RuntimeError, ValueError) as error:
             if required: raise
             LOG.warning('In-game mod list unavailable; could not prepare its session data: %s', error)
@@ -1081,6 +1763,90 @@ def _prepare_mod_list_hook(root, exe, overlay, startup_timeout, log_path,
     return manifest, watcher
 
 
+def _consume_pending_mod_config(root, manifest, session_id):
+    """Apply pending load-order edits written by the in-game MODS panel and return transition info."""
+    empty = {'applied': False, 'restart': False, 'overlay_mode': None, 'profile': None, 'previous_bytes': None}
+    if manifest is None or not session_id:
+        return empty
+    pending = find_pending_mod_config(manifest.parent, session_id)
+    if pending is None:
+        return empty
+    previous_bytes = _snapshot_load_order_bytes(root)
+    mods_folder = root / 'mods'
+    installed = {}
+    if mods_folder.is_dir() and not mods_folder.is_symlink():
+        for path in sorted(mods_folder.iterdir()):
+            if path.is_dir() and not path.is_symlink():
+                installed[path.name.casefold()] = path.name
+    resolved = []
+    seen = set()
+    for entry in pending['mods']:
+        key = entry['name'].casefold()
+        canonical = installed.get(key)
+        if canonical is None or key in seen:
+            continue
+        seen.add(key)
+        resolved.append({'name': canonical, 'enabled': bool(entry['enabled'])})
+    # Preserve any mod folder added to mods/ while the game was running.
+    for key, canonical in installed.items():
+        if key not in seen:
+            manifest_file = mods_folder / canonical / 'mod.toml'
+            default_enabled = True
+            if manifest_file.is_file() and not manifest_file.is_symlink():
+                try:
+                    cfg = tomllib.loads(manifest_file.read_text(encoding='utf-8-sig')).get('mod', {})
+                    if isinstance(cfg, dict) and type(cfg.get('enabled')) is bool:
+                        default_enabled = cfg['enabled']
+                except (OSError, ValueError):
+                    pass
+            resolved.append({'name': canonical, 'enabled': default_enabled})
+    saved_profile = pending['profile'] if pending.get('profile') is not None else _UNSET
+    saved_path = save_load_order(
+        root, resolved, overlay_mode=pending.get('overlay_mode'), active_profile=saved_profile)
+    LOG.info('Saved in-game mod load order (%d mods, action=%s%s%s): %s',
+             len(resolved), pending['action'],
+             f', mode={pending["overlay_mode"]}' if pending.get('overlay_mode') else '',
+             f', profile={pending["profile"] or "all"}' if pending.get('profile') is not None else '',
+             saved_path)
+    return {
+        'applied': True,
+        'restart': pending['action'] == 'APPLY_AND_RESTART',
+        'overlay_mode': pending.get('overlay_mode'),
+        'profile': pending.get('profile'),
+        'previous_bytes': previous_bytes,
+    }
+
+
+def _can_use_dynamic_overlay(root):
+    exe = root / 'dirttown.exe'
+    dll = root / MOD_DIR / HOOK_DLL
+    if exe.is_symlink() or not exe.is_file() or dll.is_symlink() or not dll.is_file():
+        return False
+    try:
+        return digest(exe) == SUPPORTED_HOOK_GAME_SHA256
+    except OSError:
+        return False
+
+
+def _resolve_default_overlay_mode(root, explicit_mode=None):
+    if explicit_mode in {'ARCHIVE', 'DYNAMIC'}:
+        return explicit_mode
+    saved_mode = None
+    try:
+        cfg = read_load_order_config(root)
+        if cfg is not None:
+            saved_mode = cfg.get('overlay_mode')
+    except (OSError, ValueError):
+        saved_mode = None
+    if saved_mode == 'ARCHIVE':
+        return 'ARCHIVE'
+    if _can_use_dynamic_overlay(root):
+        return 'DYNAMIC'
+    if saved_mode == 'DYNAMIC':
+        LOG.warning('Saved DYNAMIC overlay mode is unavailable on this game build or missing hook DLL; falling back to ARCHIVE mode')
+    return 'ARCHIVE'
+
+
 def _finish_mod_list_hook(manifest):
     if manifest is None:
         return
@@ -1099,12 +1865,11 @@ def _save_final_mod_report(root, manifest):
         LOG.warning('Could not save the final mod report: %s', error)
 
 
-def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
-           app_id=None, profile=None, log_path=None, native_menu=True):
+def _launch_archive_once(root, interval, heartbeat, startup_timeout,
+                         app_id, profile, log_path, native_menu):
     original, backup, staged, state = recovery_paths(root)
     exe = root / 'dirttown.exe'
     if not exe.is_file(): raise FileNotFoundError(exe)
-    app_id = find_steam_app_id(root, app_id)
     ensure_game_stopped(root)
     if has_recovery_artifacts(root):
         raise RuntimeError('Previous session artifacts found. Close game, then run --recover')
@@ -1112,31 +1877,42 @@ def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEO
     original_fp = archive_fingerprint(root)
     warn_archive_baseline(root, initialize=True, current=original_fp)
     with original.open('rb') as f:
-        overlay, mod_ids = mods(root, {r[0] for r in entries(f)}, profile, include_mod_ids=True)
+        overlay, mod_ids, catalog = mods(root, {r[0] for r in entries(f)}, profile, include_catalog=True)
+    available_profiles = _load_available_profiles(root) if native_menu else None
     initial = snapshot(root)
     session_id = uuid.uuid4().hex
+    transition = {'applied': False, 'restart': False, 'overlay_mode': None, 'profile': None, 'previous_bytes': None}
     if not overlay:
         LOG.warning('No active overrides; starting vanilla game through Steam (AppID %s)', app_id)
         ensure_game_stopped(root)
         vanilla_hash = original_fp['sha256'] if stamp(original) == original_stamp else digest(original)
         manifest, hook_watcher = _prepare_mod_list_hook(
             root, exe, overlay, startup_timeout, log_path, session_id, mod_ids, {}, vanilla_hash,
-            native_menu=native_menu)
+            native_menu=native_menu, catalog=catalog, profile_name=profile,
+            available_profiles=available_profiles)
         launch_attempted = False
         supervision_completed = False
+        result = 1
         try:
             launch_attempted = True
             start_steam(app_id)
             result = supervise(None, root, initial, interval, heartbeat,
                                game_executable=exe, startup_timeout=startup_timeout)
             supervision_completed = True
-            return result
         finally:
             if hook_watcher:
                 hook_watcher.stop()
             if not launch_attempted or supervision_completed:
-                if supervision_completed: _save_final_mod_report(root, manifest)
+                if supervision_completed:
+                    _save_final_mod_report(root, manifest)
+                    try:
+                        transition = _consume_pending_mod_config(root, manifest, session_id)
+                    except Exception as error:
+                        LOG.warning('Could not apply pending in-game mod configuration: %s', error)
                 _finish_mod_list_hook(manifest)
+        if not (supervision_completed and result == 0):
+            transition['restart'] = False
+        return result, transition
     build(root, staged, overlay)
     file_hashes = archive_resource_hashes(staged, overlay)
     archive_hash = digest(staged)
@@ -1155,6 +1931,7 @@ def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEO
     supervision_completed = False
     manifest = None
     hook_watcher = None
+    result = 1
     try:
         os.replace(staged, original)
         activated_hashes = verify_activated_archive(original, archive_hash, file_hashes)
@@ -1167,22 +1944,91 @@ def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEO
         LOG.info('Mod archive activated; requesting Steam launch (AppID %s)', app_id)
         manifest, hook_watcher = _prepare_mod_list_hook(
             root, exe, overlay, startup_timeout, log_path, session_id,
-            mod_ids, file_hashes, archive_hash, native_menu=native_menu)
+            mod_ids, file_hashes, archive_hash, native_menu=native_menu,
+            catalog=catalog, profile_name=profile, available_profiles=available_profiles)
         # Once ShellExecute is entered, an exception does not prove Steam did not start the game.
         launch_attempted = True
         start_steam(app_id)
         result = supervise(None, root, initial, interval, heartbeat, game_executable=exe, startup_timeout=startup_timeout)
         supervision_completed = True
-        return result
     finally:
         if hook_watcher:
             hook_watcher.stop()
         if not launch_attempted or supervision_completed:
             if supervision_completed: _save_final_mod_report(root, manifest)
             recover(root)
+            if supervision_completed:
+                try:
+                    transition = _consume_pending_mod_config(root, manifest, session_id)
+                except Exception as error:
+                    LOG.warning('Could not apply pending in-game mod configuration: %s', error)
             _finish_mod_list_hook(manifest)
         else:
             LOG.warning('Steam game may still be running. Backup preserved. Close the game before --recover.')
+    if not (supervision_completed and result == 0):
+        transition['restart'] = False
+    return result, transition
+
+
+def _run_session_loop(root, initial_mode, interval, heartbeat, startup_timeout,
+                      app_id, profile, log_path, native_menu, restart_delay):
+    exe = root / 'dirttown.exe'
+    if not exe.is_file(): raise FileNotFoundError(exe)
+    app_id = find_steam_app_id(root, app_id)
+    current_mode = initial_mode
+    current_profile = profile
+    rollback_state = None  # (previous_bytes, previous_mode, previous_profile) when restarting
+    verified_archive_cache = None  # (stamp, fingerprint) reused across fast DYNAMIC restarts
+    while True:
+        try:
+            if current_mode == 'DYNAMIC':
+                result, transition = _launch_dynamic_once(
+                    root, interval, heartbeat, startup_timeout, app_id, current_profile,
+                    log_path, native_menu, verified_archive=verified_archive_cache)
+                if transition.get('verified_archive') is not None:
+                    verified_archive_cache = transition['verified_archive']
+            else:
+                result, transition = _launch_archive_once(
+                    root, interval, heartbeat, startup_timeout, app_id, current_profile,
+                    log_path, native_menu)
+                verified_archive_cache = None
+        except Exception as error:
+            if rollback_state is not None:
+                prev_bytes, prev_mode, prev_profile = rollback_state
+                LOG.error('Relaunch validation failed (%s); restoring previous load-order.toml', error)
+                try:
+                    _restore_load_order_bytes(root, prev_bytes)
+                except Exception as restore_error:
+                    LOG.error('Could not restore previous load-order.toml: %s', restore_error)
+                current_mode = prev_mode
+                current_profile = prev_profile
+                return 1
+            raise
+        rollback_state = None
+        if not transition.get('restart'):
+            return result
+        next_mode = transition.get('overlay_mode') or current_mode
+        if next_mode == 'DYNAMIC' and not (root / MOD_DIR / HOOK_DLL).is_file():
+            LOG.warning('Cannot switch to DYNAMIC overlay because hook DLL is missing; keeping ARCHIVE mode')
+            next_mode = 'ARCHIVE'
+        next_profile = current_profile
+        if transition.get('profile') is not None:
+            next_profile = transition['profile'] or None
+        rollback_state = (transition.get('previous_bytes'), current_mode, current_profile)
+        current_mode = next_mode
+        current_profile = next_profile
+        LOG.info('Applying updated mod load order (mode=%s, profile=%s) and restarting Dirt Town...',
+                 current_mode, current_profile or 'default')
+        if restart_delay > 0:
+            time.sleep(restart_delay)
+
+
+def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
+           app_id=None, profile=None, log_path=None, native_menu=True,
+           restart_delay=DEFAULT_RESTART_DELAY):
+    return _run_session_loop(
+        root, 'ARCHIVE', interval, heartbeat, startup_timeout,
+        app_id, profile, log_path, native_menu, restart_delay)
 
 
 def _dynamic_overlay_hashes(root, overlay):
@@ -1210,23 +2056,28 @@ def _dynamic_overlay_hashes(root, overlay):
     return hashes
 
 
-def launch_dynamic(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
-                   app_id=None, profile=None, log_path=None, native_menu=True):
-    """Run mods through the resource hook while leaving the game's data.pack untouched."""
+def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
+                         app_id, profile, log_path, native_menu, verified_archive=None):
     exe = root / 'dirttown.exe'
     archive = root / 'data.pack'
     if not exe.is_file(): raise FileNotFoundError(exe)
-    app_id = find_steam_app_id(root, app_id)
     ensure_game_stopped(root)
     if has_recovery_artifacts(root):
         raise RuntimeError('Previous archive session artifacts found. Run --recover before dynamic overlay')
-    archive_check(archive)
     before_stamp = stamp(archive)
-    archive_before = archive_fingerprint(root)
-    warn_archive_baseline(root, initialize=True, current=archive_before)
+    if verified_archive is not None and verified_archive[0] == before_stamp:
+        archive_before = verified_archive[1]
+        LOG.info('Reusing verified data.pack (unchanged since previous session; sha256=%s)',
+                 archive_before['sha256'][:12])
+    else:
+        archive_check(archive)
+        before_stamp = stamp(archive)
+        archive_before = archive_fingerprint(root)
+        warn_archive_baseline(root, initialize=True, current=archive_before)
     with archive.open('rb') as stream:
-        overlay, mod_ids = mods(root, {record[0] for record in entries(stream)}, profile,
-                                 include_mod_ids=True)
+        overlay, mod_ids, catalog = mods(root, {record[0] for record in entries(stream)}, profile,
+                                         include_catalog=True)
+    available_profiles = _load_available_profiles(root) if native_menu else None
     file_hashes = _dynamic_overlay_hashes(root, overlay)
     archive_hash = archive_before['sha256']
     for relative, file_hash in sorted(file_hashes.items()):
@@ -1240,13 +2091,17 @@ def launch_dynamic(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_START
     hook_watcher = None
     launch_attempted = False
     supervision_completed = False
+    transition = {'applied': False, 'restart': False, 'overlay_mode': None, 'profile': None, 'previous_bytes': None}
+    result = 1
     try:
         ensure_game_stopped(root)
         if stamp(archive) != before_stamp and archive_fingerprint(root) != archive_before:
             raise RuntimeError('data.pack changed while preparing dynamic overlay; launch was cancelled')
         manifest, hook_watcher = _prepare_mod_list_hook(
             root, exe, overlay, startup_timeout, log_path, session_id,
-            mod_ids, file_hashes, archive_hash, overlay_mode='DYNAMIC', required=True, native_menu=native_menu)
+            mod_ids, file_hashes, archive_hash, overlay_mode='DYNAMIC', required=True,
+            native_menu=native_menu, catalog=catalog, profile_name=profile,
+            available_profiles=available_profiles)
         if _dynamic_overlay_hashes(root, overlay) != file_hashes:
             raise RuntimeError('A mod source changed after activation; launch was cancelled')
         if stamp(archive) != before_stamp and archive_fingerprint(root) != archive_before:
@@ -1258,12 +2113,15 @@ def launch_dynamic(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_START
         result = supervise(None, root, initial, interval, heartbeat,
                            game_executable=exe, startup_timeout=startup_timeout)
         supervision_completed = True
-        return result
     finally:
         if hook_watcher:
             hook_watcher.stop()
         if supervision_completed:
             _save_final_mod_report(root, manifest)
+            try:
+                transition = _consume_pending_mod_config(root, manifest, session_id)
+            except Exception as error:
+                LOG.warning('Could not apply pending in-game mod configuration: %s', error)
             _finish_mod_list_hook(manifest)
         elif not launch_attempted:
             _finish_mod_list_hook(manifest)
@@ -1277,6 +2135,19 @@ def launch_dynamic(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_START
             else:
                 _save_final_mod_report(root, manifest)
                 _finish_mod_list_hook(manifest)
+    transition['verified_archive'] = (before_stamp, archive_before)
+    if not (supervision_completed and result == 0):
+        transition['restart'] = False
+    return result, transition
+
+
+def launch_dynamic(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
+                   app_id=None, profile=None, log_path=None, native_menu=True,
+                   restart_delay=DEFAULT_RESTART_DELAY):
+    """Run mods through the resource hook while leaving the game's data.pack untouched."""
+    return _run_session_loop(
+        root, 'DYNAMIC', interval, heartbeat, startup_timeout,
+        app_id, profile, log_path, native_menu, restart_delay)
 
 def archive_check(path, destination=None):
     with path.open('rb') as f:
@@ -1389,7 +2260,9 @@ def main():
     g = p.add_mutually_exclusive_group()
     g.add_argument('--build-only', action='store_true')
     g.add_argument('--dynamic-overlay', action='store_true',
-                   help='Apply mod resources from mods/ at resource-open time without replacing data.pack')
+                   help='Force dynamic overlay mode from mods/ without replacing data.pack')
+    g.add_argument('--archive-mode', action='store_true',
+                   help='Force archive replacement mode instead of auto-selecting dynamic overlay')
     g.add_argument('--check-mods', action='store_true', help='Preview enabled mods, overrides, conflicts, and winners')
     g.add_argument('--recover', action='store_true')
     g.add_argument('--status', action='store_true', help='Show game, archive, session, and recovery status')
@@ -1399,6 +2272,8 @@ def main():
     g.add_argument('--list-profiles', action='store_true', help='List mod profiles in modloader/profiles/')
     g.add_argument('--enable-mod', metavar='NAME', help='Enable a mod by updating its mod.toml')
     g.add_argument('--disable-mod', metavar='NAME', help='Disable a mod by updating its mod.toml')
+    g.add_argument('--set-order', nargs='+', metavar='MOD', help='Set mod priority order in modloader/load-order.toml (highest priority first)')
+    g.add_argument('--install-mod', metavar='ZIP', help='Safely validate and install a mod package from a ZIP file into mods/')
     g.add_argument('--create-profile', metavar='NAME', help='Create a named profile selecting the folders listed by --mods')
     g.add_argument('--create-mod', metavar='NAME', help='Create a mod folder by copying a resource from data.pack')
     g.add_argument('--unpack', action='store_true')
@@ -1415,9 +2290,11 @@ def main():
     p.add_argument('--startup-timeout', type=float, default=DEFAULT_STARTUP_TIMEOUT, help='Seconds to wait for Steam to start the game')
     p.add_argument('--steam-appid', type=int, help='Override AppID detection from the Steam app manifest')
     p.add_argument('--pid', type=int, help='Select a game process when used with --runtime-status or --mod-report')
+    p.add_argument('--no-color', action='store_true', help='Disable ANSI colored CLI output')
     a = p.parse_args()
     maintenance = (a.status or a.runtime_status or a.mod_report is not None or a.recover or a.accept_game_update or
                    a.list_profiles or a.enable_mod is not None or a.disable_mod is not None or
+                   a.set_order is not None or a.install_mod is not None or
                    a.create_profile is not None or a.create_mod is not None or a.unpack or a.pack or a.valid)
     if a.native_menu is not None and (maintenance or a.build_only or a.check_mods):
         p.error('--native-menu / --no-native-menu is a launch option')
@@ -1435,14 +2312,14 @@ def main():
         p.error('--profile can only be used with normal launch, --build-only, or --check-mods')
     root = a.game_dir.resolve()
     if a.runtime_status or a.mod_report is not None:
-        logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s', datefmt='%H:%M:%S', handlers=[logging.StreamHandler(sys.stdout)])
+        _configure_console_logging(no_color=a.no_color)
         try:
             if a.runtime_status: return show_runtime_status(root, a.pid)
             return show_mod_report(root, a.pid, a.mod_report or None)
         except Exception:
             LOG.exception('Could not read or export mod status')
             return 1
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s', datefmt='%H:%M:%S', handlers=[logging.StreamHandler(sys.stdout)])
+    _configure_console_logging(no_color=a.no_color)
     file_handler = None
     try:
         with lock(root):
@@ -1456,6 +2333,8 @@ def main():
             elif a.list_profiles: list_profiles(root)
             elif a.enable_mod: set_mod_enabled(root, a.enable_mod, True)
             elif a.disable_mod: set_mod_enabled(root, a.disable_mod, False)
+            elif a.set_order: set_load_order_cli(root, a.set_order)
+            elif a.install_mod: install_mod_zip(root, a.install_mod)
             elif a.create_profile: create_profile(root, a.create_profile, a.mods)
             elif a.create_mod:
                 if has_recovery_artifacts(root): raise RuntimeError('Recover the previous session before creating a mod')
@@ -1464,7 +2343,7 @@ def main():
             elif a.check_mods:
                 if has_recovery_artifacts(root): raise RuntimeError('Recover the previous session before checking mods')
                 warn_archive_baseline(root, initialize=True)
-                preview_mods(root, a.profile)
+                preview_mods(root, _resolve_default_profile(root, a.profile))
             elif a.unpack or a.pack or a.valid:
                 if has_recovery_artifacts(root): raise RuntimeError('Recover previous session first')
                 if a.unpack: unpack(root)
@@ -1479,12 +2358,15 @@ def main():
             elif a.build_only:
                 if has_recovery_artifacts(root): raise RuntimeError('Recover previous session first')
                 warn_archive_baseline(root, initialize=True)
-                build(root, mod_dir(root) / 'data.modded.pack', profile=a.profile)
+                build(root, mod_dir(root) / 'data.modded.pack', profile=_resolve_default_profile(root, a.profile))
             else:
-                launcher = launch_dynamic if a.dynamic_overlay else launch
+                explicit_mode = 'DYNAMIC' if a.dynamic_overlay else ('ARCHIVE' if a.archive_mode else None)
+                selected_mode = _resolve_default_overlay_mode(root, explicit_mode)
+                effective_profile = _resolve_default_profile(root, a.profile)
+                launcher = launch_dynamic if selected_mode == 'DYNAMIC' else launch
                 use_native_menu = True if a.native_menu is None else a.native_menu
                 return launcher(root, a.monitor_interval, a.heartbeat, a.startup_timeout,
-                                a.steam_appid, a.profile,
+                                a.steam_appid, effective_profile,
                                 file_handler.baseFilename if file_handler else None,
                                 native_menu=use_native_menu)
         return 0
