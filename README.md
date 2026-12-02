@@ -97,7 +97,7 @@ If two mods replace the same file, the one with the higher priority wins. Add `m
 id = "better-truck"
 name = "Better Truck"
 version = "1.0"
-author = "Patryk"
+author = "John Doe"
 description = "Improved truck torque and suspension."
 enabled = true
 priority = 100
