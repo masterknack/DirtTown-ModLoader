@@ -605,6 +605,11 @@ class CatalogAndPendingConfigTests(unittest.TestCase):
                 profile_name='VanillaPlus',
                 available_profiles={'VanillaPlus': ['BetterDozer'], 'Full': ['BetterDozer', 'BetterTruck']},
                 debug_mode=True,
+                scripts=[{
+                    'mod_id': 'better-dozer', 'mod_name': 'BetterDozer',
+                    'source_path': 'BetterDozer/scripts/init.lua',
+                    'sha256': 'd' * 64, 'priority_rank': 0,
+                }],
             )
             self.assertEqual(hook_bridge.HOOK_DLL, 'dt_hook.dll')
             self.assertEqual(manifest.parent.name, '.runtime')
@@ -614,6 +619,11 @@ class CatalogAndPendingConfigTests(unittest.TestCase):
             parsed = hook_bridge.read_active_mods_manifest(manifest)
             self.assertTrue(parsed['native_menu'])
             self.assertTrue(parsed['debug'])
+            self.assertEqual(parsed['scripts'], [{
+                'mod_id': 'better-dozer', 'mod_name': 'BetterDozer',
+                'source_path': 'BetterDozer/scripts/init.lua',
+                'sha256': 'd' * 64, 'priority_rank': 0,
+            }])
             self.assertEqual(parsed['profile'], 'VanillaPlus')
             self.assertEqual(len(parsed['catalog']), 2)
             self.assertEqual(parsed['catalog'][0]['name'], 'BetterDozer')
@@ -685,6 +695,54 @@ class CatalogAndPendingConfigTests(unittest.TestCase):
             hook_bridge.remove_active_mods(manifest)
             self.assertFalse(pending_path.exists())
             self.assertFalse((modloader_dir / 'pending-config.9999.tsv').exists())
+
+    def test_v4_no_native_menu_and_v6_catalog_scripts_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'mods' / 'LuaMod' / 'scripts').mkdir(parents=True)
+            log_path = root / 'modloader' / 'last.log'
+            log_path.parent.mkdir(parents=True)
+            session_id = '0123456789abcdef0123456789abcdef'
+            archive_hash = 'a' * 64
+            script_hash = 'b' * 64
+            scripts = [{
+                'mod_id': 'lua-mod',
+                'mod_name': 'LuaMod',
+                'source_path': 'LuaMod/scripts/init.lua',
+                'sha256': script_hash,
+                'priority_rank': 0,
+            }]
+
+            # V4 (--no-native-menu) must preserve SCRIPT rows without requiring a V6 catalog.
+            manifest_v4 = hook_bridge.write_active_mods(
+                root, {}, log_path,
+                session_id=session_id, mod_ids={'LuaMod': 'lua-mod'},
+                file_hashes={}, archive_hash=archive_hash,
+                overlay_mode='DYNAMIC', native_menu=False,
+                catalog=None, scripts=scripts,
+            )
+            parsed_v4 = hook_bridge.read_active_mods_manifest(manifest_v4)
+            self.assertEqual(manifest_v4.read_text(encoding='ascii').splitlines()[0], hook_bridge.MANIFEST_MAGIC)
+            self.assertFalse(parsed_v4['native_menu'])
+            self.assertEqual(parsed_v4['scripts'], scripts)
+
+            # V6 (native menu) must preserve CATALOG_SCRIPT entries for Load Order display.
+            catalog = [{
+                'id': 'lua-mod', 'name': 'LuaMod', 'enabled': True, 'in_profile': True,
+                'priority': 10, 'overrides': 0, 'files': [],
+                'scripts': ['scripts/init.lua'],
+            }]
+            manifest_v6 = hook_bridge.write_active_mods(
+                root, {}, log_path,
+                session_id=session_id, mod_ids={'LuaMod': 'lua-mod'},
+                file_hashes={}, archive_hash=archive_hash,
+                overlay_mode='DYNAMIC', native_menu=True,
+                catalog=catalog, scripts=scripts,
+            )
+            parsed_v6 = hook_bridge.read_active_mods_manifest(manifest_v6)
+            self.assertEqual(manifest_v6.read_text(encoding='ascii').splitlines()[0], hook_bridge.MENU_MANAGE_MANIFEST_MAGIC)
+            self.assertEqual(parsed_v6['catalog'][0]['scripts'], ['scripts/init.lua'])
+            self.assertEqual(parsed_v6['scripts'], scripts)
 
 
 if __name__ == '__main__':

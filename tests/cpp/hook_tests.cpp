@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "script_host.hpp"
 
 using namespace dt_hook;
 
@@ -217,6 +218,8 @@ int main() {
         "CATALOG_META\t" + mod_name_hex + "\t" + encode_hex("Better Truck") + "\t" +
             encode_hex("1.4") + "\t" + encode_hex("John Doe") + "\t" + encode_hex("Fast truck") + "\n"
         "CATALOG_ERROR\t" + encode_hex("DisabledMod") + "\t" + encode_hex("Invalid TOML in bad.toml") + "\n"
+        "SCRIPT\t" + mod_id_hex + "\t" + mod_name_hex + "\t" + encode_hex("BetterTruck/scripts/init.lua") +
+            "\t" + std::string(64, 'd') + "\t0\n"
         "AVAILABLE_PROFILE\t" + encode_hex("MyProfile") + "\n"
         "AVAILABLE_PROFILE_MOD\t" + encode_hex("MyProfile") + "\t" + mod_name_hex + "\n";
     if (!write_test_file(manifest_path, v6_manifest)) return 55;
@@ -224,6 +227,7 @@ int main() {
     DeleteFileW(manifest_path.c_str());
     if (!v6_ok || !g_has_catalog || !g_debug_mode || !g_draft_debug_mode || g_profile_name != L"MyProfile" ||
         g_initial_catalog.size() != 2 || g_draft_catalog.size() != 2 ||
+        g_scripts.size() != 1 || g_scripts[0].source_path != L"BetterTruck/scripts/init.lua" ||
         !g_draft_catalog[0].enabled || g_draft_catalog[1].enabled ||
         g_draft_catalog[0].display_name != L"Better Truck" || g_draft_catalog[0].version != L"1.4" ||
         g_draft_catalog[0].author != L"John Doe" || g_draft_catalog[0].description != L"Fast truck" ||
@@ -342,6 +346,88 @@ int main() {
     if (g_parser_diagnostics.size() != 1 || g_resources[0].parser_errors != 1) return 11;
     MH_DisableHook(MH_ALL_HOOKS);
     MH_Uninitialize();
+
+    // --- Lua 5.4 script host, sandbox, TOML patch chaining, and error isolation tests ---
+    script_host_shutdown();
+    std::string lua_err;
+
+    // 1. Sandbox check + capability check + low-priority wildcard hook.
+    const std::string mod_low_lua = R"LUA(
+        assert(os == nil and io == nil and package == nil and debug == nil)
+        assert(dofile == nil and loadfile == nil and load == nil)
+        assert(dt.has("logging") and dt.has("resource_patch") and dt.has("toml_patch"))
+        assert(not dt.has("vehicle_api"))
+        assert(dt.mod.id == "mod-low" and dt.mod.name == "ModLow")
+        dt.on_resource("machines/*.toml", function(ctx)
+            local t = dt.toml.mul(ctx.text, "engine.max_torque", 1.5)
+            t = dt.toml.add(t, "mass", 250)
+            return t
+        end)
+    )LUA";
+    if (!script_host_load_source(L"mod-low", L"ModLow", L"ModLow/scripts/init.lua", mod_low_lua, lua_err)) return 70;
+
+    // 2. High-priority exact-path hook (runs second and preserves comments).
+    const std::string mod_high_lua = R"LUA(
+        dt.on_resource("machines/truck.toml", function(ctx)
+            assert(dt.toml.get(ctx.text, "mass") == 1250)
+            assert(dt.toml.get(ctx.text, "engine.max_torque") == 600)
+            local color = dt.toml.get(ctx.text, "body.color")
+            assert(type(color) == "table" and #color == 3 and color[1] == 0.88 and color[3] == 0.1)
+            local t = dt.toml.set(ctx.text, "engine.turbo", true)
+            t = dt.toml.set(t, "engine.name", "Super V8")
+            t = dt.toml.set(t, "body.color", {0.1, 0.72, 0.95})
+            return t
+        end)
+    )LUA";
+    if (!script_host_load_source(L"mod-high", L"ModHigh", L"ModHigh/scripts/init.lua", mod_high_lua, lua_err)) return 71;
+
+    // 3. Broken mod hook must be isolated and not wipe previous patches.
+    const std::string mod_bad_lua = R"LUA(
+        dt.on_resource("machines/truck.toml", function(ctx)
+            error("intentional callback error")
+        end)
+    )LUA";
+    if (!script_host_load_source(L"mod-bad", L"ModBad", L"ModBad/scripts/init.lua", mod_bad_lua, lua_err)) return 72;
+
+    if (!script_host_has_matching_hooks(L"machines/truck.toml") ||
+        script_host_has_matching_hooks(L"ui/start.toml")) return 73;
+
+    const std::string sample_toml =
+        "mass = 1000 # base mass\n"
+        "[body]\n"
+        "color = [0.88, 0.62, 0.10] # paint\n"
+        "[engine]\n"
+        "max_torque = 400 # stock\n"
+        "name = \"Stock V6\"\n";
+    std::vector<char> toml_bytes(sample_toml.begin(), sample_toml.end());
+    const ScriptTransformResult patch_res = apply_resource_scripts(L"machines/truck.toml", toml_bytes);
+    const std::string patched_str(toml_bytes.begin(), toml_bytes.end());
+    if (!patch_res.modified || patch_res.hooks_matched != 3 || patch_res.hooks_modified != 2 ||
+        patch_res.error.find("intentional callback error") == std::string::npos) return 74;
+    if (patched_str.find("mass = 1250 # base mass") == std::string::npos ||
+        patched_str.find("color = [0.1, 0.72, 0.95] # paint") == std::string::npos ||
+        patched_str.find("max_torque = 600 # stock") == std::string::npos ||
+        patched_str.find("name = \"Super V8\"") == std::string::npos ||
+        patched_str.find("turbo = true") == std::string::npos) return 75;
+
+    // 4. Reject binary Lua bytecode chunks.
+    const std::string fake_bytecode("\x1bLua\x54\x00", 6);
+    if (script_host_load_source(L"mod-bin", L"ModBin", L"ModBin/scripts/bin.lua", fake_bytecode, lua_err)) return 76;
+
+    // 5. Abort runaway infinite loop via instruction limit hook.
+    if (script_host_load_source(L"mod-loop", L"ModLoop", L"ModLoop/scripts/loop.lua", "while true do end", lua_err) ||
+        lua_err.find("instruction limit") == std::string::npos) return 77;
+
+    // 6. Enforce 8 MiB memory cap without crashing.
+    const std::string oom_lua = "local t = {}; for i = 1, 20000 do t[i] = string.rep('A', 2048) end";
+    if (script_host_load_source(L"mod-oom", L"ModOom", L"ModOom/scripts/oom.lua", oom_lua, lua_err)) return 78;
+
+    const ScriptHostSummary summary = script_host_summary();
+    if (summary.loaded_scripts != 3 || summary.failed_scripts != 3 ||
+        summary.registered_hooks != 3 || summary.patches_applied != 2 ||
+        summary.runtime_errors < 4) return 79;
+
+    script_host_shutdown();
     RemoveDirectoryW(runtime_dir.c_str());
     return 0;
 }

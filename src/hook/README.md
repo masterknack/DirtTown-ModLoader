@@ -9,13 +9,14 @@
 ## Source layout
 
 - `state.hpp` — shared structs, constants, RVAs, and global state declarations (`namespace dt_hook`).
-- `script_host.hpp` — placeholder hook point for Lua 5.4 script transforms (planned for v0.8.4 / v0.9.0).
+- `script_host.hpp` / `script_host.cpp` — sandboxed Lua 5.4.7 script VM, `dt.on_resource`, and comment-preserving `dt.toml` patching API.
 - `main.cpp` — `DllMain` and hook initialization thread.
-- `metadata.cpp` — V6 manifest parser (`.runtime/active-mods.tsv`), pending config writer (`.runtime/pending-config.<PID>.tsv`), and draft/profile state.
-- `resource_hook.cpp` — DIGP resource-open hook, `GameByteString` replacement, and V4 status publisher (`.runtime/resource-api.<PID>.tsv`).
+- `metadata.cpp` — V6 manifest parser (`.runtime/active-mods.tsv`, including `SCRIPT` rows), pending config writer (`.runtime/pending-config.<PID>.tsv`), and draft/profile state.
+- `resource_hook.cpp` — DIGP resource-open hook, `GameByteString` replacement, Lua resource patching, and V4 status publisher (`.runtime/resource-api.<PID>.tsv`).
 - `parser_hook.cpp` — `__stdio_common_vfprintf` hook for path-attributed `fatal:` messages.
 - `ui_panel.cpp` — native Dear ImGui main menu button and MODS panel.
-- `third_party/minhook/` — vendored MinHook 1.3.4 sources.
+- `third_party/minhook/` — vendored MinHook 1.3.4 sources (BSD 2-Clause).
+- `third_party/lua/` — vendored Lua 5.4.7 core sources (MIT, without `io`/`os`/`package`/`debug`).
 
 ## Supported executable
 

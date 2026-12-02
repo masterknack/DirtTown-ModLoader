@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "script_host.hpp"
 
 namespace dt_hook {
 
@@ -328,36 +329,62 @@ void render_manage_tab(const LiveUiSnapshot& snapshot, float avail_w, float font
                     meta_line += to_utf8_lossy(mod.description);
                 }
 
+                const unsigned int script_count = static_cast<unsigned int>(mod.scripts.size());
                 std::string details;
                 uint32_t detail_color = im_col32(161, 178, 199);
                 if (has_error) {
                     details = "INVALID: " + to_utf8_lossy(mod.validation_error);
                     detail_color = im_col32(255, 126, 126);
                 } else if (!mod.enabled) {
-                    details = "Disabled | " + count_label(mod.total_files, "file", "files");
+                    details = "Disabled";
+                    if (mod.total_files > 0 || script_count == 0) {
+                        details += " | " + count_label(mod.total_files, "file", "files");
+                    }
+                    if (script_count > 0) {
+                        details += " | " + count_label(script_count, "script", "scripts");
+                    }
                     detail_color = im_col32(142, 152, 168);
                 } else if (!mod.in_profile) {
-                    details = "Excluded by profile | " + count_label(mod.total_files, "file", "files");
+                    details = "Excluded by profile";
+                    if (mod.total_files > 0 || script_count == 0) {
+                        details += " | " + count_label(mod.total_files, "file", "files");
+                    }
+                    if (script_count > 0) {
+                        details += " | " + count_label(script_count, "script", "scripts");
+                    }
                     detail_color = im_col32(235, 190, 111);
                 } else {
                     const unsigned int wins = preview.winning_counts[index];
                     const unsigned int lost = preview.lost_counts[index];
                     const unsigned int conflicts_won = preview.conflicts_won[index];
-                    details = count_label(mod.total_files, "file", "files") + " (" + std::to_string(wins) + " active";
-                    if (lost > 0) details += ", " + std::to_string(lost) + " overridden";
-                    details += ")";
-                    if (conflicts_won > 0) {
-                        details += " | wins " + count_label(conflicts_won, "conflict", "conflicts");
+                    if (mod.total_files == 0 && script_count > 0) {
+                        if (g_draft_overlay_mode == "DYNAMIC") {
+                            details = count_label(script_count, "Lua script", "Lua scripts") + " (dynamic)";
+                            detail_color = im_col32(119, 220, 165);
+                        } else {
+                            details = count_label(script_count, "Lua script", "Lua scripts") + " (requires dynamic mode)";
+                            detail_color = im_col32(235, 190, 111);
+                        }
+                    } else {
+                        details = count_label(mod.total_files, "file", "files") + " (" + std::to_string(wins) + " active";
+                        if (lost > 0) details += ", " + std::to_string(lost) + " overridden";
+                        details += ")";
+                        if (script_count > 0) {
+                            details += " | " + count_label(script_count, "script", "scripts");
+                        }
+                        if (conflicts_won > 0) {
+                            details += " | wins " + count_label(conflicts_won, "conflict", "conflicts");
+                        }
+                        if (wins == 0 || lost > 0) detail_color = im_col32(235, 190, 111);
+                        else detail_color = im_col32(119, 220, 165);
                     }
-                    if (wins == 0 || lost > 0) detail_color = im_col32(235, 190, 111);
-                    else detail_color = im_col32(119, 220, 165);
                 }
                 if (changed && !has_error) details += " | pending restart";
 
                 std::vector<std::pair<std::string, uint32_t>> file_lines;
                 float files_h = 0.0f;
-                if (expanded && !mod.files.empty()) {
-                    file_lines.reserve(mod.files.size());
+                if (expanded && (!mod.files.empty() || !mod.scripts.empty())) {
+                    file_lines.reserve(mod.files.size() + mod.scripts.size());
                     for (const std::wstring& rel_path : mod.files) {
                         std::string line = "  - " + to_utf8_lossy(rel_path);
                         uint32_t color = im_col32(142, 152, 168);
@@ -372,6 +399,24 @@ void render_manage_tab(const LiveUiSnapshot& snapshot, float avail_w, float font
                             }
                         } else {
                             line += " [inactive]";
+                        }
+                        const float fh = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, line.c_str(), text_w)).y);
+                        files_h += fh + line_gap;
+                        file_lines.push_back({std::move(line), color});
+                    }
+                    for (const std::wstring& rel_script : mod.scripts) {
+                        std::string line = "  - " + to_utf8_lossy(rel_script);
+                        uint32_t color = im_col32(142, 152, 168);
+                        if (mod.enabled && mod.in_profile && !has_error) {
+                            if (g_draft_overlay_mode == "DYNAMIC") {
+                                line += " [lua script]";
+                                color = im_col32(119, 220, 165);
+                            } else {
+                                line += " [lua script - dynamic only]";
+                                color = im_col32(235, 190, 111);
+                            }
+                        } else {
+                            line += " [lua script - inactive]";
                         }
                         const float fh = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, line.c_str(), text_w)).y);
                         files_h += fh + line_gap;
@@ -447,11 +492,19 @@ void render_manage_tab(const LiveUiSnapshot& snapshot, float avail_w, float font
                         pending_move_delta = 1;
                     }
                 }
-                if (mod.total_files > 0) {
+                if (mod.total_files > 0 || script_count > 0) {
                     g_menu_same_line(0.0f, font_sz * 0.28f);
-                    const std::string files_label = (expanded
-                        ? "hide files##ml.fl."
-                        : ("files (" + std::to_string(mod.total_files) + ")##ml.fl.")) + id_suffix;
+                    std::string files_label;
+                    if (expanded) {
+                        files_label = (mod.total_files == 0 ? "hide scripts##ml.fl." : "hide files##ml.fl.") + id_suffix;
+                    } else if (mod.total_files == 0) {
+                        files_label = "scripts (" + std::to_string(script_count) + ")##ml.fl." + id_suffix;
+                    } else if (script_count > 0) {
+                        files_label = "files (" + std::to_string(mod.total_files) + " + " +
+                            std::to_string(script_count) + " lua)##ml.fl." + id_suffix;
+                    } else {
+                        files_label = "files (" + std::to_string(mod.total_files) + ")##ml.fl." + id_suffix;
+                    }
                     if (g_game_menu_button(files_label.c_str(), theme_kind, expanded, 0.80f, nullptr)) {
                         if (expanded) g_expanded_mods.erase(mod.id);
                         else g_expanded_mods.insert(mod.id);
@@ -540,13 +593,19 @@ void render_diagnostics_tab(const LiveUiSnapshot& snapshot, float avail_w, float
         subtitle = "Hook inactive (" + snapshot.api_state + ").";
         subtitle_color = im_col32(235, 190, 111);
     } else {
+        const ScriptHostSummary lua_info = script_host_summary();
         subtitle = "OK " + std::to_string(snapshot.counts.confirmed) +
-            " | errors " + std::to_string(snapshot.counts.errors) +
+            " | err " + std::to_string(snapshot.counts.errors) +
             " | pending " + std::to_string(snapshot.counts.pending) + "/" +
             std::to_string(snapshot.counts.total) + " | calls " +
             std::to_string(snapshot.mod_resource_calls) + " | parser " +
             std::to_string(snapshot.parser_errors_total);
-        if (snapshot.counts.errors > 0 || snapshot.parser_errors_total > 0)
+        if (lua_info.loaded_scripts > 0 || lua_info.failed_scripts > 0) {
+            subtitle += " | lua " + std::to_string(lua_info.loaded_scripts) +
+                " (" + std::to_string(lua_info.patches_applied) + " patched)";
+        }
+        if (snapshot.counts.errors > 0 || snapshot.parser_errors_total > 0 ||
+            lua_info.failed_scripts > 0 || lua_info.runtime_errors > 0)
             subtitle_color = im_col32(255, 126, 126);
         else if (snapshot.counts.pending > 0)
             subtitle_color = im_col32(235, 190, 111);
@@ -610,7 +669,19 @@ void render_diagnostics_tab(const LiveUiSnapshot& snapshot, float avail_w, float
                     if (snapshot.api_state != "ACTIVE") {
                         details = source_label + " | hook inactive";
                     } else if (mod.overrides == 0) {
-                        details = "No active overrides";
+                        unsigned int mod_scripts = 0;
+                        {
+                            std::lock_guard<std::mutex> guard(g_state_mutex);
+                            for (const ActiveScript& script : g_scripts) {
+                                if (script.mod_name == mod.name && script.mod_id == mod.id) ++mod_scripts;
+                            }
+                        }
+                        if (mod_scripts > 0) {
+                            details = count_label(mod_scripts, "Lua script", "Lua scripts") + " (dynamic patching)";
+                            detail_color = im_col32(119, 220, 165);
+                        } else {
+                            details = "No active overrides";
+                        }
                     } else {
                         details = source_label + " | " + count_label(mod.overrides, "override", "overrides") +
                             " | ok " + std::to_string(mod.confirmed) +

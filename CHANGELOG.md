@@ -4,6 +4,21 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-02
+
+### Added
+
+- Embedded **Lua 5.4.7** statically inside `dt_hook.dll` (MIT license, zero extra runtime DLL dependencies) with a strict sandbox: blocks `io`, `os`, `package`, `debug`, `dofile`, `loadfile`, `load`, and binary bytecode chunks, enforces an 8 MiB VM memory cap and a 2,000,000-instruction per-call limit, and isolates per-mod errors.
+- Added Lua resource patching (`mods/<ModName>/scripts/*.lua`) in Dynamic Overlay mode via `dt.on_resource(pattern, fn)` (exact paths and `*`/`?` wildcards) with deterministic load-order chaining (lowest priority runs first, `#1` runs last and wins).
+- Added comment-preserving TOML patching helpers (`dt.toml.get`, `dt.toml.set`, `dt.toml.mul`, `dt.toml.add`) supporting scalars and flat arrays (colors/vectors), capability probing (`dt.has`), and mod-attributed logging (`dt.log`, `dt.warn`, `dt.error`).
+- Added Python loader discovery, UTF-8/size validation, SHA-256 TOCTOU hashing, `--install-mod` ZIP support, `--check-mods` script counts, and manifest `SCRIPT` / `CATALOG_SCRIPT` rows (working both with the native menu and with `--no-native-menu`).
+- Added modding guides (`sdk/docs/RESOURCE_MODS.md`, `sdk/docs/LUA_SCRIPTING.md`), SDK architecture specification (`sdk/DESIGN.md`), starter templates (`sdk/templates/mod.toml`, `sdk/templates/init.lua`), LuaLS type stubs (`sdk/lua/dt.lua`), and a working Lua TOML patch example (`sdk/examples/lua_patch/`), packaged across `DirtTown-ModLoader-SDK-vX.Y.Z.zip` (without examples) and `DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip` (with examples).
+
+### Changed
+
+- Displayed live Lua script counts and expandable script lists on mod cards in the in-game **Load Order** tab, plus live script and patch counts in **Diagnostics**.
+- Included `LUA-LICENSE.txt` in Windows x64 release packages and updated `scripts/verify_release.py` to validate `release-win64`, `sdk`, and `sdk-examples` contents.
+
 ## [0.8.3] - 2026-12-02
 
 ### Added

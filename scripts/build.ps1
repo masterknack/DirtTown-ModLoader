@@ -120,11 +120,15 @@ try {
     New-Item -ItemType Directory -Path (Split-Path $dllOutput -Parent) -Force | Out-Null
 
     $minhookRoot = Join-Path $repoRoot 'src\hook\third_party\minhook'
+    $luaRoot = Join-Path $repoRoot 'src\hook\third_party\lua'
+    $luaSrcRoot = Join-Path $luaRoot 'src'
     $sourceRoot = Join-Path $minhookRoot 'src'
     $includeRoot = Join-Path $minhookRoot 'include'
     $hookSrcRoot = Join-Path $repoRoot 'src\hook'
     $objectRoot = Join-Path $buildRoot 'minhook-objects'
+    $luaObjectRoot = Join-Path $buildRoot 'lua-objects'
     New-Item -ItemType Directory -Path $objectRoot -Force | Out-Null
+    New-Item -ItemType Directory -Path $luaObjectRoot -Force | Out-Null
 
     $cSources = @(
         (Join-Path $sourceRoot 'buffer.c'),
@@ -143,8 +147,20 @@ try {
         $objects += $object
     }
 
+    $luaSources = Get-ChildItem -LiteralPath $luaSrcRoot -Filter '*.c' | Sort-Object Name
+    foreach ($luaFile in $luaSources) {
+        $luaObj = Join-Path $luaObjectRoot ($luaFile.BaseName + '.o')
+        Invoke-Native $gcc.Source @(
+            '-c', '-O2', '-std=c99', '-D_WIN32_WINNT=0x0601',
+            "-I$luaSrcRoot",
+            $luaFile.FullName, '-o', $luaObj
+        )
+        $objects += $luaObj
+    }
+
     $hookLibSources = @(
         (Join-Path $hookSrcRoot 'metadata.cpp'),
+        (Join-Path $hookSrcRoot 'script_host.cpp'),
         (Join-Path $hookSrcRoot 'resource_hook.cpp'),
         (Join-Path $hookSrcRoot 'parser_hook.cpp'),
         (Join-Path $hookSrcRoot 'ui_panel.cpp')
@@ -201,6 +217,7 @@ try {
         Copy-Item -LiteralPath $dllOutput -Destination (Join-Path $packageRoot 'modloader')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $packageRoot
         Copy-Item -LiteralPath (Join-Path $minhookRoot 'LICENSE.txt') -Destination (Join-Path $packageRoot 'MINHOOK-LICENSE.txt')
+        Copy-Item -LiteralPath (Join-Path $luaRoot 'LICENSE.txt') -Destination (Join-Path $packageRoot 'LUA-LICENSE.txt')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination $packageRoot
         Copy-Item -LiteralPath (Join-Path $repoRoot 'CHANGELOG.md') -Destination $packageRoot
 

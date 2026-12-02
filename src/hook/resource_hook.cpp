@@ -236,6 +236,27 @@ static void record_resource_open(size_t resource_index, bool success, const char
     if (g_resource_status_event) SetEvent(g_resource_status_event);
 }
 
+static bool read_game_bytes(void** output, std::vector<char>& bytes_out) {
+    if (!output || !memory_range_accessible(output, sizeof(GameByteString), false)) return false;
+    auto* target = reinterpret_cast<const GameByteString*>(output);
+    GameByteString current{};
+    std::memcpy(&current, target, sizeof(current));
+    const char* const inline_pointer = target->storage.inline_data;
+    const bool is_inline = current.data == inline_pointer;
+    if (is_inline) {
+        if (current.size > 15) return false;
+        bytes_out.assign(current.storage.inline_data, current.storage.inline_data + current.size);
+        return true;
+    }
+    if (!current.data || current.size > current.storage.capacity ||
+        current.storage.capacity > kMaxDynamicResourceBytes ||
+        !memory_range_accessible(current.data, current.size, false)) {
+        return false;
+    }
+    bytes_out.assign(current.data, current.data + current.size);
+    return true;
+}
+
 static uintptr_t __fastcall resource_open_detour(const void* game_path, void** output) {
     uintptr_t result = g_original_resource_open(game_path, output);
     g_resource_open_calls.fetch_add(1, std::memory_order_release);
@@ -245,9 +266,33 @@ static uintptr_t __fastcall resource_open_detour(const void* game_path, void** o
     std::wstring relative;
     if (!read_game_string_view(game_path, raw) || !resource_relative_path(raw, relative)) return result;
     const auto found = g_resource_index.find(lower_key(relative));
-    if (found == g_resource_index.end()) return result;
-
     const bool archive_success = (result & 0xFFu) != 0;
+
+    if (found == g_resource_index.end()) {
+        if (g_overlay_mode == "DYNAMIC" && archive_success && script_host_has_matching_hooks(relative)) {
+            try {
+                std::vector<char> bytes;
+                if (read_game_bytes(output, bytes)) {
+                    const ScriptTransformResult script_res = apply_resource_scripts(relative, bytes);
+                    if (script_res.modified) {
+                        std::string replace_failure;
+                        if (replace_game_bytes(output, bytes, replace_failure)) {
+                            std::string path_utf8;
+                            wide_to_utf8(relative, path_utf8);
+                            log_line("INFO", "Lua patched resource: %s (%u hooks, %zu bytes)",
+                                     path_utf8.c_str(), script_res.hooks_modified, bytes.size());
+                        } else {
+                            log_line("WARN", "Lua patch rejected by allocator: %s", replace_failure.c_str());
+                        }
+                    }
+                }
+            } catch (...) {
+                log_line("ERROR", "exception applying Lua patch");
+            }
+        }
+        return result;
+    }
+
     bool final_success = archive_success;
     const char* event_result = archive_success ? "READ_OK" : "READ_ERROR";
     const char* event_source = archive_success ? "PACK" : "NONE";
@@ -262,20 +307,21 @@ static uintptr_t __fastcall resource_open_detour(const void* game_path, void** o
             std::string failure;
             if (read_dynamic_override(resource, replacement, failure)) {
                 const ScriptTransformResult script_res = apply_resource_scripts(resource.path, replacement);
-                if (!script_res.error.empty()) {
-                    event_detail = "script error: " + script_res.error;
-                } else {
-                    std::string replace_failure;
-                    if (replace_game_bytes(output, replacement, replace_failure)) {
-                        result = 1;
-                        final_success = true;
-                        event_result = "OVERRIDDEN";
-                        event_source = "MOD";
-                        event_bytes = replacement.size();
-                        override_applied = true;
-                    } else {
-                        event_detail = "override rejected: " + replace_failure;
+                std::string replace_failure;
+                if (replace_game_bytes(output, replacement, replace_failure)) {
+                    result = 1;
+                    final_success = true;
+                    event_result = "OVERRIDDEN";
+                    event_source = "MOD";
+                    event_bytes = replacement.size();
+                    override_applied = true;
+                    if (script_res.modified) {
+                        event_detail = "patched by " + std::to_string(script_res.hooks_modified) + " Lua hook(s)";
+                    } else if (!script_res.error.empty()) {
+                        event_detail = "script error: " + script_res.error;
                     }
+                } else {
+                    event_detail = "override rejected: " + replace_failure;
                 }
             } else {
                 event_detail = std::move(failure);

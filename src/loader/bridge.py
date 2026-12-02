@@ -59,7 +59,7 @@ def _valid_mod_folder_name(value):
 def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
                       file_hashes=None, archive_hash=None, overlay_mode='ARCHIVE',
                       native_menu=False, catalog=None, profile_name=None,
-                      available_profiles=None, debug_mode=False):
+                      available_profiles=None, debug_mode=False, scripts=None):
     """Atomically write active mod metadata into modloader/.runtime/active-mods.tsv."""
     session_id = session_id or uuid.uuid4().hex
     if not _valid_session_id(session_id):
@@ -130,9 +130,37 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
 
     catalog_rows = []
     catalog_file_rows = []
+    catalog_script_rows = []
     catalog_meta_rows = []
     catalog_error_rows = []
     available_profile_rows = []
+    script_rows = []
+    if scripts:
+        seen_scripts = set()
+        for item in scripts:
+            if not isinstance(item, dict):
+                raise ValueError('Script entries must be dictionaries')
+            s_mod_id = item.get('mod_id')
+            s_mod_name = item.get('mod_name')
+            s_source = item.get('source_path')
+            s_sha256 = item.get('sha256')
+            s_rank = item.get('priority_rank', 0)
+            if (not isinstance(s_mod_id, str) or not s_mod_id or
+                    not _valid_mod_folder_name(s_mod_name) or
+                    not _valid_relative_path(s_source) or '\\' in s_source or
+                    not s_source.casefold().endswith('.lua') or
+                    s_source.split('/', 1)[0].casefold() != s_mod_name.casefold() or
+                    not _valid_sha256(s_sha256) or
+                    type(s_rank) is not int or s_rank < 0 or s_rank > 1_000_000):
+                raise ValueError(f'Invalid script entry in active mod manifest: {s_source!r}')
+            s_key = s_source.casefold()
+            if s_key in seen_scripts:
+                raise ValueError(f'Duplicate script path in active mod manifest: {s_source}')
+            seen_scripts.add(s_key)
+            script_rows.append(
+                f'SCRIPT\t{_hex_text(s_mod_id)}\t{_hex_text(s_mod_name)}\t'
+                f'{_hex_text(s_source)}\t{s_sha256}\t{s_rank}'
+            )
     if catalog is not None:
         seen_cat_names = set()
         seen_cat_ids = set()
@@ -147,6 +175,7 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
             cat_priority = entry.get('priority', 0)
             cat_overrides = entry.get('overrides', counts.get(cat_name, 0))
             cat_files = entry.get('files', [])
+            cat_scripts = entry.get('scripts', [])
             cat_error = entry.get('validation_error', '') or ''
             cat_display_name = entry.get('display_name', '') or ''
             cat_version = entry.get('version', '') or ''
@@ -158,6 +187,7 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
                     type(cat_priority) is not int or abs(cat_priority) > 1_000_000_000 or
                     type(cat_overrides) is not int or cat_overrides < 0 or cat_overrides > 1_000_000 or
                     not isinstance(cat_files, (list, tuple, set)) or
+                    not isinstance(cat_scripts, (list, tuple, set)) or
                     any(not isinstance(text, str) or len(text) > 512 or any(ord(c) < 32 for c in text)
                         for text in (cat_error, cat_display_name, cat_version, cat_author, cat_description))):
                 raise ValueError(f'Invalid catalog entry in active mod manifest: {cat_name!r}')
@@ -177,6 +207,16 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
                     raise ValueError(f'Duplicate catalog file path for {cat_name}: {rel}')
                 seen_files.add(rel_key)
                 clean_files.append(rel)
+            seen_cat_scripts = set()
+            clean_scripts = []
+            for rel in sorted(cat_scripts):
+                if not _valid_relative_path(rel) or '\\' in rel or not rel.casefold().endswith('.lua'):
+                    raise ValueError(f'Invalid catalog script path for {cat_name}: {rel!r}')
+                rel_key = rel.casefold()
+                if rel_key in seen_cat_scripts:
+                    raise ValueError(f'Duplicate catalog script path for {cat_name}: {rel}')
+                seen_cat_scripts.add(rel_key)
+                clean_scripts.append(rel)
             cat_by_name[name_key] = (cat_name, cat_id, cat_overrides)
             catalog_rows.append(
                 f'CATALOG\t{_hex_text(cat_id)}\t{_hex_text(cat_name)}\t'
@@ -185,6 +225,8 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
             )
             for rel in clean_files:
                 catalog_file_rows.append(f'CATALOG_FILE\t{_hex_text(cat_name)}\t{_hex_text(rel)}')
+            for rel in clean_scripts:
+                catalog_script_rows.append(f'CATALOG_SCRIPT\t{_hex_text(cat_name)}\t{_hex_text(rel)}')
             if any((cat_display_name, cat_version, cat_author, cat_description)):
                 catalog_meta_rows.append(
                     f'CATALOG_META\t{_hex_text(cat_name)}\t{_hex_text(cat_display_name)}\t'
@@ -237,8 +279,10 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
     )
     rows.extend(catalog_rows)
     rows.extend(catalog_file_rows)
+    rows.extend(catalog_script_rows)
     rows.extend(catalog_meta_rows)
     rows.extend(catalog_error_rows)
+    rows.extend(script_rows)
     rows.extend(available_profile_rows)
     payload = ('\n'.join(rows) + '\n').encode('ascii')
 
@@ -314,10 +358,13 @@ def read_active_mods_manifest(path):
     catalog_by_name = {}
     catalog_ids = set()
     catalog_file_seen = {}
+    catalog_script_seen = {}
     catalog_meta_seen = set()
     catalog_error_seen = set()
     available_profiles = {}
     available_profiles_folded = {}
+    parsed_scripts = []
+    seen_script_sources = set()
     for line in lines[1:]:
         if not line:
             continue
@@ -407,13 +454,14 @@ def read_active_mods_manifest(path):
                 'enabled': fields[3] == '1', 'in_profile': fields[4] == '1',
                 'order_index': order_index, 'priority': cat_priority,
                 'total_files': total_files, 'overrides': cat_overrides,
-                'files': [], 'display_name': '', 'version': '', 'author': '',
+                'files': [], 'scripts': [], 'display_name': '', 'version': '', 'author': '',
                 'description': '', 'validation_error': '',
             }
             catalog.append(entry)
             catalog_by_name[name_key] = entry
             catalog_ids.add(id_key)
             catalog_file_seen[name_key] = set()
+            catalog_script_seen[name_key] = set()
         elif fields[0] == 'CATALOG_FILE':
             if manifest_version < 6 or len(fields) != 3:
                 raise ValueError('Malformed catalog file row in active mod manifest')
@@ -429,6 +477,22 @@ def read_active_mods_manifest(path):
                 raise ValueError('Duplicate catalog file path in active mod manifest')
             catalog_file_seen[name_key].add(rel_key)
             entry['files'].append(rel)
+        elif fields[0] == 'CATALOG_SCRIPT':
+            if manifest_version < 6 or len(fields) != 3:
+                raise ValueError('Malformed catalog script row in active mod manifest')
+            cat_name = decode_text(fields[1], 'catalog script mod name')
+            rel = decode_text(fields[2], 'catalog script path')
+            name_key = cat_name.casefold()
+            entry = catalog_by_name.get(name_key)
+            if (entry is None or entry['name'] != cat_name or
+                    not _valid_relative_path(rel) or '\\' in rel or
+                    not rel.casefold().endswith('.lua')):
+                raise ValueError('Invalid catalog script reference in active mod manifest')
+            rel_key = rel.casefold()
+            if rel_key in catalog_script_seen[name_key]:
+                raise ValueError('Duplicate catalog script path in active mod manifest')
+            catalog_script_seen[name_key].add(rel_key)
+            entry['scripts'].append(rel)
         elif fields[0] == 'CATALOG_META':
             if manifest_version < 6 or len(fields) != 6:
                 raise ValueError('Malformed catalog metadata row in active mod manifest')
@@ -455,6 +519,27 @@ def read_active_mods_manifest(path):
                 raise ValueError('Invalid catalog error message in active mod manifest')
             catalog_error_seen.add(name_key)
             entry['validation_error'] = error_text
+        elif fields[0] == 'SCRIPT':
+            if manifest_version < 4 or len(fields) != 6 or not _valid_sha256(fields[4]):
+                raise ValueError('Malformed script row in active mod manifest')
+            s_mod_id = decode_text(fields[1], 'script mod ID')
+            s_mod_name = decode_text(fields[2], 'script mod name')
+            s_source = decode_text(fields[3], 'script source path')
+            s_rank = count(fields[5], 'script priority rank')
+            if (not s_mod_id or not _valid_mod_folder_name(s_mod_name) or
+                    not _valid_relative_path(s_source) or '\\' in s_source or
+                    not s_source.casefold().endswith('.lua') or
+                    s_source.split('/', 1)[0].casefold() != s_mod_name.casefold() or
+                    s_source.casefold() in seen_script_sources):
+                raise ValueError('Invalid or duplicate script row in active mod manifest')
+            seen_script_sources.add(s_source.casefold())
+            parsed_scripts.append({
+                'mod_id': s_mod_id,
+                'mod_name': s_mod_name,
+                'source_path': s_source,
+                'sha256': fields[4],
+                'priority_rank': s_rank,
+            })
         elif fields[0] == 'AVAILABLE_PROFILE':
             if manifest_version < 6 or len(fields) != 2:
                 raise ValueError('Malformed available profile row in active mod manifest')
@@ -512,6 +597,7 @@ def read_active_mods_manifest(path):
                       for relative, mod_id, name, sha256 in resources.values()},
         'source_paths': source_paths,
         'catalog': catalog,
+        'scripts': parsed_scripts,
         'available_profiles': available_profiles,
     }
 

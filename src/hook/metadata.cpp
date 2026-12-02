@@ -18,6 +18,7 @@ bool g_draft_debug_mode = false;
 bool g_saved_debug_mode = false;
 std::vector<ActiveMod> g_mods;
 std::vector<ActiveResource> g_resources;
+std::vector<ActiveScript> g_scripts;
 bool g_has_catalog = false;
 std::wstring g_profile_name;
 std::wstring g_draft_profile_name;
@@ -485,9 +486,12 @@ bool read_session_metadata() {
     std::unordered_map<std::wstring, size_t> catalog_index_by_name;
     std::set<std::wstring> seen_catalog_ids;
     std::vector<std::set<std::wstring>> seen_catalog_files;
+    std::vector<std::set<std::wstring>> seen_catalog_scripts;
     std::set<std::wstring> seen_catalog_meta;
     std::set<std::wstring> seen_catalog_error;
     std::unordered_map<std::wstring, size_t> profile_index_by_name;
+    std::vector<ActiveScript> parsed_scripts;
+    std::set<std::wstring> seen_script_sources;
 
     for (size_t index = 1; index < lines.size(); ++index) {
         if (lines[index].empty()) continue;
@@ -593,11 +597,12 @@ bool read_session_metadata() {
             if (catalog_index_by_name.count(name_key) || !seen_catalog_ids.insert(id_key).second) return false;
             catalog_index_by_name.emplace(name_key, parsed_catalog.size());
             seen_catalog_files.emplace_back();
+            seen_catalog_scripts.emplace_back();
             parsed_catalog.push_back({
                 std::move(id), std::move(name),
                 fields[3] == "1", fields[4] == "1",
                 order_index, priority, total_files, overrides,
-                {}, {}, {}, {}, {}, {}
+                {}, {}, {}, {}, {}, {}, {}
             });
         } else if (fields[0] == "CATALOG_FILE") {
             std::string mod_text;
@@ -613,6 +618,20 @@ bool read_session_metadata() {
                 parsed_catalog[found->second].name != mod_name ||
                 !seen_catalog_files[found->second].insert(lower_key(rel_path)).second) return false;
             parsed_catalog[found->second].files.push_back(std::move(rel_path));
+        } else if (fields[0] == "CATALOG_SCRIPT") {
+            std::string mod_text;
+            std::string path_text;
+            std::wstring mod_name;
+            std::wstring rel_path;
+            if (!manifest_v6 || fields.size() != 3 ||
+                !decode_hex(fields[1], mod_text) || !utf8_to_wide(mod_text, mod_name) ||
+                !decode_hex(fields[2], path_text) || !utf8_to_wide(path_text, rel_path) ||
+                !valid_relative_path(rel_path) || !lower_key(rel_path).ends_with(L".lua")) return false;
+            const auto found = catalog_index_by_name.find(lower_key(mod_name));
+            if (found == catalog_index_by_name.end() ||
+                parsed_catalog[found->second].name != mod_name ||
+                !seen_catalog_scripts[found->second].insert(lower_key(rel_path)).second) return false;
+            parsed_catalog[found->second].scripts.push_back(std::move(rel_path));
         } else if (fields[0] == "CATALOG_META") {
             std::string mod_text;
             std::wstring mod_name;
@@ -652,6 +671,27 @@ bool read_session_metadata() {
                 parsed_catalog[found->second].name != mod_name ||
                 !seen_catalog_error.insert(name_key).second) return false;
             parsed_catalog[found->second].validation_error = std::move(err_wide);
+        } else if (fields[0] == "SCRIPT") {
+            std::string id_text;
+            std::string name_text;
+            std::string src_text;
+            std::wstring id;
+            std::wstring name;
+            std::wstring src_rel;
+            unsigned int rank = 0;
+            if (!has_mode_and_sources || fields.size() != 6 ||
+                !decode_hex(fields[1], id_text) || !utf8_to_wide(id_text, id) || id.empty() ||
+                !decode_hex(fields[2], name_text) || !utf8_to_wide(name_text, name) || !valid_mod_folder_name(name) ||
+                !decode_hex(fields[3], src_text) || !utf8_to_wide(src_text, src_rel) ||
+                !valid_relative_path(src_rel) || !valid_hex(fields[4], 64) ||
+                !parse_count(fields[5], rank)) return false;
+            const size_t slash = src_rel.find(L'/');
+            if (slash == std::wstring::npos || lower_key(src_rel.substr(0, slash)) != lower_key(name)) {
+                return false;
+            }
+            const std::wstring lower_src = lower_key(src_rel);
+            if (!lower_src.ends_with(L".lua") || !seen_script_sources.insert(lower_src).second) return false;
+            parsed_scripts.push_back({std::move(id), std::move(name), std::move(src_rel), fields[4], rank});
         } else if (fields[0] == "AVAILABLE_PROFILE") {
             std::string prof_text;
             std::wstring prof_name;
@@ -751,6 +791,7 @@ bool read_session_metadata() {
     }
     g_mods = std::move(parsed_mods);
     g_resources = std::move(parsed_resources);
+    g_scripts = std::move(parsed_scripts);
     g_has_catalog = manifest_v6;
     g_draft_overlay_mode = g_overlay_mode;
     g_profile_name = std::move(parsed_profile);

@@ -24,6 +24,12 @@ from .config import (
 LOG = logging.getLogger('modloader')
 MAX_ZIP_INSTALL_FILES = 5000
 MAX_ZIP_INSTALL_BYTES = 512 * 1024 * 1024
+MAX_SCRIPT_FILE_BYTES = 1024 * 1024
+
+
+def _is_mod_script_path(rel):
+    lower = rel.casefold()
+    return lower.startswith('scripts/') and lower.endswith('.lua') and not lower.endswith('/.lua')
 
 
 def _safe_mod_folder(root, name):
@@ -89,8 +95,9 @@ def _clean_metadata_field(config, key, max_length):
 
 
 def _inspect_inactive_mod(mod, names):
-    """Validate and list archive resource paths inside an inactive mod without raising."""
+    """Validate and list archive resource paths and Lua scripts inside an inactive mod without raising."""
     files = []
+    scripts = []
     first_error = ''
     manifest = mod / 'mod.toml'
     try:
@@ -108,6 +115,17 @@ def _inspect_inactive_mod(mod, names):
                 if not first_error:
                     first_error = f'Invalid path {rel}: {error}'
                 continue
+            if _is_mod_script_path(rel):
+                try:
+                    if p.stat().st_size > MAX_SCRIPT_FILE_BYTES:
+                        raise ValueError('exceeds 1 MiB limit')
+                    p.read_text(encoding='utf-8-sig')
+                except (OSError, UnicodeError, ValueError) as error:
+                    if not first_error:
+                        first_error = f'Invalid script {rel}: {error}'
+                    continue
+                scripts.append(rel)
+                continue
             if rel not in names:
                 if not first_error:
                     first_error = f'Unknown resource: {rel}'
@@ -123,7 +141,7 @@ def _inspect_inactive_mod(mod, names):
     except OSError as error:
         if not first_error:
             first_error = f'Could not read mod files: {error}'
-    return files, first_error[:240]
+    return files, scripts, first_error[:240]
 
 
 def analyze_mods(root, names, profile=None):
@@ -191,24 +209,24 @@ def analyze_mods(root, names, profile=None):
 
         in_profile = selected is None or folded_name in selected
         if not enabled:
-            inactive_files, validation_error = _inspect_inactive_mod(mod, names)
+            inactive_files, inactive_scripts, validation_error = _inspect_inactive_mod(mod, names)
             rows.append({
                 'name': mod.name, 'id': mod_id, 'status': 'disabled',
                 'enabled': False, 'in_profile': in_profile,
                 'priority': priority, 'order_key': order_key,
                 'config_source': config_source,
-                'overrides': 0, 'files': inactive_files,
+                'overrides': 0, 'files': inactive_files, 'scripts': inactive_scripts,
                 'validation_error': validation_error, **meta,
             })
             continue
         if not in_profile:
-            inactive_files, validation_error = _inspect_inactive_mod(mod, names)
+            inactive_files, inactive_scripts, validation_error = _inspect_inactive_mod(mod, names)
             rows.append({
                 'name': mod.name, 'id': mod_id, 'status': 'not in profile',
                 'enabled': True, 'in_profile': False,
                 'priority': priority, 'order_key': order_key,
                 'config_source': config_source,
-                'overrides': 0, 'files': inactive_files,
+                'overrides': 0, 'files': inactive_files, 'scripts': inactive_scripts,
                 'validation_error': validation_error, **meta,
             })
             continue
@@ -217,7 +235,7 @@ def analyze_mods(root, names, profile=None):
             'enabled': True, 'in_profile': True,
             'priority': priority, 'order_key': order_key,
             'config_source': config_source,
-            'overrides': 0, 'files': [], 'validation_error': '', **meta,
+            'overrides': 0, 'files': [], 'scripts': [], 'validation_error': '', **meta,
         }
         found.append((order_key, priority, mod.name, mod_id, mod, row))
         rows.append(row)
@@ -227,6 +245,7 @@ def analyze_mods(root, names, profile=None):
             raise ValueError('Profile references missing mod folders: ' + ', '.join(missing))
     for order_key, priority, name, mod_id, mod, row in sorted(found, key=lambda item: item[0]):
         mod_files = []
+        mod_scripts = []
         for p in sorted(mod.rglob('*')):
             if p.is_symlink():
                 raise ValueError(f'Symlink in mod: {p}')
@@ -234,6 +253,12 @@ def analyze_mods(root, names, profile=None):
                 continue
             rel = p.relative_to(mod).as_posix()
             validate(rel)
+            if _is_mod_script_path(rel):
+                if p.stat().st_size > MAX_SCRIPT_FILE_BYTES:
+                    raise ValueError(f'Lua script exceeds 1 MiB limit: {name}/{rel}')
+                p.read_text(encoding='utf-8-sig')
+                mod_scripts.append(rel)
+                continue
             if rel not in names:
                 raise ValueError(f'Unknown resource: {name}/{rel}')
             if rel.lower().endswith('.toml'):
@@ -241,6 +266,7 @@ def analyze_mods(root, names, profile=None):
             mod_files.append(rel)
             candidates.setdefault(rel, []).append((order_key, priority, name, mod_id, p))
         row['files'] = mod_files
+        row['scripts'] = mod_scripts
     overlay, conflicts = {}, []
     effective = {}
     for rel, options in candidates.items():
@@ -272,6 +298,7 @@ def build_mod_catalog(rows):
             'priority': int(row['priority']),
             'overrides': int(row['overrides']),
             'files': list(row.get('files', ())),
+            'scripts': list(row.get('scripts', ())),
             'display_name': row.get('display_name', ''),
             'version': row.get('version', ''),
             'author': row.get('author', ''),
@@ -287,11 +314,13 @@ def mods(root, names, profile=None, include_mod_ids=False, include_catalog=False
     overlay, rows, conflicts = analyze_mods(root, names, profile)
     for row in rows:
         if row['status'] == 'active':
+            script_count = len(row.get('scripts', ()))
             LOG.info('Mod detected: %s (id=%s, priority=%s)', row['name'], row['id'], row['priority'])
-            if row['overrides']:
-                LOG.info('Mod prepared: %s (%d effective overrides)', row['name'], row['overrides'])
+            if row['overrides'] or script_count:
+                script_note = f', {script_count} Lua script(s)' if script_count else ''
+                LOG.info('Mod prepared: %s (%d effective overrides%s)', row['name'], row['overrides'], script_note)
             else:
-                LOG.warning('Mod has no effective overrides: %s', row['name'])
+                LOG.warning('Mod has no effective overrides or scripts: %s', row['name'])
         else:
             LOG.info('Mod skipped: %s (%s)', row['name'], row['status'])
     for conflict in conflicts:
@@ -324,11 +353,13 @@ def preview_mods(root, profile=None):
         if row.get('author'):
             meta_parts.append(f'by {row["author"]}')
         meta_suffix = f' ({", ".join(meta_parts)})' if meta_parts else ''
+        script_count = len(row.get('scripts', ()))
+        script_suffix = f' | scripts={script_count}' if script_count else ''
         err_suffix = f' | INVALID: {row["validation_error"]}' if row.get('validation_error') else ''
-        LOG.info('#%d Mod: %s%s (id=%s) | %s | priority=%s (%s) | overrides=%d/%d%s',
+        LOG.info('#%d Mod: %s%s (id=%s) | %s | priority=%s (%s) | overrides=%d/%d%s%s',
                  rank, row['name'], meta_suffix, row['id'], row['status'],
                  row['priority'], row.get('config_source', 'mod.toml'),
-                 row['overrides'], len(row.get('files', ())), err_suffix)
+                 row['overrides'], len(row.get('files', ())), script_suffix, err_suffix)
     for conflict in conflicts:
         LOG.warning('Conflict winner: %s | %s loses to %s (priority=%s)',
                     conflict['resource'], ', '.join(conflict['losers']), conflict['winner'], conflict['winner_priority'])
@@ -527,6 +558,7 @@ def install_mod_zip(root, archive_path):
 
         seen_rel = set()
         resource_count = 0
+        script_count = 0
         default_enabled = True
         with tempfile.TemporaryDirectory(dir=mods_folder, prefix='.installing-mod-') as temp:
             staging = Path(temp) / mod_name
@@ -537,7 +569,8 @@ def install_mod_zip(root, archive_path):
                 if rel_key in seen_rel:
                     raise ValueError(f'Duplicate file path in mod ZIP: {rel}')
                 seen_rel.add(rel_key)
-                if rel_key != 'mod.toml' and rel not in valid_resources:
+                is_script = _is_mod_script_path(rel)
+                if rel_key != 'mod.toml' and not is_script and rel not in valid_resources:
                     raise ValueError(f'Mod ZIP contains unknown resource not in data.pack: {rel}')
                 target = staging.joinpath(*rel.split('/'))
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -563,12 +596,17 @@ def install_mod_zip(root, archive_path):
                         default_enabled = cfg['enabled']
                     if 'priority' in cfg and type(cfg['priority']) is not int:
                         raise ValueError('Invalid priority value in mod.toml')
+                elif is_script:
+                    if target.stat().st_size > MAX_SCRIPT_FILE_BYTES:
+                        raise ValueError(f'Lua script exceeds 1 MiB limit: {rel}')
+                    target.read_text(encoding='utf-8-sig')
+                    script_count += 1
                 else:
                     if rel.lower().endswith('.toml'):
                         tomllib.loads(target.read_text(encoding='utf-8-sig'))
                     resource_count += 1
-            if resource_count == 0:
-                raise ValueError('Mod ZIP contains no matching game resource files')
+            if resource_count == 0 and script_count == 0:
+                raise ValueError('Mod ZIP contains no matching game resource files or Lua scripts')
             destination = mods_folder / mod_name
             os.rename(staging, destination)
 

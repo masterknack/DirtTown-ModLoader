@@ -31,7 +31,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.3"
+#define MODLOADER_VERSION "0.8.4"
 #endif
 
 namespace dt_hook {
@@ -99,6 +99,7 @@ struct CatalogMod {
     unsigned int total_files = 0;
     unsigned int session_overrides = 0;
     std::vector<std::wstring> files;
+    std::vector<std::wstring> scripts;
     std::wstring display_name;
     std::wstring version;
     std::wstring author;
@@ -145,6 +146,14 @@ struct LiveUiSnapshot {
     std::vector<LiveResourceSnapshot> resources;
 };
 
+struct ActiveScript {
+    std::wstring mod_id;
+    std::wstring mod_name;
+    std::wstring source_path;
+    std::string sha256;
+    unsigned int priority_rank = 0;
+};
+
 struct GameByteString {
     char* data;
     size_t size;
@@ -189,6 +198,7 @@ extern bool g_draft_debug_mode;
 extern bool g_saved_debug_mode;
 extern std::vector<ActiveMod> g_mods;
 extern std::vector<ActiveResource> g_resources;
+extern std::vector<ActiveScript> g_scripts;
 extern bool g_has_catalog;
 extern std::wstring g_profile_name;
 extern std::wstring g_draft_profile_name;

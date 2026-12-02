@@ -1,0 +1,8 @@
+[mod]
+id = "example-lua-patch"
+name = "Example Lua Patch"
+version = "1.0.0"
+author = "John Doe"
+description = "Demonstrates conflict-free TOML patching with Lua 5.4."
+enabled = true
+priority = 0

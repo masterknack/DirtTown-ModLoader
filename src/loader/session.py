@@ -76,7 +76,7 @@ def _prepare_mod_list_hook(root, exe, overlay, startup_timeout, log_path,
                            session_id, mod_ids, file_hashes, archive_hash,
                            overlay_mode='ARCHIVE', required=False, native_menu=True,
                            catalog=None, profile_name=None, available_profiles=None,
-                           debug_mode=False):
+                           debug_mode=False, scripts=None):
     root = Path(root)
     if required and not log_path:
         raise RuntimeError('The in-game API requires a writable ModLoader log path')
@@ -94,7 +94,8 @@ def _prepare_mod_list_hook(root, exe, overlay, startup_timeout, log_path,
                 catalog=catalog if native_menu else None,
                 profile_name=profile_name if native_menu else None,
                 available_profiles=available_profiles if native_menu else None,
-                debug_mode=debug_mode)
+                debug_mode=debug_mode,
+                scripts=scripts)
         except (OSError, RuntimeError, ValueError) as error:
             if required:
                 raise
@@ -225,6 +226,47 @@ def _finish_mod_list_hook(root, manifest):
         LOG.warning('Could not clean runtime directory: %s', error)
 
 
+def _collect_active_scripts(root, catalog):
+    """Verify and hash active Lua scripts for Dynamic Overlay sessions."""
+    if not catalog:
+        return []
+    mods_root = Path(root) / 'mods'
+    if mods_root.is_symlink() or not mods_root.is_dir():
+        return []
+    resolved_root = mods_root.resolve(strict=True)
+    result = []
+    for rank, entry in enumerate(catalog):
+        if not entry.get('enabled') or not entry.get('in_profile', True) or entry.get('validation_error'):
+            continue
+        mod_name = entry['name']
+        mod_id = entry['id']
+        for rel in entry.get('scripts', ()):
+            script_path = mods_root / mod_name / rel
+            if script_path.is_symlink() or not script_path.is_file():
+                raise ValueError(f'Lua script must be a regular file: {script_path}')
+            resolved = script_path.resolve(strict=True)
+            try:
+                source_rel = resolved.relative_to(resolved_root).as_posix()
+            except ValueError as error:
+                raise ValueError(f'Lua script must stay inside {resolved_root}: {script_path}') from error
+            before = resolved.stat()
+            if before.st_size > 1024 * 1024:
+                raise ValueError(f'Lua script exceeds 1 MiB limit: {source_rel}')
+            file_hash = digest(resolved)
+            after = resolved.stat()
+            if (before.st_size, before.st_mtime_ns, before.st_ino) != (
+                    after.st_size, after.st_mtime_ns, after.st_ino):
+                raise RuntimeError(f'Lua script changed while hashing: {resolved}')
+            result.append({
+                'mod_id': mod_id,
+                'mod_name': mod_name,
+                'source_path': source_rel,
+                'sha256': file_hash,
+                'priority_rank': rank,
+            })
+    return result
+
+
 def _dynamic_overlay_hashes(root, overlay):
     mods_root = Path(root) / 'mods'
     if mods_root.is_symlink() or not mods_root.is_dir():
@@ -265,6 +307,8 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
     warn_archive_baseline(root, initialize=True, current=original_fp)
     with original.open('rb') as f:
         overlay, mod_ids, catalog = mods(root, {r[0] for r in entries(f)}, profile, include_catalog=True)
+    if any(entry.get('enabled') and entry.get('in_profile', True) and entry.get('scripts') for entry in catalog):
+        LOG.warning('One or more active mods include Lua scripts, which only run in Dynamic Overlay mode')
     available_profiles = _load_available_profiles(root) if native_menu else None
     initial = snapshot(root)
     session_id = uuid.uuid4().hex
@@ -390,11 +434,15 @@ def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
                                          include_catalog=True)
     available_profiles = _load_available_profiles(root) if native_menu else None
     file_hashes = _dynamic_overlay_hashes(root, overlay)
+    active_scripts = _collect_active_scripts(root, catalog)
     archive_hash = archive_before['sha256']
     for relative, file_hash in sorted(file_hashes.items()):
         owner, _source = overlay[relative]
         LOG.info('Prepared dynamic resource: %s (mod=%s id=%s sha256=%s)',
                  relative, owner, mod_ids[owner], file_hash)
+    for script in active_scripts:
+        LOG.info('Prepared Lua script: %s (mod=%s id=%s sha256=%s)',
+                 script['source_path'], script['mod_name'], script['mod_id'], script['sha256'])
 
     initial = snapshot(root)
     session_id = uuid.uuid4().hex
@@ -415,13 +463,16 @@ def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
             root, exe, overlay, startup_timeout, log_path, session_id,
             mod_ids, file_hashes, archive_hash, overlay_mode='DYNAMIC', required=True,
             native_menu=native_menu, catalog=catalog, profile_name=profile,
-            available_profiles=available_profiles, debug_mode=debug_mode)
+            available_profiles=available_profiles, debug_mode=debug_mode,
+            scripts=active_scripts)
         if _dynamic_overlay_hashes(root, overlay) != file_hashes:
             raise RuntimeError('A mod source changed after activation; launch cancelled')
+        if _collect_active_scripts(root, catalog) != active_scripts:
+            raise RuntimeError('A Lua script changed after activation; launch cancelled')
         if stamp(archive) != before_stamp and archive_fingerprint(root) != archive_before:
             raise RuntimeError('data.pack changed before Steam launch; dynamic overlay cancelled')
-        LOG.info('Dynamic overlay active: %d resources; data.pack sha256 remains %s',
-                 len(overlay), archive_hash[:12])
+        LOG.info('Dynamic overlay active: %d resources, %d Lua scripts; data.pack sha256 remains %s',
+                 len(overlay), len(active_scripts), archive_hash[:12])
         launch_attempted = True
         start_steam(app_id)
         result = supervise(None, root, initial, interval, heartbeat,

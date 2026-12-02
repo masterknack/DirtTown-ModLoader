@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "script_host.hpp"
 
 namespace dt_hook {
 
@@ -15,6 +16,9 @@ DWORD WINAPI hook_thread(void*) {
         install_resource_api();
     }
     if (g_resource_api_state == "ACTIVE") {
+        if (g_overlay_mode == "DYNAMIC" && !g_scripts.empty()) {
+            script_host_initialize_from_session();
+        }
         install_parser_diagnostic_hook();
         if (g_native_menu_requested && install_native_menu()) {
             g_native_menu_active.store(true, std::memory_order_release);

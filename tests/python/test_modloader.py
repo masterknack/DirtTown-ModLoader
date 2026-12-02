@@ -1104,6 +1104,60 @@ class RuntimeArtifactTests(unittest.TestCase):
             modloader.cleanup_runtime_dir(root)
             self.assertFalse(manifest_dir.exists())
 
+    def test_v084_lua_script_discovery_zip_install_and_dynamic_manifest_hashing(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dirttown.exe').touch()
+            source = root / 'base'
+            (source / 'machines').mkdir(parents=True)
+            (source / 'machines' / 'truck.toml').write_text('mass = 1000\n', encoding='utf-8')
+            loader_archive.pack_directory(source, root / 'data.pack')
+
+            # Pure-Lua mod ZIP installs cleanly without needing full data.pack overrides.
+            zip_path = root / 'LuaPatchMod.zip'
+            lua_code = 'dt.on_resource("machines/truck.toml", function(ctx) return ctx.text end)\n'
+            with zipfile.ZipFile(zip_path, 'w') as zf:
+                zf.writestr('LuaPatchMod/mod.toml', '[mod]\nid = "lua-patch"\nauthor = "John Doe"\n')
+                zf.writestr('LuaPatchMod/scripts/init.lua', lua_code)
+            installed = modloader.install_mod_zip(root, zip_path)
+            self.assertTrue((installed / 'scripts' / 'init.lua').is_file())
+
+            overlay, rows, conflicts = modloader.analyze_mods(root, {'machines/truck.toml'})
+            self.assertEqual(overlay, {})
+            self.assertEqual(conflicts, [])
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['scripts'], ['scripts/init.lua'])
+            self.assertEqual(rows[0]['status'], 'active')
+
+            dll = root / 'modloader' / hook_bridge.HOOK_DLL
+            dll.parent.mkdir(parents=True, exist_ok=True)
+            dll.touch()
+            log_path = root / 'modloader' / 'last.log'
+            log_path.touch()
+
+            seen_scripts = []
+
+            def fake_supervise(*_args, **_kwargs):
+                manifest = hook_bridge.read_active_mods_manifest(
+                    root / 'modloader' / '.runtime' / hook_bridge.MANIFEST_NAME)
+                seen_scripts.extend(manifest['scripts'])
+                return 0
+
+            with patch.object(loader_session, 'find_steam_app_id', return_value='5471710'), \
+                    patch.object(loader_session, 'ensure_game_stopped'), \
+                    patch.object(loader_session, 'matching_process_state', return_value=([], [])), \
+                    patch.object(loader_session, 'snapshot', return_value={}), \
+                    patch.object(loader_session, 'start_steam'), \
+                    patch.object(loader_session, 'supervise', side_effect=fake_supervise):
+                rc = modloader.launch_dynamic(root, startup_timeout=0.1, log_path=str(log_path))
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(seen_scripts), 1)
+            self.assertEqual(seen_scripts[0]['mod_id'], 'lua-patch')
+            self.assertEqual(seen_scripts[0]['source_path'], 'LuaPatchMod/scripts/init.lua')
+            self.assertEqual(seen_scripts[0]['sha256'], hashlib.sha256(lua_code.encode('utf-8')).hexdigest())
+
 
 class PackCommandTests(unittest.TestCase):
     def prepare(self, root):
