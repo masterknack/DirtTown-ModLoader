@@ -36,7 +36,7 @@ No Python installation is required to use the packaged executable.
    ```powershell
    .\modloader_dt.exe --check-mods
    ```
-5. Double-click **`modloader_dt.exe`** (or run `.\modloader_dt.exe`) to start Dirt Town Demo through Steam. Click **MODS** beside **Quit** (or press `Ctrl+F10` on the main menu) to open the in-game panel.
+5. Double-click **`modloader_dt.exe`** (or run `.\modloader_dt.exe`) to start Dirt Town Demo through Steam. On the supported `dirttown.exe` build with the hook DLL present, click **MODS** beside **Quit** (or press `Ctrl+F10` on the main menu) to open the in-game panel.
 
 ## Dynamic Overlay vs. Archive Mode
 
@@ -48,7 +48,7 @@ ModLoader supports two launch modes. Both apply exact-path replacements for file
 | **Writes to `data.pack` on disk?** | **No.** `data.pack` is validated and hashed, never copied or modified. Mod bytes are supplied from `mods/` at resource-open time by the hook. | **Yes (temporary).** With 1+ active overrides, builds `modloader/data.pack.staged`, backs up `data.pack` to `modloader/data.pack.original`, replaces `data.pack`, verifies hashes before Steam launches, and restores `data.pack` after a normal session. With 0 active overrides, starts vanilla without modifying `data.pack`. |
 | **Disk writes under `modloader/`** | Writes session manifest, logs, status files, and reports under `modloader/`. | Writes staged/backup archive, `recovery-state.json`, session files, logs, and reports under `modloader/`. |
 | **Restart required? (No live reload)** | **Yes.** Replacement happens only when the game opens a resource; already loaded/cached objects are not refreshed. Editing a mod file while the game runs triggers a SHA-256 mismatch fallback (`FALLBACK/PACK_FALLBACK`) to `data.pack` on the next read. Restart via ModLoader (or **Apply & Restart**) to apply edits. | **Yes.** `data.pack` is built before launch; edits to `mods/` require restarting through ModLoader (or **Apply & Restart**). |
-| **Unsupported build / missing DLL** | On default launch, falls back to Archive Mode. With explicit `--dynamic-overlay`, refuses to launch if the hook DLL is missing; if the DLL exists on an unsupported `dirttown.exe`, the hook fails closed (`UNSUPPORTED_BUILD`) and the game runs vanilla without dynamic overrides. | Works on any `dirttown.exe` build that uses the same DIGP v1 `data.pack` format; live resource diagnostics and the native **MODS** panel are unavailable if the DLL is missing or the build is unsupported. |
+| **Unsupported build / missing DLL** | On default launch, falls back to Archive Mode. With explicit `--dynamic-overlay`, refuses to launch if the hook DLL is missing; if the DLL exists on an unsupported `dirttown.exe`, the hook fails closed (`UNSUPPORTED_BUILD`) and the game runs vanilla without dynamic overrides. | Requires a compatible `data.pack`; other builds are not guaranteed. Live resource diagnostics and the native **MODS** panel are unavailable if the DLL is missing or the build is unsupported. |
 | **Recovery if interrupted** | Not needed for `data.pack` because the archive was never modified. | Close the game, inspect with `--status`, and run `--recover` to restore `modloader/data.pack.original` to `data.pack`. |
 
 ## Common Player Workflows
