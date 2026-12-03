@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 LOG = logging.getLogger('modloader')
-VERSION = '0.8.7-dev4'
+VERSION = '0.8.7'
 MOD_DIR = 'modloader'
 RUNTIME_DIR = '.runtime'
 CONFIG_FILE = 'config.toml'

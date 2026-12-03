@@ -5,10 +5,10 @@ from .config import VERSION, read_config
 
 RELEASE_HIGHLIGHTS = {
     '0.8.7': [
+        'Redesigned in-game MODS panel: warm Dirt Town styling, clean player view by default, and an optional Expert toggle for advanced tools and diagnostics.',
         'Direct .zip mods: drop MyMod.zip straight into mods/ without unpacking.',
         'Smarter in-game UI: screen-edge HUD anchors, toast notifications, opt-in Mod Toolbar, and automatic mouse unlock when panels open on game load.',
-        'Persistent mod settings (dt.storage): Lua mods can now remember your preferences across restarts.',
-        'Preflight TOML checks: catches broken overrides and typos before Dirt Town launches.',
+        'Persistent mod settings (dt.storage) & preflight TOML validation: mods remember settings across restarts and broken overrides are caught before launch.',
     ],
 }
 

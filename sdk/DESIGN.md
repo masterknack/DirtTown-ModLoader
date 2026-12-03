@@ -61,16 +61,16 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
   - `dt.ui.panel(..., { show_in = "gameplay"|"menu"|"all", hotkey = "F9", auto_cursor = true })` — context-scoped panels (default `"gameplay"` so Main Menu stays clean), per-panel toggle shortcuts, and automatic cursor lock/unlock lifecycle.
 
 ### Phase 4 — v0.8.7: Mod Ecosystem, Persistence, Simple HUD & Preflight Validation
-- **Planned capabilities**: `storage`, `hud_api`.
+- **Capabilities**: `storage`, `hud_api`.
 - **Goal**: give both beginner and advanced mod authors a rock-solid application layer with zero risky new engine hooks:
-  - **Sandboxed per-mod persistence (`dt.storage`)**: `dt.storage.get(key, default)`, `dt.storage.set(key, value)` (auto-saved with debounce to `modloader/mod-data/<mod_id>.json`, 64 KiB cap, safe primitive/array types only) so settings survive restarts.
-  - **Inter-mod Custom Event Bus (`dt.events.emit`)**: decoupled messaging (`dt.events.emit("mymod:event", payload)` + `dt.events.on("mymod:event", fn)`) separating headless logic mods from optional UI panels/toolbars.
+  - **Sandboxed per-mod persistence (`dt.storage`)**: `dt.storage.get(key, default)`, `dt.storage.set(key, value)`, `dt.storage.delete(key)`, `dt.storage.clear()`, and `dt.storage.save()` (auto-saved with 0.5s debounce + shutdown flush to `modloader/mod-data/<mod_id>.json`, 64 KiB cap, max depth 8, safe JSON types only) so settings survive restarts.
+  - **Inter-mod Custom Event Bus (`dt.events.emit`)**: decoupled messaging (`dt.events.emit("mymod:event", payload)` + `dt.events.on("mymod:event", fn)`) separating headless logic mods from optional UI panels/toolbars, with deep-copied JSON-safe payloads and recursion cap (8).
   - **Simple HUD API & Notifications (`dt.notify`, `anchor`)**:
     - Screen-edge anchoring (`anchor = "top_left" | "top_center" | "top_right" | "bottom_left" | "bottom_center" | "bottom_right"` with optional `offset_x`/`offset_y`) so HUD widgets work cleanly on every resolution and UI scale without pixel math.
-    - One-line native-styled toast notifications: `dt.notify(text [, kind, seconds])` with queue and rate limiting (usable by headless mods too).
-  - **Opt-in Mod Toolbar**: a compact in-game toolbar that stays **completely hidden when empty**, allowing mods to explicitly register an icon/button entry (e.g. `dt.ui.toolbar_button(...)` or `toolbar` option on `dt.ui.panel`) to open/toggle their panel.
-  - **Data-driven preflight validator**: catches invalid `machines/*.toml` and `[[mission.task]]` fields in `--check-mods`, `--install-mod`, and the in-game **MODS** panel before launch (informed by game validators `0x000173F0`, `0x007CFDC0`, `0x000FACA0`).
-  - **Direct `.zip` mod loading**: players can drop mod `.zip` archives straight into `mods/` alongside folders, with Zip-Slip/zip-bomb validation and a hashed runtime cache under `modloader/.runtime/zip-cache/` for Dynamic Overlay + SHA-256 verification.
+    - One-line native-styled toast notifications: `dt.notify(text [, kind, seconds])` / `dt.ui.notify(...)` with queue (max 6) and per-mod rate limiting (usable by headless mods too).
+  - **Opt-in Mod Toolbar**: a compact bottom-center in-game toolbar that stays **completely hidden when empty**, allowing mods to explicitly register a button entry via `toolbar = true | "LABEL" | { label = "LABEL" }` on `dt.ui.panel(...)` or standalone `dt.ui.toolbar_button(...)` / `dt.ui.remove_toolbar_button(...)`.
+  - **Data-driven preflight TOML validator (`src/loader/toml_validator.py`)**: compares mod `.toml` overrides against their vanilla counterparts in `data.pack`, blocking syntax errors, non-finite floats (`NaN`/`Inf`), and type mismatches before launch, and warning with `did you mean ...?` typo suggestions for unknown keys in overrides and `mod.toml`.
+  - **Direct `.zip` mod loading**: players can drop mod `.zip` archives straight into `mods/` alongside folders, with Zip-Slip/symlink/zip-bomb validation and a verified runtime staging root under `modloader/.runtime/zip-mods/` (`@zip/` containment + SHA-256 verification in `dt_hook.dll`).
 
 ### Phase 5 — v0.8.8: World, Camera, Map / Minimap & Native HUD Editing
 - **Planned capabilities**: `world_api`, `camera_api`, `map_api`, `native_hud_api`.
@@ -115,8 +115,8 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 | `frame_events` | `v0.8.5` | `dt.events.on_frame(frame)`, lifecycle events, timers, and `dt.time.*` |
 | `tick_events` | `v0.8.6` | `dt.events.on_tick(dt, tick)` on live fixed-timestep gameplay ticks |
 | `input_api` | `v0.8.6` | `dt.input.is_down / just_pressed / axis / is_captured` and standalone `on_hotkey` |
-| `storage` | `v0.8.7` (planned) | Sandboxed per-mod JSON persistence (`dt.storage.get / set`) |
-| `hud_api` | `v0.8.7` (planned) | Anchored HUD helpers, `dt.notify(...)` toasts, and opt-in Mod Toolbar |
+| `storage` | `v0.8.7` | Sandboxed per-mod JSON persistence (`dt.storage.get / set`) |
+| `hud_api` | `v0.8.7` | Anchored HUD helpers, `dt.notify(...)` toasts, and opt-in Mod Toolbar |
 | `world_api` | `v0.8.8` (planned) | World time and terrain queries (`dt.world.*`) |
 | `camera_api` | `v0.8.8` (planned) | Camera transform, FOV, and mode queries (`dt.camera.*`) |
 | `map_api` | `v0.8.8` (planned) | Map/minimap state, bounds, and custom mod markers (`dt.map.*`) |

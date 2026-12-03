@@ -48,7 +48,7 @@
 ---@field sim? boolean When true, counts simulation time (pauses in menus and gameplay pause); defaults to false (real session time)
 
 ---@class DtHotkeyOptions
----@field when? DtUiScope Where this hotkey is active ("gameplay" by default, "menu", or "all")
+---@field when? DtUiScope Where this hotkey is active ("gameplay" by default, "menu", "loading", or "all")
 
 ---@alias DtUiColor "default"|"muted"|"ok"|"warn"|"error"|number[]
 
@@ -195,7 +195,7 @@ function dt_events.after(seconds, callback, options) end
 ---@return integer handle
 function dt_events.every(seconds, callback, options) end
 
----Return the current game lifecycle state (`"menu"`, `"gameplay"`, or `"pause"`).
+---Return the current game lifecycle state (`"loading"`, `"menu"`, `"gameplay"`, or `"pause"`).
 ---@return DtGameState state
 function dt_events.state() end
 
@@ -347,7 +347,7 @@ function dt_storage.clear() end
 function dt_storage.save() end
 
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.7-dev1")
+---@field api_version string ModLoader script API version (e.g. "0.8.7")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers
@@ -359,7 +359,7 @@ function dt_storage.save() end
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"vehicle_api"|"world_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"vehicle_api"|string
 ---@return boolean
 function dt.has(capability) end
 

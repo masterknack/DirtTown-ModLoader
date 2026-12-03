@@ -65,16 +65,20 @@ When two active mods override the same relative path (for example `machines/doze
 Always validate before launching the game:
 
 ```powershell
-# Verify paths, TOML syntax, load order, and conflicts
+# Verify paths, TOML syntax/types against vanilla data.pack, load order, and conflicts
 .\modloader_dt.exe --check-mods
 
 # Launch with full logging and automatic mod-report-latest.json
 .\modloader_dt.exe --debug
 ```
 
+Starting in **`v0.8.7`**, ModLoader includes a **data-driven preflight TOML validator** that compares every modded `.toml` override against its vanilla counterpart inside `data.pack`:
+- **Blocking errors:** invalid UTF-8/TOML syntax, non-finite floats (`NaN` / `Inf`), and value type mismatches against vanilla (for example replacing a number with a string or mismatched color-vector element types).
+- **Non-blocking warnings:** unknown keys with `did you mean '...'?` typo suggestions in overrides and `mod.toml`.
+
 Inside the game (on the supported build with `dt_hook.dll`):
 1. Open **MODS** (`Ctrl+F10` on the main menu).
-2. Confirm your mod is listed as active under **Load Order** and check its expanded file list.
+2. Confirm your mod is listed as active. Enable **`[x] Expert`** in the header to inspect its expanded file list, priority rank, conflicts, and the **Diagnostics** tab.
 3. Enter gameplay so the game actually loads the vehicle/resource, then inspect **Diagnostics** (or run `.\modloader_dt.exe --runtime-status` / `--mod-report`) to confirm `READ_OK` and zero parser errors.
 4. Remember: `READ_OK` confirms the game read your modded bytes; always verify the actual in-game visual or gameplay effect.
 
@@ -93,13 +97,14 @@ BetterTruck-v1.0.0.zip
       truck.toml
 ```
 
-Players can install it directly with:
+Starting in **`v0.8.7`**, players can install your mod in **two** equally supported ways:
+- **Drop directly into `mods/`:** place `BetterTruck-v1.0.0.zip` straight into `<GameDir>/mods/` without extracting (works in both Dynamic Overlay and Archive Mode).
+- **Extract via CLI:**
+  ```powershell
+  .\modloader_dt.exe --install-mod BetterTruck-v1.0.0.zip
+  ```
 
-```powershell
-.\modloader_dt.exe --install-mod BetterTruck-v1.0.0.zip
-```
-
-Rules checked automatically by `--install-mod`:
-- No path traversal (`..`), drive letters, symlinks, or unsafe filenames.
-- Every `.toml` file must parse cleanly as valid UTF-8 TOML.
+Rules checked automatically for both direct `.zip` mods and `--install-mod`:
+- No path traversal (`..`), drive letters, symlinks, zip bombs, or unsafe filenames.
+- Every `.toml` file must parse cleanly as valid UTF-8 TOML and pass preflight type validation against `data.pack`.
 - Every non-manifest, non-script file must exist in `data.pack`.

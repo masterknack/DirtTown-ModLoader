@@ -20,7 +20,7 @@ if dt.has("in_game_ui") then
 end
 ```
 
-Players can show/hide all Lua UI panels at any time by pressing **`Ctrl+F11`** or clicking **`lua ui: on / off`** in **MODS → Diagnostics**.
+Players can show/hide all Lua UI panels at any time by pressing **`Ctrl+F11`** or clicking **`lua ui: on / off`** in **MODS → Diagnostics** (enable **`[x] Expert`** in the **MODS** header to view the Diagnostics tab).
 
 ### In-Game Cursor Mode (`Ctrl+F12`)
 
@@ -129,6 +129,8 @@ Fields on `frame`:
 - `frame.frame` (`integer`) — monotonic frame counter.
 - `frame.width`, `frame.height` (`number`) — current viewport resolution in pixels.
 - `frame.in_menu` (`boolean`) — `true` while the main menu is active.
+- `frame.focused` (`boolean`) — `true` while Dirt Town's window is in the foreground.
+- `frame.state` (`string`) — current lifecycle state (`"loading"`, `"menu"`, `"gameplay"`, or `"pause"`).
 
 ## 5. Safety & Performance Guardrails
 

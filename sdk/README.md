@@ -22,25 +22,27 @@ Each release ships two SDK archives:
 - **`DirtTown-ModLoader-SDK-vX.Y.Z.zip`** — guides (`sdk/docs/`), architecture spec (`DESIGN.md`), LuaLS stubs (`sdk/lua/`), and starter templates (`sdk/templates/`), without example mod folders.
 - **`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`** — full SDK including runnable example mods under `sdk/examples/`.
 
-## What is Available in `v0.8.6`
+## What is Available in `v0.8.7`
 
-- **Resource overrides**: replace any file inside `data.pack` (TOML configs, meshes, textures, audio) by placing it at the matching path under `mods/<ModName>/`.
+- **Resource overrides & direct `.zip` mods**: replace any file inside `data.pack` (TOML configs, meshes, textures, audio) by placing it at the matching path under `mods/<ModName>/`, or drop `mods/<ModName>.zip` straight into `mods/` without unpacking (preflight TOML validation catches syntax/type issues and typos before launch).
 - **Sandboxed Lua 5.4 resource patching (`v0.8.4+`)**: place scripts under `mods/<ModName>/scripts/*.lua` to patch TOML and text resources dynamically without replacing whole files:
   - `dt.on_resource(pattern, fn)` — exact path (`"machines/truck.toml"`) or wildcard (`"machines/*.toml"`).
   - `dt.toml.get / set / mul / add` — comment-preserving TOML scalar and flat-array (colors/vectors) patching.
-  - `dt.has(capability)` — check optional engine features (`logging`, `resource_patch`, `toml_patch`, `in_game_ui`, `frame_events`, `tick_events`, `input_api`) before using them.
+  - `dt.has(capability)` — check optional engine features (`logging`, `resource_patch`, `toml_patch`, `storage`, `in_game_ui`, `hud_api`, `frame_events`, `tick_events`, `input_api`) before using them.
   - `dt.log / warn / error` — structured mod-attributed logging streamed live to the CLI console.
-- **Native in-game UI, cursor mode & per-panel hotkeys (`v0.8.5+` / `v0.8.6`)**:
-  - `dt.ui.panel(id, title, draw_fn, opts)` — draggable native-styled Dear ImGui panels and HUD overlays with context scoping (`show_in = "gameplay" | "menu" | "all"`, defaulting to `"gameplay"` so the Main Menu stays uncluttered), per-panel `hotkey` (e.g. `"F9"`, `"Ctrl+Shift+M"`), and `auto_cursor = true`.
+- **Native in-game UI, Simple HUD, Mod Toolbar & cursor mode (`v0.8.5+` – `v0.8.7`)**:
+  - `dt.ui.panel(id, title, draw_fn, opts)` — draggable native-styled Dear ImGui panels and HUD overlays with screen-edge anchoring (`anchor`, `offset_x`, `offset_y`), opt-in bottom-center Mod Toolbar (`toolbar = true | "LABEL"` + `dt.ui.toolbar_button`), context scoping (`show_in = "gameplay" | "menu" | "loading" | "all"`), per-panel `hotkey`, and `auto_cursor = true`.
+  - `dt.notify(msg, kind, duration)` / `dt.ui.notify(...)` — native warm-paper toast notifications.
   - `dt.ui.is_cursor_mode()` / `dt.ui.set_cursor_mode(bool)` + `Ctrl+F12` manual cursor toggle without pausing via `Esc`, and `Ctrl+F11` global visibility toggle.
   - `dt.events.on_frame(fn)` — per-frame render callback with automatic 3-error circuit breaker and per-frame instruction cap.
-- **Fixed-timestep ticks, lifecycle events, timers & headless hotkeys (`v0.8.6`)**:
+- **Fixed-timestep ticks, lifecycle events, Custom Event Bus & persistence (`v0.8.6` – `v0.8.7`)**:
   - `dt.events.on_tick(fn)` — live 60 Hz gameplay simulation tick hook `(step_dt, tick)` (paused in menus/pause/replay seek).
-  - `dt.events.on / off / state` — lifecycle events (`menu_enter`, `game_enter`, `pause_enter`, `pause_exit`, `state_change`, `focus_lost`, `focus_gained`) and handle-based unsubscription across hooks/timers/hotkeys.
+  - `dt.events.on / off / emit / state` — lifecycle events (`loading_enter`, `loading_exit`, `menu_enter`, `game_enter`, `pause_enter`, `pause_exit`, `state_change`, `focus_lost`, `focus_gained`), custom cross-mod messaging (`dt.events.emit`), and handle-based unsubscription across hooks/timers/hotkeys.
+  - `dt.storage.get / set / delete / clear / save` — sandboxed per-mod JSON persistence under `modloader/mod-data/<mod_id>.json`.
   - `dt.events.after / every` & `dt.time.now / sim` — real-time and simulation-time timers and clocks.
   - `dt.input.is_down / just_pressed / axis / is_captured` + standalone `dt.input.on_hotkey / off_hotkey` for background mods without UI.
 - **IDE autocomplete**: add [`lua/dt.lua`](lua/dt.lua) to your Lua Language Server workspace library.
-- **ZIP packaging**: distribute `<ModName>/mod.toml` + overrides and/or `scripts/*.lua` in a ZIP; players install it with `modloader_dt.exe --install-mod <file>.zip`.
+- **ZIP packaging**: distribute `<ModName>/mod.toml` + overrides and/or `scripts/*.lua` in a ZIP; players can either drop the ZIP directly into `mods/` or install it with `modloader_dt.exe --install-mod <file>.zip`.
 
 ## Directory Layout
 

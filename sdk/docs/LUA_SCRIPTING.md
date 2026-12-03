@@ -40,11 +40,13 @@ Copy [`../templates/mod.toml`](../templates/mod.toml) and [`../templates/init.lu
    - **`nil`** to leave the resource unchanged.
 4. Because `#1` runs last, it always has final say if two scripts edit the exact same key.
 
-## 4. Lua API Reference (`v0.8.4`)
+## 4. Core Lua API Reference (`v0.8.4+`)
+
+> For additional APIs introduced in later milestones, see [`IN_GAME_UI.md`](IN_GAME_UI.md) (`dt.ui.*`, `dt.events.on_frame`, anchored HUDs, `dt.notify()`, opt-in Mod Toolbar) and [`TICK_AND_INPUT.md`](TICK_AND_INPUT.md) (`dt.events.on_tick`, `dt.input.*`, lifecycle events, timers, Custom Event Bus `dt.events.emit`, and `dt.storage.*`).
 
 ### Metadata & Capabilities
 
-- `dt.api_version` (`string`) — ModLoader script API version (e.g. `"0.8.7-dev1"`).
+- `dt.api_version` (`string`) — ModLoader script API version (e.g. `"0.8.7"`).
 - `dt.overlay_mode` (`"DYNAMIC" | "ARCHIVE"`) — Active launch mode.
 - `dt.mod` (`{ id: string, name: string }`) — Metadata of the currently executing mod.
 - `dt.has(capability) -> boolean` — Probe optional SDK capabilities before calling them.

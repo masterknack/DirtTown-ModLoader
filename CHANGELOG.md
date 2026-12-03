@@ -4,35 +4,26 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
-### Added (`0.8.7-dev4`)
+## [0.8.7] - 2026-12-03
 
-- Redesigned the in-game native **MODS** panel (`src/hook/ui_panel.cpp`) in Dirt Town's cohesive warm-paper palette with high-contrast dark ink and a new **`[ ] Expert`** mode toggle:
-  - **Default Player Mode:** clean, clutter-free mod list with display names, author/description, clear status badges (`Active`, `Off`, `Pending restart`, `Error`), one-click `[x] Enabled` / `[ ] Disabled` switches, prominent `Apply & Restart`, profile selector (when profiles exist), and `Telemetry: on/off`.
+### Added
+
+- **Redesigned native in-game MODS panel (`src/hook/ui_panel.cpp`):** warm-paper palette matching Dirt Town's Settings UI with high-contrast dark ink and a new **`[ ] Expert`** mode toggle:
+  - **Default Player Mode:** clutter-free mod list with display names, author/description, clear status indicators (`Active`, `Off`, `Pending restart`, `Problem`), one-click `[x] enabled` / `[ ] disabled` switches, prominent `Apply & Restart`, profile selector (when profiles exist), `telemetry: on/off`, and a one-click `issues (inspect)` shortcut whenever errors occur.
   - **Expert Mode (`[x] Expert`):** reveals the **Diagnostics** tab, `Save` / `Reset` / `Mode: Dynamic|Archive` / `Enable All` / `Disable All` / `Debug: on|off` controls, priority ranks (`#1`, `Up`/`Down`), internal `[mod-id]` tags, expandable `Files / Scripts` lists, conflict details, and full warm-paper resource/Lua diagnostics.
-- Fixed GitHub Actions CI (`ci-release.yml`) to install `requirements-build.txt` before running Python unit tests, and updated the roadmap table in `README.md`.
+- **Native in-game Welcome / What's New & Opt-In Telemetry modal (`src/hook/ui_panel.cpp`, `src/loader/onboarding.py`):** displays concise version highlights in Dirt Town's Main Menu and lets players opt into anonymous Sentry crash reporting (strictly off by default until confirmed; optional checkbox pre-checked and clearly labeled optional; live `telemetry: on / off` toggle synced immediately via `onboarding-choice.<PID>.tsv` with zero restart required).
+- **Privacy-scrubbed, quota-friendly Sentry telemetry (`src/loader/telemetry.py`):** Release Health sessions (`auto_session_tracking=True`), `traces_sample_rate=0.0` (no transaction quota burn), zero-cost local breadcrumbs attached only on real crashes, capped deduplicated `[dt_hook]` error reporting (max 5/session; player Lua mod errors excluded), strict PII/hostname/path scrubbing (`data_collection={"user_info": False}`), opt-out via `--no-telemetry` / `DT_NO_TELEMETRY=1` / `crash_reporting = false`, and `DT_SENTRY_DSN` env override.
+- **Direct `.zip` mod loading from `mods/`:** players can drop `MyMod.zip` straight into `mods/` without extracting; works seamlessly in both Archive Mode and Dynamic Overlay Mode (via verified staging under `modloader/.runtime/zip-mods/` and `@zip/` containment + SHA-256 checks in `dt_hook.dll`), with full support for `--check-mods`, `--enable-mod`/`--disable-mod`, `--set-order`, profiles, and the in-game **MODS** panel.
+- **Data-driven preflight TOML validation (`src/loader/toml_validator.py`):** compares mod `.toml` overrides against their vanilla counterparts in `data.pack`, blocking syntax errors, non-finite floats (`NaN`/`Inf`), and type mismatches before launch, and warning with `did you mean ...?` typo suggestions for unknown keys in overrides and `mod.toml`.
+- **Sandboxed per-mod persistent storage (`storage` capability):** `dt.storage.get`, `dt.storage.set`, `dt.storage.delete`, `dt.storage.clear`, and `dt.storage.save` writing isolated atomic JSON files under `modloader/mod-data/<mod_id>.json` (64 KiB cap, max depth 8, debounced 0.5s auto-save + clean shutdown flush).
+- **Custom cross-mod Event Bus:** `dt.events.emit(name, payload)` and custom event subscriptions on `dt.events.on(name, fn)` with deep-copied JSON-safe payload isolation per listener, reserved lifecycle-event protection, and recursion depth cap (8).
+- **Simple HUD API (`hud_api` capability) & Opt-in Mod Toolbar:** resolution-adaptive screen anchoring (`anchor = "top_left"|"top_center"|"top_right"|"bottom_left"|"bottom_center"|"bottom_right"`, `offset_x`, `offset_y`), native warm-paper toast notifications (`dt.notify(msg, kind, duration)` / `dt.ui.notify(...)`), and an opt-in bottom-center Mod Toolbar (hidden when empty) via `toolbar = true | "LABEL" | { label = "LABEL" }` or standalone `dt.ui.toolbar_button` / `dt.ui.remove_toolbar_button`.
+- **Security & privacy documentation:** added [SECURITY.md](SECURITY.md) (vulnerability disclosure policy and security model) and documented privacy/telemetry and direct `.zip` mods in [README.md](README.md); updated `sdk/` guides, LuaLS stubs (`sdk/lua/dt.lua`), and `lua_ui_panel` example.
 
-### Added (`0.8.7-dev3`)
-
-- Added native in-game **Welcome / What's New & Opt-In Telemetry** modal inside Dirt Town's Main Menu (`src/hook/ui_panel.cpp`, `src/loader/onboarding.py`) and live **`telemetry: on / off`** toggle in **MODS → Diagnostics**: telemetry starts strictly disabled by default until the player confirms in the dialog (where the optional checkbox is pre-checked and labeled optional), syncing immediately back to ModLoader via `onboarding-choice.<PID>.tsv` (`crash_reporting` + `last_seen_version` persisted in `modloader/config.toml`, zero restart required).
-- Tuned Sentry telemetry (`src/loader/telemetry.py`) for lean, high-signal reporting without burning quota: Release Health sessions (`auto_session_tracking=True`), `traces_sample_rate=0.0` (no transaction burn), zero-cost local breadcrumbs attached only on real crashes, Windows version + build compatibility + aggregate mod/script count context, strict PII/path scrubbing, and `DT_SENTRY_DSN` environment override.
-- Added [SECURITY.md](SECURITY.md) (vulnerability disclosure policy and security model) and documented privacy, opt-in telemetry, and direct `.zip` mod loading in [README.md](README.md).
-
-### Added (`0.8.7-dev2`)
-
-- Added direct `.zip` mod loading from `mods/` (players can drop `MyMod.zip` straight into `mods/` without extracting; works seamlessly in both Archive Mode and Dynamic Overlay Mode via verified staging under `modloader/.runtime/zip-mods/` and `@zip/` containment checks in `dt_hook.dll`, with full support for `--check-mods`, `--enable-mod`/`--disable-mod`, `--set-order`, profiles, and the in-game **MODS** panel).
-- Added data-driven preflight TOML validation (`src/loader/toml_validator.py`) comparing mod `.toml` overrides against their vanilla counterparts in `data.pack`: blocks syntax errors, non-finite floats (`NaN`/`Inf`), and type mismatches before launch, and logs typo suggestions (`did you mean ...?`) for unknown keys in overrides and `mod.toml`.
-- Integrated privacy-scrubbed Sentry error and crash reporting (`sentry-sdk`, `src/loader/telemetry.py`) for unhandled ModLoader crashes and internal `dt_hook` errors (strips machine names and OS usernames from file paths; opt-out via `--no-telemetry`, `DT_NO_TELEMETRY=1`, or `crash_reporting = false` in `modloader/config.toml`).
-
-### Fixed (`0.8.7-dev2`)
+### Fixed
 
 - Fixed `auto_cursor = true` panels that start open (`open = true`) not unlocking the mouse cursor immediately upon entering gameplay (`Loading -> Gameplay` / `GameEnter`).
-
-### Added (`0.8.7-dev1`)
-
-- Added sandboxed per-mod persistent storage (`storage` capability, `dt.storage.get`, `dt.storage.set`, `dt.storage.delete`, `dt.storage.clear`, `dt.storage.save`) writing isolated atomic JSON files under `modloader/mod-data/<mod_id>.json` with strict schema/size limits (64 KiB cap, max depth 8, debounced 0.5s auto-save + clean shutdown flush).
-- Added custom cross-mod Event Bus (`dt.events.emit(name, payload)` + custom event subscriptions on `dt.events.on(name, fn)`) with deep-copied JSON-safe payload isolation per listener, reserved lifecycle-event protection, and recursion depth cap (8).
-- Added Simple HUD API (`hud_api` capability): resolution-adaptive panel/HUD screen anchoring (`anchor = "top_left"|"top_center"|"top_right"|"bottom_left"|"bottom_center"|"bottom_right"`, `offset_x`, `offset_y`) and native warm-paper toast notifications (`dt.notify(msg, kind, duration)` / `dt.ui.notify(...)`) with per-mod rate limiting and fade-out.
-- Added Opt-in Mod Toolbar anchored at bottom-center (completely hidden when empty): panels can opt in with `toolbar = true | "LABEL" | { label = "LABEL" }`, and headless mods can register standalone action buttons via `dt.ui.toolbar_button(id, label, fn, opts)` and `dt.ui.remove_toolbar_button(id)`.
+- Fixed GitHub Actions CI (`ci-release.yml`) to install `requirements-build.txt` before running the Python test suite.
 
 ## [0.8.6] - 2026-12-03
 
