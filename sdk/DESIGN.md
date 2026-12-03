@@ -72,15 +72,17 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
   - **Data-driven preflight validator**: catches invalid `machines/*.toml` and `[[mission.task]]` fields in `--check-mods`, `--install-mod`, and the in-game **MODS** panel before launch (informed by game validators `0x000173F0`, `0x007CFDC0`, `0x000FACA0`).
   - **Direct `.zip` mod loading**: players can drop mod `.zip` archives straight into `mods/` alongside folders, with Zip-Slip/zip-bomb validation and a hashed runtime cache under `modloader/.runtime/zip-cache/` for Dynamic Overlay + SHA-256 verification.
 
-### Phase 5 — v0.8.8: World, Camera & Map / Minimap API
-- **Planned capabilities**: `world_api`, `camera_api`, `map_api`.
+### Phase 5 — v0.8.8: World, Camera, Map / Minimap & Native HUD Editing
+- **Planned capabilities**: `world_api`, `camera_api`, `map_api`, `native_hud_api`.
 - **Reverse engineering targets**:
   - World/session time, camera transform/FOV/mode (`0x00C61690`, `0x002C3270`), and retail availability of editor command dispatch (`0x0030BD30`).
   - Map & minimap state (`player.map`, `player.minimap`, `player.grid`), terrain bounds/height query, and safe marker/waypoint rendering.
+  - Native HUD widget entry points / ImGui window targets (vehicle speed/range HUD, mission note card, minimap, etc.) with fail-closed AOB.
 - **Planned simple Lua API**:
   - `dt.world.time()`, `dt.world.height_at(x, z)`
   - `dt.camera.get()` (returns `{ pos, dir, fov, mode }`)
   - `dt.map.is_open()`, `dt.map.minimap_visible()`, `dt.map.bounds()`, `dt.map.set_marker(id, { x, z, label, color })`, `dt.map.remove_marker(id)`
+  - `dt.hud.list()`, `dt.hud.set_visible(name, bool)`, `dt.hud.is_visible(name)`, `dt.hud.set_pos(name, opts)`, `dt.hud.extend(name, draw_fn)`, `dt.hud.replace(name, draw_fn)` — hide, reposition, extend, or replace native game HUD elements (e.g. `"vehicle_hud"`, `"mission_note"`, `"minimap"`) in 1 line of Lua.
 
 ### Phase 6 — v0.8.9: Vehicles & Jolt Physics SDK
 - **Planned capabilities**: `vehicle_api`.
@@ -118,4 +120,5 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 | `world_api` | `v0.8.8` (planned) | World time and terrain queries (`dt.world.*`) |
 | `camera_api` | `v0.8.8` (planned) | Camera transform, FOV, and mode queries (`dt.camera.*`) |
 | `map_api` | `v0.8.8` (planned) | Map/minimap state, bounds, and custom mod markers (`dt.map.*`) |
+| `native_hud_api` | `v0.8.8` (planned) | Hide, reposition, extend, or replace native game HUD elements (`dt.hud.*`) |
 | `vehicle_api` | `v0.8.9` (planned) | Runtime vehicle inspection, tuning, and safe spawning (`dt.vehicle.*`) |
