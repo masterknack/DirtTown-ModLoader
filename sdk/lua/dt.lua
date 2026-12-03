@@ -184,12 +184,22 @@ function dt_ui.is_open(id) end
 ---@return boolean visible
 function dt_ui.is_visible() end
 
----Set global visibility for Lua UI panels.
+---Set global visibility for Lua UI panels. Turning visibility off also disables UI cursor mode.
 ---@param visible boolean
 function dt_ui.set_visible(visible) end
 
+---Return true when in-game UI cursor mode (`Ctrl+F12`) is currently unlocking the mouse cursor during gameplay.
+---Always returns false if the cursor-mode hook is unavailable on this build.
+---@return boolean active
+function dt_ui.is_cursor_mode() end
+
+---Enable or disable in-game UI cursor mode programmatically during gameplay (same effect as pressing `Ctrl+F12`).
+---Automatically turns off when entering a menu, unfocusing the game, pressing `Esc`, or hiding Lua UI (`Ctrl+F11`).
+---@param enabled boolean
+function dt_ui.set_cursor_mode(enabled) end
+
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.6-dev2")
+---@field api_version string ModLoader script API version (e.g. "0.8.6-dev3")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers

@@ -11,6 +11,7 @@ namespace {
 using SimStepFn = void(__fastcall*)(void*);
 using InputEvalSlotFn = float(__fastcall*)(const void*, const void*, uint8_t, uint8_t, uint32_t);
 using InputActiveCheckFn = bool(__fastcall*)(const void*, uint8_t, const void*);
+using SdlGetWindowFlagsFn = uint64_t(__fastcall*)(void*);
 
 constexpr size_t kActionDescStride = 0x38;
 constexpr size_t kBindingEntryStride = 0x78;
@@ -36,6 +37,22 @@ std::vector<ActionMeta> g_action_meta;
 std::vector<uint8_t> g_eval_down_buf;
 std::vector<float> g_eval_axis_buf;
 std::atomic<bool> g_input_sampled_this_frame{false};
+
+SdlGetWindowFlagsFn g_original_sdl_get_window_flags = nullptr;
+const void* g_mouse_focus_return = nullptr;
+
+uint64_t __fastcall sdl_get_window_flags_detour(void* window) {
+    uint64_t flags = g_original_sdl_get_window_flags ? g_original_sdl_get_window_flags(window) : 0;
+    if (g_mouse_focus_return && __builtin_return_address(0) == g_mouse_focus_return) {
+        if (g_ui_cursor_mode.load(std::memory_order_acquire)) {
+            // Clear SDL_WINDOW_INPUT_FOCUS (bit 9 = 0x200) at the gameplay relative-mouse gate
+            // so Dirt Town cleanly disables SDL relative mouse mode, pauses camera look, and
+            // clears ImGuiConfigFlags_NoMouse while keyboard/gamepad/simulation stay live.
+            flags &= ~(1ULL << 9);
+        }
+    }
+    return flags;
+}
 
 bool is_game_foreground_window() {
     HWND foreground = GetForegroundWindow();
@@ -341,10 +358,66 @@ bool install_input_hook() {
     return true;
 }
 
+bool install_cursor_mode_hook() {
+    HMODULE module = GetModuleHandleW(nullptr);
+    if (!module) return false;
+    const size_t image_size = module_pe_image_size(module);
+    if (image_size == 0) return false;
+    const auto* base = reinterpret_cast<const uint8_t*>(module);
+
+    uintptr_t grab_gate_rva = 0;
+    size_t grab_matches = 0;
+    if (!scan_module_text_unique(module, kMouseGrabGateAobPattern, grab_gate_rva, &grab_matches)) {
+        log_line("WARN", "cursor mode disabled: mouse grab gate AOB matches=%zu", grab_matches);
+        return false;
+    }
+
+    uintptr_t focus_gate_rva = 0;
+    size_t focus_matches = 0;
+    if (!scan_module_text_unique(module, kMouseFocusGateAobPattern, focus_gate_rva, &focus_matches)) {
+        log_line("WARN", "cursor mode disabled: mouse focus gate AOB matches=%zu", focus_matches);
+        return false;
+    }
+
+    uintptr_t grab_flags_rva = 0;
+    uintptr_t focus_flags_rva = 0;
+    uintptr_t focus_jmp_rva = 0;
+    if (!decode_rip_relative_rva(base, image_size, grab_gate_rva + 8, 1, 5, grab_flags_rva) ||
+        !decode_rip_relative_rva(base, image_size, focus_gate_rva + 8, 1, 5, focus_flags_rva) ||
+        !decode_rip_relative_rva(base, image_size, focus_gate_rva + 20, 1, 5, focus_jmp_rva) ||
+        grab_flags_rva != focus_flags_rva ||
+        focus_jmp_rva != grab_gate_rva + 34) {
+        log_line("WARN", "cursor mode disabled: mouse gate cross-check failed");
+        return false;
+    }
+
+    g_mouse_focus_return = base + focus_gate_rva + 8 + 5;
+    g_ui_cursor_mode.store(false, std::memory_order_release);
+
+    void* const target = const_cast<uint8_t*>(base + focus_flags_rva);
+    MH_STATUS status = MH_CreateHook(target, reinterpret_cast<void*>(&sdl_get_window_flags_detour),
+                                     reinterpret_cast<void**>(&g_original_sdl_get_window_flags));
+    if (status == MH_OK) {
+        status = MH_EnableHook(target);
+        if (status != MH_OK) MH_RemoveHook(target);
+    }
+    if (status != MH_OK) {
+        log_line("WARN", "cursor mode hook failed (%d)", static_cast<int>(status));
+        return false;
+    }
+
+    g_cursor_hook_active.store(true, std::memory_order_release);
+    log_line("INFO", "in-game cursor mode active (Ctrl+F12 toggle, flags thunk RVA=0x%08llX)",
+             static_cast<unsigned long long>(focus_flags_rva));
+    return true;
+}
+
 void sim_input_on_frame_begin(bool in_menu) {
     const bool sampled = g_input_sampled_this_frame.exchange(false, std::memory_order_acq_rel);
     if (!g_input_api_active.load(std::memory_order_acquire)) return;
-    if (in_menu || !sampled || g_panel_open || ui_is_imgui_capturing_input()) {
+    // Only clear when no gameplay sample occurred this frame (main menu / pause) or MODS panel is open.
+    // Avoid clearing after a valid gameplay sample on mid-frame ImGui focus transitions.
+    if (in_menu || !sampled || g_panel_open) {
         script_host_clear_input_state(true);
     }
 }

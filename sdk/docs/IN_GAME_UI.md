@@ -22,6 +22,14 @@ end
 
 Players can show/hide all Lua UI panels at any time by pressing **`Ctrl+F11`** or clicking **`lua ui: on / off`** in **MODS → Diagnostics**.
 
+### In-Game Cursor Mode (`Ctrl+F12`)
+
+During live gameplay, Dirt Town locks the mouse to relative camera look (`SDL_SetWindowRelativeMouseMode`). Starting in **`v0.8.6`**, press **`Ctrl+F12`** at any time during gameplay to unlock the Windows mouse cursor and interact directly with Lua UI panels **without pausing or opening the `Esc` menu** — simulation and keyboard/gamepad driving keep running while mouse camera-look is paused.
+
+- Press **`Ctrl+F12`** again (or **`Esc`**, or hide Lua UI with **`Ctrl+F11`**) to return mouse control to the game.
+- Lua scripts can also read or toggle cursor mode via `dt.ui.is_cursor_mode()` and `dt.ui.set_cursor_mode(true|false)`.
+- While cursor mode is active, hovering or clicking interactive panels still respects normal ImGui input-capture muting for `dt.input.*`.
+
 ## 2. Registering Panels & HUD Overlays (`dt.ui.panel`)
 
 ```lua
@@ -38,6 +46,7 @@ Helper methods:
 - `dt.ui.set_open(id, true|false)` — programmatically show or hide one of your mod's panels.
 - `dt.ui.is_open(id)` — check if your panel is currently open.
 - `dt.ui.is_visible()` / `dt.ui.set_visible(bool)` — read/set global Lua UI visibility (`Ctrl+F11`).
+- `dt.ui.is_cursor_mode()` / `dt.ui.set_cursor_mode(bool)` — read/set in-game UI cursor mode (`Ctrl+F12`, `v0.8.6+`).
 
 ## 3. Widget Reference (Inside `draw_fn(ui)`)
 

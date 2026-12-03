@@ -130,6 +130,33 @@ const char* const kInputFrameCallsiteAobPattern =
     "E8 ?? ?? ?? ?? "
     "84 C0 75 16";
 
+// Main gameplay loop relative-mouse transition gate (verified unique across dirttown.exe .text).
+// Offset +8: CALL SDL_GetWindowFlags thunk (disp +9, len 5);
+// Offset +34: CMP al, [rsp+0x140] (target of mouse focus gate JMP).
+const char* const kMouseGrabGateAobPattern =
+    "48 8B 8C 24 F8 98 03 00 "
+    "E8 ?? ?? ?? ?? "
+    "A8 01 "
+    "0F 85 ?? ?? ?? ?? "
+    "66 66 2E 0F 1F 84 00 00 00 00 00 "
+    "31 C0 "
+    "3A 84 24 40 01 00 00 "
+    "74 1C "
+    "88 84 24 40 01 00 00 "
+    "0F B6 94 24 40 01 00 00 "
+    "48 8B 8C 24 F8 98 03 00 "
+    "E8 ?? ?? ?? ??";
+
+// Main gameplay loop SDL_WINDOW_INPUT_FOCUS gate for relative mouse mode (verified unique).
+// Offset +8: CALL SDL_GetWindowFlags thunk (disp +9, len 5);
+// Offset +20: JMP rel32 -> kMouseGrabGate + 34 (disp +21, len 5).
+const char* const kMouseFocusGateAobPattern =
+    "48 8B 8C 24 F8 98 03 00 "
+    "E8 ?? ?? ?? ?? "
+    "48 C1 E8 09 "
+    "83 E0 01 "
+    "E9 ?? ?? ?? ??";
+
 namespace {
 
 int hex_nibble(char ch) {

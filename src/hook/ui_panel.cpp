@@ -104,6 +104,8 @@ NativeUiApi g_ui{};
 bool g_prev_escape_down = false;
 bool g_prev_hotkey_down = false;
 bool g_prev_lua_ui_hotkey = false;
+bool g_prev_cursor_hotkey = false;
+bool g_prev_cursor_esc = false;
 unsigned long long g_frame_counter = 0;
 unsigned long long g_last_main_menu_frame = 0;
 const void* g_primary_imgui_io = nullptr;
@@ -1164,17 +1166,46 @@ void imgui_render_detour() {
         frame.height = view_h;
 
         const unsigned int panel_count = script_host_panel_count();
+        const bool game_fg = is_game_foreground();
         if (panel_count > 0) {
-            const bool game_fg = is_game_foreground();
             const bool lua_hotkey = game_fg &&
                 (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 &&
                 (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
             if (lua_hotkey && !g_prev_lua_ui_hotkey) {
                 script_host_toggle_ui_visible();
+                if (!script_host_is_ui_visible()) {
+                    g_ui_cursor_mode.store(false, std::memory_order_release);
+                }
             }
             g_prev_lua_ui_hotkey = lua_hotkey;
         } else {
             g_prev_lua_ui_hotkey = false;
+        }
+
+        // Ctrl+F12 toggles in-game UI cursor mode during gameplay (releases SDL relative mouse mode
+        // so players can click/drag Lua panels without pausing via Esc).
+        if (g_cursor_hook_active.load(std::memory_order_acquire)) {
+            if (frame.in_menu || !game_fg) {
+                g_ui_cursor_mode.store(false, std::memory_order_release);
+                g_prev_cursor_hotkey = false;
+                g_prev_cursor_esc = false;
+            } else {
+                const bool cursor_hotkey =
+                    (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 &&
+                    (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
+                if (cursor_hotkey && !g_prev_cursor_hotkey) {
+                    const bool next = !g_ui_cursor_mode.load(std::memory_order_acquire);
+                    g_ui_cursor_mode.store(next, std::memory_order_release);
+                    log_line("INFO", "in-game cursor mode %s (Ctrl+F12)", next ? "ON" : "OFF");
+                }
+                g_prev_cursor_hotkey = cursor_hotkey;
+
+                const bool esc_now = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+                if (esc_now && !g_prev_cursor_esc && g_ui_cursor_mode.load(std::memory_order_acquire)) {
+                    g_ui_cursor_mode.store(false, std::memory_order_release);
+                }
+                g_prev_cursor_esc = esc_now;
+            }
         }
 
         sim_input_on_frame_begin(frame.in_menu);

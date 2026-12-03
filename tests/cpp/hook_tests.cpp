@@ -681,12 +681,16 @@ int main() {
     if (!script_host_load_source(L"tick-mod", L"TickMod", L"TickMod/scripts/tick.lua", tick_input_lua, lua_err)) return 104;
     if (script_host_tick_hook_count() != 2) return 105;
 
+    // Frame 0: transition out of captured/menu state while a key is already held.
+    // Must NOT emit a fake rising edge on the menu->gameplay transition.
+    script_host_update_input_state({1, 0, 0}, {0.75f, 0.0f, 0.0f}, false);
+    script_host_dispatch_frame({0.008f, 1, 1920.0f, 1080.0f, false});
     // Frame 1: press brake + drive axis +0.75 (no sim tick yet — high-FPS scenario).
     script_host_update_input_state({1, 1, 0}, {0.75f, 1.0f, 0.0f}, false);
-    script_host_dispatch_frame({0.008f, 1, 1920.0f, 1080.0f, false});
+    script_host_dispatch_frame({0.008f, 2, 1920.0f, 1080.0f, false});
     // Frame 2: release brake before the sim tick runs — latched tick edge must STILL fire once!
     script_host_update_input_state({1, 0, 0}, {0.75f, 0.0f, 0.0f}, false);
-    script_host_dispatch_frame({0.008f, 2, 1920.0f, 1080.0f, false});
+    script_host_dispatch_frame({0.008f, 3, 1920.0f, 1080.0f, false});
     // Two sim ticks in one frame (low-FPS scenario): tick 1 consumes latched edge, tick 2 sees 0!
     script_host_dispatch_tick(1.0f / 60.0f, 1);
     script_host_dispatch_tick(1.0f / 60.0f, 2);
@@ -706,10 +710,50 @@ int main() {
     script_host_render_ui_panels(mock_bridge);
     if (mock_ui.last_text != "ticks=5 t_edge=1 f_edge=1 axis=0.00 cap=true dt=0.0167") return 107;
 
+    // Returning from menu while holding brake must NOT emit a fake rising edge.
+    script_host_update_input_state({0, 1, 0}, {0.0f, 1.0f, 0.0f}, false);
+    script_host_dispatch_frame({0.008f, 4, 1920.0f, 1080.0f, false});
+    script_host_dispatch_tick(1.0f / 60.0f, 6);
+    mock_ui.last_text.clear();
+    script_host_render_ui_panels(mock_bridge);
+    if (mock_ui.last_text != "ticks=6 t_edge=1 f_edge=1 axis=0.00 cap=false dt=0.0167") return 108;
+
     const ScriptHostSummary tick_sum = script_host_summary();
     if (tick_sum.registered_tick_hooks != 2 || tick_sum.input_action_count != 3 ||
-        tick_sum.runtime_errors != 3) return 108;
+        tick_sum.runtime_errors != 3) return 109;
 
+    // Cursor mode API (v0.8.6-dev3): gated by g_cursor_hook_active, reset by set_visible(false).
+    script_host_shutdown();
+    g_cursor_hook_active.store(false, std::memory_order_release);
+    g_ui_cursor_mode.store(false, std::memory_order_release);
+    script_host_set_ui_visible(true);
+    const std::string cursor_gated_lua = R"LUA(
+        assert(not dt.ui.is_cursor_mode())
+        dt.ui.set_cursor_mode(true)
+        assert(not dt.ui.is_cursor_mode())
+    )LUA";
+    if (!script_host_load_source(L"cursor-mod", L"CursorMod", L"CursorMod/scripts/cursor.lua", cursor_gated_lua, lua_err)) return 110;
+
+    script_host_shutdown();
+    g_cursor_hook_active.store(true, std::memory_order_release);
+    g_ui_cursor_mode.store(false, std::memory_order_release);
+    script_host_set_ui_visible(true);
+    const std::string cursor_active_lua = R"LUA(
+        assert(not dt.ui.is_cursor_mode())
+        dt.ui.set_cursor_mode(true)
+        assert(dt.ui.is_cursor_mode())
+        dt.ui.set_visible(false)
+        assert(not dt.ui.is_cursor_mode())
+        dt.ui.set_visible(true)
+        dt.ui.set_cursor_mode(true)
+        assert(dt.ui.is_cursor_mode())
+        dt.ui.set_cursor_mode(false)
+        assert(not dt.ui.is_cursor_mode())
+    )LUA";
+    if (!script_host_load_source(L"cursor-mod2", L"CursorMod2", L"CursorMod2/scripts/cursor2.lua", cursor_active_lua, lua_err)) return 111;
+
+    g_cursor_hook_active.store(false, std::memory_order_release);
+    g_ui_cursor_mode.store(false, std::memory_order_release);
     g_tick_hook_active.store(false, std::memory_order_release);
     g_input_api_active.store(false, std::memory_order_release);
     g_frame_hook_active.store(false, std::memory_order_release);

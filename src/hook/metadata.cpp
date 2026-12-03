@@ -44,6 +44,8 @@ std::atomic<bool> g_frame_hook_active{false};
 std::atomic<bool> g_in_game_ui_active{false};
 std::atomic<bool> g_tick_hook_active{false};
 std::atomic<bool> g_input_api_active{false};
+std::atomic<bool> g_cursor_hook_active{false};
+std::atomic<bool> g_ui_cursor_mode{false};
 std::atomic<unsigned long long> g_mod_list_presses{0};
 int g_panel_tab = 0;
 int g_status_filter = 0;

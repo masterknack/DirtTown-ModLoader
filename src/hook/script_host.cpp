@@ -1170,7 +1170,25 @@ int lua_dt_ui_is_visible(lua_State* L) {
 }
 
 int lua_dt_ui_set_visible(lua_State* L) {
-    g_ui_visible_atomic.store(lua_toboolean(L, 1) != 0, std::memory_order_release);
+    const bool visible = lua_toboolean(L, 1) != 0;
+    g_ui_visible_atomic.store(visible, std::memory_order_release);
+    if (!visible) {
+        g_ui_cursor_mode.store(false, std::memory_order_release);
+    }
+    return 0;
+}
+
+int lua_dt_ui_is_cursor_mode(lua_State* L) {
+    const bool active = g_cursor_hook_active.load(std::memory_order_acquire) &&
+                        g_ui_cursor_mode.load(std::memory_order_acquire);
+    lua_pushboolean(L, active ? 1 : 0);
+    return 1;
+}
+
+int lua_dt_ui_set_cursor_mode(lua_State* L) {
+    if (g_cursor_hook_active.load(std::memory_order_acquire)) {
+        g_ui_cursor_mode.store(lua_toboolean(L, 1) != 0, std::memory_order_release);
+    }
     return 0;
 }
 
@@ -1288,6 +1306,10 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "is_visible");
     lua_pushcfunction(L, &lua_dt_ui_set_visible);
     lua_setfield(L, -2, "set_visible");
+    lua_pushcfunction(L, &lua_dt_ui_is_cursor_mode);
+    lua_setfield(L, -2, "is_cursor_mode");
+    lua_pushcfunction(L, &lua_dt_ui_set_cursor_mode);
+    lua_setfield(L, -2, "set_cursor_mode");
     lua_setfield(L, -2, "ui");
 
     // Pre-allocate reusable `dt.mod`, `frame`, and scoped `ui` tables to avoid per-frame GC churn.
@@ -1715,6 +1737,7 @@ void script_host_update_input_state(const std::vector<uint8_t>& down_flags,
                                     bool captured) {
     std::lock_guard<std::mutex> guard(g_input_mutex);
     const size_t n = g_input_state.curr_down.size();
+    const bool was_captured = g_input_state.captured;
     g_input_state.captured = captured;
     if (n == 0) return;
 
@@ -1730,7 +1753,7 @@ void script_host_update_input_state(const std::vector<uint8_t>& down_flags,
 
     for (size_t i = 0; i < n; ++i) {
         const uint8_t down = (i < down_flags.size() && down_flags[i] != 0) ? 1u : 0u;
-        const uint8_t rising = (down && !g_input_state.prev_down[i]) ? 1u : 0u;
+        const uint8_t rising = (!was_captured && down && !g_input_state.prev_down[i]) ? 1u : 0u;
         g_input_state.curr_down[i] = down;
         g_input_state.frame_just_pressed[i] = rising;
         if (rising) {

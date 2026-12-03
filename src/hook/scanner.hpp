@@ -50,5 +50,7 @@ extern const char* const kSimStepCallsiteAobPattern;
 extern const char* const kInputEvalSlotAobPattern;
 extern const char* const kInputActiveCheckAobPattern;
 extern const char* const kInputFrameCallsiteAobPattern;
+extern const char* const kMouseGrabGateAobPattern;
+extern const char* const kMouseFocusGateAobPattern;
 
 } // namespace dt_hook
