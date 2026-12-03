@@ -4,6 +4,8 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-03
+
 ### Added
 
 - Added fail-closed fixed-timestep simulation tick hook (`tick_events` capability) on `Sim::step` (`0x00BA9A70`, cross-checked via gameplay callsite AOB + RIP-relative `g_sim_dt` decoding) and Lua 5.4 `dt.events.on_tick(fn)` receiving `(dt_seconds, tick)` strictly during live gameplay ticks, with a 250k instruction cap and 3-error automatic circuit breaker.

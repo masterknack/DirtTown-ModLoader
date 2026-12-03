@@ -278,7 +278,7 @@ function dt_ui.is_cursor_mode() end
 function dt_ui.set_cursor_mode(enabled) end
 
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.6-dev5")
+---@field api_version string ModLoader script API version (e.g. "0.8.6")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers

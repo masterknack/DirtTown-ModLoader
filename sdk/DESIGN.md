@@ -46,7 +46,7 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
   - `dt.ui.set_open(id, open)`, `dt.ui.is_open(id)`, `dt.ui.is_visible()`, `dt.ui.set_visible(bool)`.
   - `dt.events.on_frame(fn)` — per-frame callback receiving `{ dt, frame, width, height, in_menu }` with a 250k instruction cap and 3-error automatic circuit breaker.
 
-### Phase 3 — v0.8.6 (In Development — `0.8.6-dev5`): Simulation Tick, Input Layer, Lifecycle Events & Cursor/Hotkeys
+### Phase 3 — v0.8.6: Simulation Tick, Input Layer, Lifecycle Events & Cursor/Hotkeys
 - **Capabilities**: `tick_events`, `input_api` (plus in-game UI cursor mode, per-panel hotkeys/scoping, lifecycle events, timers, and standalone hotkeys).
 - **Reverse-engineered engine contracts (fail-closed AOB + RIP-relative decoding)**:
   - **Fixed-timestep simulation loop**: hooks `Sim::step(Sim*)` (`0x00BA9A70`), cross-checked against its interactive gameplay callsite (`0x00268E85`) and live `g_sim_dt` (`0x0147E170`, 1/60 s). Return-address filtering restricts `on_tick` strictly to live gameplay ticks (excluding backdrop pre-sim, main menu, pause, and replay seek). Runs synchronously on the main thread with mutex-serialized Lua VM access.
