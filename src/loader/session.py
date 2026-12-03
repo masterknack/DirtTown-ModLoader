@@ -39,13 +39,15 @@ from .config import (
     has_recovery_artifacts,
     read_config,
     recovery_paths,
+    runtime_dir,
     save_config,
     warn_archive_baseline,
 )
-from .mods import mods
+from .mods import _discover_mod_entries, _parse_zip_mod_entries, mods, stage_zip_mods_for_dynamic
 from .monitor import DEFAULT_STARTUP_TIMEOUT, matching_process_state, snapshot, stamp, supervise
 from .pe_scan import probe_game_executable
 from .report import _save_final_mod_report
+from .telemetry import set_telemetry_context
 
 LOG = logging.getLogger('modloader')
 
@@ -136,28 +138,44 @@ def _consume_pending_mod_config(root, manifest, session_id):
     mods_folder = root / 'mods'
     installed = {}
     if mods_folder.is_dir() and not mods_folder.is_symlink():
-        for path in sorted(mods_folder.iterdir()):
-            if path.is_dir() and not path.is_symlink():
-                installed[path.name.casefold()] = path.name
+        try:
+            for mod_name, source_type, mod_path in _discover_mod_entries(mods_folder):
+                installed[mod_name.casefold()] = (mod_name, source_type, mod_path)
+        except ValueError:
+            pass
     resolved = []
     seen = set()
     for entry in pending['mods']:
         key = entry['name'].casefold()
-        canonical = installed.get(key)
-        if canonical is None or key in seen:
+        found = installed.get(key)
+        if found is None or key in seen:
             continue
         seen.add(key)
-        resolved.append({'name': canonical, 'enabled': bool(entry['enabled'])})
-    for key, canonical in installed.items():
+        resolved.append({'name': found[0], 'enabled': bool(entry['enabled'])})
+    for key, (canonical, source_type, mod_path) in installed.items():
         if key not in seen:
-            manifest_file = mods_folder / canonical / 'mod.toml'
             default_enabled = True
-            if manifest_file.is_file() and not manifest_file.is_symlink():
+            if source_type == 'dir':
+                manifest_file = mod_path / 'mod.toml'
+                if manifest_file.is_file() and not manifest_file.is_symlink():
+                    try:
+                        cfg = tomllib.loads(manifest_file.read_text(encoding='utf-8-sig')).get('mod', {})
+                        if isinstance(cfg, dict) and type(cfg.get('enabled')) is bool:
+                            default_enabled = cfg['enabled']
+                    except (OSError, ValueError):
+                        pass
+            else:
                 try:
-                    cfg = tomllib.loads(manifest_file.read_text(encoding='utf-8-sig')).get('mod', {})
-                    if isinstance(cfg, dict) and type(cfg.get('enabled')) is bool:
-                        default_enabled = cfg['enabled']
-                except (OSError, ValueError):
+                    import zipfile
+                    rel_map, _w = _parse_zip_mod_entries(mod_path, set())
+                    for rel_key, info in rel_map.items():
+                        if rel_key.casefold() == 'mod.toml':
+                            with zipfile.ZipFile(mod_path, 'r') as bundle:
+                                cfg = tomllib.loads(bundle.read(info).decode('utf-8-sig')).get('mod', {})
+                            if isinstance(cfg, dict) and type(cfg.get('enabled')) is bool:
+                                default_enabled = cfg['enabled']
+                            break
+                except (OSError, UnicodeError, ValueError, Exception):
                     pass
             resolved.append({'name': canonical, 'enabled': default_enabled})
     saved_profile = pending['profile'] if pending.get('profile') is not None else _UNSET
@@ -228,29 +246,39 @@ def _finish_mod_list_hook(root, manifest):
         LOG.warning('Could not clean runtime directory: %s', error)
 
 
-def _collect_active_scripts(root, catalog):
-    """Verify and hash active Lua scripts for Dynamic Overlay sessions."""
+def _collect_active_scripts(root, catalog, zip_script_roots=None):
+    """Verify and hash active Lua scripts (from mod folders or staged .zip mods) for Dynamic Overlay."""
     if not catalog:
         return []
     mods_root = Path(root) / 'mods'
     if mods_root.is_symlink() or not mods_root.is_dir():
         return []
     resolved_root = mods_root.resolve(strict=True)
+    zip_roots = zip_script_roots or {}
+    resolved_zip_root = None
+    if zip_roots:
+        zip_stage = runtime_dir(root) / 'zip-mods'
+        if zip_stage.is_symlink() or not zip_stage.is_dir():
+            raise ValueError('Staged zip-mods directory is missing or invalid')
+        resolved_zip_root = zip_stage.resolve(strict=True)
     result = []
     for rank, entry in enumerate(catalog):
         if not entry.get('enabled') or not entry.get('in_profile', True) or entry.get('validation_error'):
             continue
         mod_name = entry['name']
         mod_id = entry['id']
+        is_zip = mod_name in zip_roots
         for rel in entry.get('scripts', ()):
-            script_path = mods_root / mod_name / rel
+            script_path = (zip_roots[mod_name] / rel) if is_zip else (mods_root / mod_name / rel)
             if script_path.is_symlink() or not script_path.is_file():
                 raise ValueError(f'Lua script must be a regular file: {script_path}')
             resolved = script_path.resolve(strict=True)
+            base_root = resolved_zip_root if is_zip else resolved_root
             try:
-                source_rel = resolved.relative_to(resolved_root).as_posix()
+                rel_under_root = resolved.relative_to(base_root).as_posix()
             except ValueError as error:
-                raise ValueError(f'Lua script must stay inside {resolved_root}: {script_path}') from error
+                raise ValueError(f'Lua script must stay inside {base_root}: {script_path}') from error
+            source_rel = f'@zip/{rel_under_root}' if is_zip else rel_under_root
             before = resolved.stat()
             if before.st_size > 1024 * 1024:
                 raise ValueError(f'Lua script exceeds 1 MiB limit: {source_rel}')
@@ -269,21 +297,36 @@ def _collect_active_scripts(root, catalog):
     return result
 
 
-def _dynamic_overlay_hashes(root, overlay):
+def _dynamic_overlay_hashes(root, overlay, zip_mods_root=None):
     mods_root = Path(root) / 'mods'
     if mods_root.is_symlink() or not mods_root.is_dir():
         raise ValueError('Dynamic overlays require a regular mods directory')
     resolved_root = mods_root.resolve(strict=True)
+    resolved_zip_root = None
+    if zip_mods_root is not None:
+        zip_stage = Path(zip_mods_root)
+        if zip_stage.is_symlink() or not zip_stage.is_dir():
+            raise ValueError('Staged zip-mods directory is missing or invalid')
+        resolved_zip_root = zip_stage.resolve(strict=True)
     hashes = {}
     for relative, (_owner, source) in overlay.items():
         source = Path(source)
         if source.is_symlink() or not source.is_file():
             raise ValueError(f'Dynamic override source must be a regular file: {source}')
         resolved_source = source.resolve(strict=True)
+        contained = False
         try:
             resolved_source.relative_to(resolved_root)
-        except ValueError as error:
-            raise ValueError(f'Dynamic override source must stay inside {resolved_root}: {source}') from error
+            contained = True
+        except ValueError:
+            if resolved_zip_root is not None:
+                try:
+                    resolved_source.relative_to(resolved_zip_root)
+                    contained = True
+                except ValueError:
+                    contained = False
+        if not contained:
+            raise ValueError(f'Dynamic override source must stay inside {resolved_root}: {source}')
         before = resolved_source.stat()
         file_hash = digest(resolved_source)
         after = resolved_source.stat()
@@ -310,6 +353,12 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
     warn_archive_baseline(root, initialize=True, current=original_fp)
     with original.open('rb') as f:
         overlay, mod_ids, catalog = mods(root, {r[0] for r in entries(f)}, profile, include_catalog=True)
+    set_telemetry_context(
+        overlay_mode='ARCHIVE',
+        active_mods=len(mod_ids),
+        zip_mods=sum(1 for c in catalog if c.get('source_type') == 'zip' and c.get('enabled')),
+        profile=profile or 'all',
+    )
     if any(entry.get('enabled') and entry.get('in_profile', True) and entry.get('scripts') for entry in catalog):
         LOG.warning('One or more active mods include Lua scripts, which only run in Dynamic Overlay mode')
     available_profiles = _load_available_profiles(root) if native_menu else None
@@ -442,9 +491,17 @@ def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
     with archive.open('rb') as stream:
         overlay, mod_ids, catalog = mods(root, {record[0] for record in entries(stream)}, profile,
                                          include_catalog=True)
+    set_telemetry_context(
+        overlay_mode='DYNAMIC',
+        active_mods=len(mod_ids),
+        zip_mods=sum(1 for c in catalog if c.get('source_type') == 'zip' and c.get('enabled')),
+        profile=profile or 'all',
+    )
+    overlay, zip_script_roots = stage_zip_mods_for_dynamic(root, overlay, catalog)
+    zip_mods_root = (runtime_dir(root) / 'zip-mods') if zip_script_roots else None
     available_profiles = _load_available_profiles(root) if native_menu else None
-    file_hashes = _dynamic_overlay_hashes(root, overlay)
-    active_scripts = _collect_active_scripts(root, catalog)
+    file_hashes = _dynamic_overlay_hashes(root, overlay, zip_mods_root=zip_mods_root)
+    active_scripts = _collect_active_scripts(root, catalog, zip_script_roots=zip_script_roots)
     archive_hash = archive_before['sha256']
     for relative, file_hash in sorted(file_hashes.items()):
         owner, _source = overlay[relative]
@@ -475,9 +532,9 @@ def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
             native_menu=native_menu, catalog=catalog, profile_name=profile,
             available_profiles=available_profiles, debug_mode=debug_mode,
             scripts=active_scripts)
-        if _dynamic_overlay_hashes(root, overlay) != file_hashes:
+        if _dynamic_overlay_hashes(root, overlay, zip_mods_root=zip_mods_root) != file_hashes:
             raise RuntimeError('A mod source changed after activation; launch cancelled')
-        if _collect_active_scripts(root, catalog) != active_scripts:
+        if _collect_active_scripts(root, catalog, zip_script_roots=zip_script_roots) != active_scripts:
             raise RuntimeError('A Lua script changed after activation; launch cancelled')
         if stamp(archive) != before_stamp and archive_fingerprint(root) != archive_before:
             raise RuntimeError('data.pack changed before Steam launch; dynamic overlay cancelled')

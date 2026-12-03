@@ -31,7 +31,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.7-dev1"
+#define MODLOADER_VERSION "0.8.7-dev2"
 #endif
 
 namespace dt_hook {
@@ -189,6 +189,12 @@ extern std::wstring g_runtime_directory;
 extern std::wstring g_game_data_prefix;
 extern std::wstring g_mods_root;
 extern std::wstring g_mods_root_final;
+extern std::wstring g_zip_mods_root;
+extern std::wstring g_zip_mods_root_final;
+bool resolve_dynamic_source_root(const std::wstring& source_relative,
+                                 const std::wstring*& base_root_out,
+                                 const std::wstring*& final_root_out,
+                                 std::wstring& sub_relative_out);
 extern std::string g_session_id;
 extern std::string g_archive_hash;
 extern std::string g_overlay_mode;

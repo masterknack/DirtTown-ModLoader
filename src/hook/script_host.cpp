@@ -2473,13 +2473,15 @@ bool ensure_lua_vm_locked() {
 }
 
 bool read_verified_script_file(const ActiveScript& script, std::string& content_out, std::string& error_out) {
-    if (g_mods_root_final.empty()) {
+    const std::wstring* base_root = nullptr;
+    const std::wstring* final_root = nullptr;
+    std::wstring relative;
+    if (!resolve_dynamic_source_root(script.source_path, base_root, final_root, relative)) {
         error_out = "mods root unavailable";
         return false;
     }
-    std::wstring relative = script.source_path;
     std::replace(relative.begin(), relative.end(), L'/', L'\\');
-    const std::wstring candidate = g_mods_root + L"\\" + relative;
+    const std::wstring candidate = *base_root + L"\\" + relative;
     HANDLE file = CreateFileW(candidate.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -2491,9 +2493,9 @@ bool read_verified_script_file(const ActiveScript& script, std::string& content_
         !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
         !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
     const std::wstring final_path = final_path_for_handle(file);
-    if (!regular || final_path.empty() || final_path.size() <= g_mods_root_final.size() ||
-        CompareStringOrdinal(final_path.data(), static_cast<int>(g_mods_root_final.size()),
-            g_mods_root_final.data(), static_cast<int>(g_mods_root_final.size()), TRUE) != CSTR_EQUAL) {
+    if (!regular || final_path.empty() || final_path.size() <= final_root->size() ||
+        CompareStringOrdinal(final_path.data(), static_cast<int>(final_root->size()),
+            final_root->data(), static_cast<int>(final_root->size()), TRUE) != CSTR_EQUAL) {
         CloseHandle(file);
         error_out = "script file rejected by path containment check";
         return false;
@@ -2898,6 +2900,10 @@ void transition_game_state_locked(lua_State* L, GameState next_state) {
         dispatch_lifecycle_event_locked(L, LifecycleEventType::MenuEnter);
     } else if (next_state == GameState::Gameplay) {
         if (prev != GameState::Pause) {
+            if (g_cursor_hook_active.load(std::memory_order_acquire) &&
+                any_auto_cursor_panel_open_locked()) {
+                g_ui_cursor_mode.store(true, std::memory_order_release);
+            }
             dispatch_lifecycle_event_locked(L, LifecycleEventType::GameEnter);
         }
     } else if (next_state == GameState::Pause) {

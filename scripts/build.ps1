@@ -101,7 +101,7 @@ try {
         return
     }
 
-    & $python -c "import PyInstaller" *> $null
+    & $python -c "import PyInstaller, sentry_sdk" *> $null
     if ($LASTEXITCODE -ne 0 -or $env:GITHUB_ACTIONS -eq 'true') {
         Invoke-Native $python @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $repoRoot 'requirements-build.txt'))
     }

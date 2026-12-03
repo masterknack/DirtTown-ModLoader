@@ -9,6 +9,26 @@ std::wstring g_runtime_directory;
 std::wstring g_game_data_prefix;
 std::wstring g_mods_root;
 std::wstring g_mods_root_final;
+std::wstring g_zip_mods_root;
+std::wstring g_zip_mods_root_final;
+
+bool resolve_dynamic_source_root(const std::wstring& source_relative,
+                                 const std::wstring*& base_root_out,
+                                 const std::wstring*& final_root_out,
+                                 std::wstring& sub_relative_out) {
+    if (source_relative.size() > 5 && source_relative.compare(0, 5, L"@zip/") == 0) {
+        if (g_zip_mods_root.empty() || g_zip_mods_root_final.empty()) return false;
+        base_root_out = &g_zip_mods_root;
+        final_root_out = &g_zip_mods_root_final;
+        sub_relative_out = source_relative.substr(5);
+        return !sub_relative_out.empty();
+    }
+    if (g_mods_root.empty() || g_mods_root_final.empty()) return false;
+    base_root_out = &g_mods_root;
+    final_root_out = &g_mods_root_final;
+    sub_relative_out = source_relative;
+    return !sub_relative_out.empty();
+}
 std::string g_session_id;
 std::string g_archive_hash;
 std::string g_overlay_mode = "ARCHIVE";
@@ -774,9 +794,10 @@ bool read_session_metadata() {
                     !utf8_to_wide(source_text, source_path) ||
                     (!source_path.empty() && !valid_relative_path(source_path))))) return false;
             if (parsed_overlay_mode == "DYNAMIC") {
-                const size_t separator = source_path.find(L'/');
+                const size_t prefix = (source_path.size() > 5 && source_path.compare(0, 5, L"@zip/") == 0) ? 5 : 0;
+                const size_t separator = source_path.find(L'/', prefix);
                 if (source_path.empty() || separator == std::wstring::npos ||
-                    CompareStringOrdinal(source_path.data(), static_cast<int>(separator),
+                    CompareStringOrdinal(source_path.data() + prefix, static_cast<int>(separator - prefix),
                         mod.data(), static_cast<int>(mod.size()), TRUE) != CSTR_EQUAL) return false;
             }
             parsed_resources.push_back({std::move(path), std::move(id), std::move(mod),
@@ -891,8 +912,9 @@ bool read_session_metadata() {
                 !decode_hex(fields[3], src_text) || !utf8_to_wide(src_text, src_rel) ||
                 !valid_relative_path(src_rel) || !valid_hex(fields[4], 64) ||
                 !parse_count(fields[5], rank)) return false;
-            const size_t slash = src_rel.find(L'/');
-            if (slash == std::wstring::npos || lower_key(src_rel.substr(0, slash)) != lower_key(name)) {
+            const size_t prefix = (src_rel.size() > 5 && src_rel.compare(0, 5, L"@zip/") == 0) ? 5 : 0;
+            const size_t slash = src_rel.find(L'/', prefix);
+            if (slash == std::wstring::npos || lower_key(src_rel.substr(prefix, slash - prefix)) != lower_key(name)) {
                 return false;
             }
             const std::wstring lower_src = lower_key(src_rel);
@@ -981,8 +1003,20 @@ bool read_session_metadata() {
     g_game_data_prefix = game_root + L"\\data\\";
     g_mods_root = game_root + L"\\mods";
     g_mods_root_final.clear();
-    if (parsed_overlay_mode == "DYNAMIC" && !initialize_mods_root(g_mods_root, g_mods_root_final)) {
-        return false;
+    g_zip_mods_root = g_runtime_directory + L"\\zip-mods";
+    g_zip_mods_root_final.clear();
+    if (parsed_overlay_mode == "DYNAMIC") {
+        if (!initialize_mods_root(g_mods_root, g_mods_root_final)) {
+            return false;
+        }
+        const bool needs_zip_root =
+            std::any_of(parsed_resources.begin(), parsed_resources.end(),
+                        [](const ActiveResource& r) { return r.source_relative.compare(0, 5, L"@zip/") == 0; }) ||
+            std::any_of(parsed_scripts.begin(), parsed_scripts.end(),
+                        [](const ActiveScript& s) { return s.source_path.compare(0, 5, L"@zip/") == 0; });
+        if (needs_zip_root && !initialize_mods_root(g_zip_mods_root, g_zip_mods_root_final)) {
+            return false;
+        }
     }
     g_session_id = std::move(parsed_session_id);
     g_archive_hash = std::move(parsed_archive_hash);

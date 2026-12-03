@@ -32,7 +32,14 @@ static bool read_dynamic_override(const ActiveResource& resource, std::vector<ch
         failure = "invalid manifest source path";
         return false;
     }
-    std::wstring source = g_mods_root + L"\\" + resource.source_relative;
+    const std::wstring* base_root = nullptr;
+    const std::wstring* final_root = nullptr;
+    std::wstring sub_relative;
+    if (!resolve_dynamic_source_root(resource.source_relative, base_root, final_root, sub_relative)) {
+        failure = "dynamic mods root unavailable";
+        return false;
+    }
+    std::wstring source = *base_root + L"\\" + sub_relative;
     std::replace(source.begin(), source.end(), L'/', L'\\');
     HANDLE file = CreateFileW(source.c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -42,9 +49,9 @@ static bool read_dynamic_override(const ActiveResource& resource, std::vector<ch
         return false;
     }
     const std::wstring final_file = final_path_for_handle(file);
-    if (final_file.empty() || final_file.size() <= g_mods_root_final.size() ||
-        CompareStringOrdinal(final_file.data(), static_cast<int>(g_mods_root_final.size()),
-            g_mods_root_final.data(), static_cast<int>(g_mods_root_final.size()), TRUE) != CSTR_EQUAL) {
+    if (final_file.empty() || final_file.size() <= final_root->size() ||
+        CompareStringOrdinal(final_file.data(), static_cast<int>(final_root->size()),
+            final_root->data(), static_cast<int>(final_root->size()), TRUE) != CSTR_EQUAL) {
         CloseHandle(file);
         failure = "source resolved outside mods directory";
         return false;

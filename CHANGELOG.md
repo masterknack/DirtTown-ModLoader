@@ -4,6 +4,16 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+### Added (`0.8.7-dev2`)
+
+- Added direct `.zip` mod loading from `mods/` (players can drop `MyMod.zip` straight into `mods/` without extracting; works seamlessly in both Archive Mode and Dynamic Overlay Mode via verified staging under `modloader/.runtime/zip-mods/` and `@zip/` containment checks in `dt_hook.dll`, with full support for `--check-mods`, `--enable-mod`/`--disable-mod`, `--set-order`, profiles, and the in-game **MODS** panel).
+- Added data-driven preflight TOML validation (`src/loader/toml_validator.py`) comparing mod `.toml` overrides against their vanilla counterparts in `data.pack`: blocks syntax errors, non-finite floats (`NaN`/`Inf`), and type mismatches before launch, and logs typo suggestions (`did you mean ...?`) for unknown keys in overrides and `mod.toml`.
+- Integrated privacy-scrubbed Sentry error and crash reporting (`sentry-sdk`, `src/loader/telemetry.py`) for unhandled ModLoader crashes and internal `dt_hook` errors (strips machine names and OS usernames from file paths; opt-out via `--no-telemetry`, `DT_NO_TELEMETRY=1`, or `crash_reporting = false` in `modloader/config.toml`).
+
+### Fixed (`0.8.7-dev2`)
+
+- Fixed `auto_cursor = true` panels that start open (`open = true`) not unlocking the mouse cursor immediately upon entering gameplay (`Loading -> Gameplay` / `GameEnter`).
+
 ### Added (`0.8.7-dev1`)
 
 - Added sandboxed per-mod persistent storage (`storage` capability, `dt.storage.get`, `dt.storage.set`, `dt.storage.delete`, `dt.storage.clear`, `dt.storage.save`) writing isolated atomic JSON files under `modloader/mod-data/<mod_id>.json` with strict schema/size limits (64 KiB cap, max depth 8, debounced 0.5s auto-save + clean shutdown flush).

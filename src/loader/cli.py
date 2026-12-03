@@ -18,6 +18,7 @@ from .archive import (
 )
 from .config import (
     VERSION,
+    _resolve_crash_reporting,
     _resolve_debug_mode,
     _resolve_default_profile,
     finalize_log_file,
@@ -41,6 +42,12 @@ from .mods import (
 from .monitor import ConsoleCloseGuard, DEFAULT_STARTUP_TIMEOUT
 from .report import show_mod_report, show_runtime_status, show_status
 from .session import _resolve_default_overlay_mode, launch, launch_dynamic
+from .telemetry import (
+    capture_exception,
+    flush_telemetry,
+    init_telemetry,
+    set_telemetry_context,
+)
 
 LOG = logging.getLogger('modloader')
 
@@ -204,6 +211,8 @@ def main(argv=None):
     p.add_argument('--debug', action='store_true',
                    help='Keep rotated logs and save mod-report-latest.json after sessions')
     p.add_argument('--no-color', action='store_true', help='Disable ANSI colored console output')
+    p.add_argument('--no-telemetry', action='store_true',
+                   help='Disable Sentry crash and error reporting for this run')
     a = p.parse_args(argv)
 
     maintenance = (a.status or a.runtime_status or a.mod_report is not None or a.recover or a.accept_game_update or
@@ -235,14 +244,40 @@ def main(argv=None):
 
     root = a.game_dir.resolve()
     _configure_console_logging(no_color=a.no_color)
+    crash_reporting = _resolve_crash_reporting(root, disabled_by_cli=a.no_telemetry)
+    init_telemetry(enabled=crash_reporting)
+    command_tag = (
+        'runtime-status' if a.runtime_status else
+        'mod-report' if a.mod_report is not None else
+        'status' if a.status else
+        'recover' if a.recover else
+        'accept-game-update' if a.accept_game_update else
+        'list-profiles' if a.list_profiles else
+        'enable-mod' if a.enable_mod else
+        'disable-mod' if a.disable_mod else
+        'set-order' if a.set_order else
+        'install-mod' if a.install_mod else
+        'create-profile' if a.create_profile else
+        'create-mod' if a.create_mod else
+        'check-mods' if a.check_mods else
+        'unpack' if a.unpack else
+        'pack' if a.pack else
+        'valid' if a.valid else
+        'build-only' if a.build_only else
+        'launch'
+    )
+    set_telemetry_context(command=command_tag)
     if a.runtime_status or a.mod_report is not None:
         try:
             if a.runtime_status:
                 return show_runtime_status(root, a.pid)
             return show_mod_report(root, a.pid, a.mod_report or None)
-        except Exception:
+        except Exception as exc:
+            capture_exception(exc, command=command_tag)
             LOG.exception('Could not read or export mod status')
             return 1
+        finally:
+            flush_telemetry()
 
     file_handler = None
     keep_log = False
@@ -340,11 +375,13 @@ def main(argv=None):
         LOG.warning('Interrupted')
         keep_log = True
         return 130
-    except Exception:
+    except Exception as exc:
+        capture_exception(exc, command=command_tag)
         LOG.exception('ModLoader failed')
         keep_log = True
         return 1
     finally:
+        flush_telemetry()
         finalize_log_file(file_handler, keep=keep_log)
         if console_guard is not None:
             console_guard.uninstall()

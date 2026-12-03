@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 LOG = logging.getLogger('modloader')
-VERSION = '0.8.7-dev1'
+VERSION = '0.8.7-dev2'
 MOD_DIR = 'modloader'
 RUNTIME_DIR = '.runtime'
 CONFIG_FILE = 'config.toml'
@@ -98,8 +98,21 @@ def runtime_dir(root, create=False):
     return folder
 
 
+def _remove_runtime_tree(path):
+    """Safely remove a regular directory tree inside modloader/.runtime/, refusing symlinks."""
+    if path.is_symlink():
+        raise ValueError(f'Symlink found inside runtime directory: {path}')
+    if path.is_file():
+        path.unlink()
+        return
+    if path.is_dir():
+        for child in list(path.iterdir()):
+            _remove_runtime_tree(child)
+        path.rmdir()
+
+
 def cleanup_runtime_dir(root):
-    """Remove transient IPC files inside modloader/.runtime/ and remove the directory if empty."""
+    """Remove transient IPC files and staged zip-mods inside modloader/.runtime/."""
     folder = Path(root) / MOD_DIR / RUNTIME_DIR
     if folder.is_symlink():
         raise ValueError(f'Runtime directory must not be a symlink: {folder}')
@@ -115,6 +128,11 @@ def cleanup_runtime_dir(root):
                 entry.unlink()
             except OSError as error:
                 LOG.warning('Could not remove transient file %s: %s', entry.name, error)
+        elif entry.is_dir() and entry.name == 'zip-mods':
+            try:
+                _remove_runtime_tree(entry)
+            except OSError as error:
+                LOG.warning('Could not remove transient directory %s: %s', entry.name, error)
     try:
         folder.rmdir()
     except OSError:
@@ -569,6 +587,9 @@ def read_config(root):
     debug = header.get('debug', False)
     if type(debug) is not bool:
         raise ValueError(f'Invalid debug value in {path}; expected true or false')
+    crash_reporting = header.get('crash_reporting', True)
+    if type(crash_reporting) is not bool:
+        raise ValueError(f'Invalid crash_reporting value in {path}; expected true or false')
     raw_mods = document.get('mods', [])
     if not isinstance(raw_mods, list):
         raise ValueError(f'Invalid [[mods]] table list in {path}')
@@ -594,6 +615,7 @@ def read_config(root):
         'overlay_mode': overlay_mode,
         'active_profile': active_profile,
         'debug': debug,
+        'crash_reporting': crash_reporting,
         'source': path.name,
     }
 
@@ -623,7 +645,7 @@ def _restore_config_bytes(root, previous_bytes):
         _atomic_write(path, previous_bytes)
 
 
-def save_config(root, entries_list, overlay_mode=None, active_profile=_UNSET, debug=_UNSET):
+def save_config(root, entries_list, overlay_mode=None, active_profile=_UNSET, debug=_UNSET, crash_reporting=_UNSET):
     """Atomically write central modloader/config.toml (highest priority first) and migrate legacy load-order.toml."""
     if overlay_mode is not None and overlay_mode not in {'ARCHIVE', 'DYNAMIC'}:
         raise ValueError('overlay_mode must be ARCHIVE or DYNAMIC')
@@ -633,8 +655,10 @@ def save_config(root, entries_list, overlay_mode=None, active_profile=_UNSET, de
         active_profile = _profile_name(active_profile)
     if debug is not _UNSET and type(debug) is not bool:
         raise ValueError('debug must be a boolean')
+    if crash_reporting is not _UNSET and type(crash_reporting) is not bool:
+        raise ValueError('crash_reporting must be a boolean')
     existing = None
-    if overlay_mode is None or active_profile is _UNSET or debug is _UNSET:
+    if overlay_mode is None or active_profile is _UNSET or debug is _UNSET or crash_reporting is _UNSET:
         try:
             existing = read_config(root)
         except (OSError, ValueError):
@@ -647,6 +671,8 @@ def save_config(root, entries_list, overlay_mode=None, active_profile=_UNSET, de
         active_profile = None
     if debug is _UNSET:
         debug = existing.get('debug', False) if existing is not None else False
+    if crash_reporting is _UNSET:
+        crash_reporting = existing.get('crash_reporting', True) if existing is not None else True
     normalized = []
     seen = set()
     for item in entries_list:
@@ -675,6 +701,8 @@ def save_config(root, entries_list, overlay_mode=None, active_profile=_UNSET, de
     if active_profile:
         lines.append(f'active_profile = {json.dumps(active_profile)}')
     lines.append(f'debug = {"true" if debug else "false"}')
+    if not crash_reporting:
+        lines.append('crash_reporting = false')
     for entry in normalized:
         lines.extend([
             '',
@@ -747,3 +775,13 @@ def _resolve_debug_mode(root, explicit_debug=False):
         return bool(cfg.get('debug', False)) if cfg is not None else False
     except (OSError, ValueError):
         return False
+
+
+def _resolve_crash_reporting(root, disabled_by_cli=False):
+    if disabled_by_cli:
+        return False
+    try:
+        cfg = read_config(root)
+        return bool(cfg.get('crash_reporting', True)) if cfg is not None else True
+    except (OSError, ValueError):
+        return True

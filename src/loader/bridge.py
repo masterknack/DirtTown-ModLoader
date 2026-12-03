@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .config import VERSION, runtime_dir
 from .monitor import matching_process_state
+from .telemetry import capture_hook_error
 
 LOG = logging.getLogger('modloader')
 HOOK_DLL = 'dt_hook.dll'
@@ -54,6 +55,16 @@ def _valid_mod_folder_name(value):
     return (isinstance(value, str) and bool(value) and '/' not in value and '\\' not in value
             and ':' not in value and value not in {'.', '..'}
             and all(ord(character) >= 32 for character in value))
+
+
+def _source_owner_segment(source_relative):
+    """Return the mod-name path segment from '<mod>/...' or '@zip/<mod>/...'."""
+    if not isinstance(source_relative, str):
+        return ''
+    trimmed = source_relative[5:] if source_relative.startswith('@zip/') else source_relative
+    if '/' not in trimmed:
+        return ''
+    return trimmed.split('/', 1)[0]
 
 
 def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
@@ -103,10 +114,16 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
     counts = {name: 0 for name in mod_ids}
     source_paths = {}
     mods_root = Path(root) / 'mods'
+    zip_mods_root = None
     if overlay_mode == 'DYNAMIC':
         if mods_root.is_symlink() or not mods_root.is_dir():
             raise ValueError('Dynamic overlays require a regular mods directory')
         mods_root = mods_root.resolve(strict=True)
+        zip_stage = folder / 'zip-mods'
+        if zip_stage.is_symlink():
+            raise ValueError('Runtime zip-mods directory must not be a symlink')
+        if zip_stage.is_dir():
+            zip_mods_root = zip_stage.resolve(strict=True)
     for mod_name, _source in overlay.values():
         if not isinstance(mod_name, str) or not mod_name:
             raise ValueError('Every effective override must have a non-empty mod name')
@@ -118,13 +135,20 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
             source_path = Path(source)
             if source_path.is_symlink() or not source_path.is_file():
                 raise ValueError(f'Dynamic override source must be a regular file: {source_path}')
+            resolved_source = source_path.resolve(strict=True)
+            source_relative = None
             try:
-                resolved_source = source_path.resolve(strict=True)
                 source_relative = resolved_source.relative_to(mods_root).as_posix()
-            except (OSError, ValueError) as error:
-                raise ValueError(f'Dynamic override source must stay inside {mods_root}: {source_path}') from error
+            except ValueError:
+                if zip_mods_root is not None:
+                    try:
+                        source_relative = '@zip/' + resolved_source.relative_to(zip_mods_root).as_posix()
+                    except ValueError:
+                        source_relative = None
+            if source_relative is None:
+                raise ValueError(f'Dynamic override source must stay inside {mods_root}: {source_path}')
             if (not _valid_relative_path(source_relative) or
-                    source_relative.split('/', 1)[0].casefold() != owner.casefold()):
+                    _source_owner_segment(source_relative).casefold() != owner.casefold()):
                 raise ValueError(f'Dynamic override source does not belong to mod {owner}: {source_path}')
             source_paths[relative] = source_relative
 
@@ -149,7 +173,7 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
                     not _valid_mod_folder_name(s_mod_name) or
                     not _valid_relative_path(s_source) or '\\' in s_source or
                     not s_source.casefold().endswith('.lua') or
-                    s_source.split('/', 1)[0].casefold() != s_mod_name.casefold() or
+                    _source_owner_segment(s_source).casefold() != s_mod_name.casefold() or
                     not _valid_sha256(s_sha256) or
                     type(s_rank) is not int or s_rank < 0 or s_rank > 1_000_000):
                 raise ValueError(f'Invalid script entry in active mod manifest: {s_source!r}')
@@ -425,7 +449,7 @@ def read_active_mods_manifest(path):
             resources[key] = (relative, mod_id, mod_name, fields[4])
             source_relative = decode_text(fields[5], 'resource source path') if manifest_version >= 4 and fields[5] else ''
             if source_relative and (not _valid_relative_path(source_relative) or
-                                    source_relative.split('/', 1)[0].casefold() != mod_name.casefold()):
+                                    _source_owner_segment(source_relative).casefold() != mod_name.casefold()):
                 raise ValueError('Invalid or misattributed resource source path in active mod manifest')
             if overlay_mode == 'DYNAMIC' and not source_relative:
                 raise ValueError('Dynamic resource row is missing its source path')
@@ -529,7 +553,7 @@ def read_active_mods_manifest(path):
             if (not s_mod_id or not _valid_mod_folder_name(s_mod_name) or
                     not _valid_relative_path(s_source) or '\\' in s_source or
                     not s_source.casefold().endswith('.lua') or
-                    s_source.split('/', 1)[0].casefold() != s_mod_name.casefold() or
+                    _source_owner_segment(s_source).casefold() != s_mod_name.casefold() or
                     s_source.casefold() in seen_script_sources):
                 raise ValueError('Invalid or duplicate script row in active mod manifest')
             seen_script_sources.add(s_source.casefold())
@@ -1161,6 +1185,8 @@ class ResourceApiWatcher:
             if level == 'ERROR':
                 self.had_runtime_issues = True
                 LOG.error('%s %s', prefix, message)
+                if mod_id == 'dt_hook':
+                    capture_hook_error('dt_hook', message)
             elif level == 'WARN':
                 self.had_runtime_issues = True
                 LOG.warning('%s %s', prefix, message)

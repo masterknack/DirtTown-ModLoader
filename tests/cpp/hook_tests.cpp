@@ -1141,6 +1141,32 @@ int main() {
         anchor_probe.x != -20.0f || anchor_probe.y != 24.0f ||
         anchor_probe.text != "clicks=1") return 160;
 
+    // v0.8.7-dev2 regression: panel starting with open=true + auto_cursor=true must automatically
+    // unlock cursor on GameEnter (Loading -> Gameplay), remain locked in Menu/Loading, and lock back on close.
+    script_host_shutdown();
+    g_in_game_ui_active.store(true, std::memory_order_release);
+    g_cursor_hook_active.store(true, std::memory_order_release);
+    g_tick_hook_active.store(true, std::memory_order_release);
+    g_ui_cursor_mode.store(false, std::memory_order_release);
+    script_host_set_ui_visible(true);
+    const std::string auto_open_cursor_lua = R"LUA(
+        dt.ui.panel("auto_open", "AutoOpen", function(ui)
+            ui.text("open on load")
+        end, { open = true, hud = false, show_in = "gameplay", auto_cursor = true })
+    )LUA";
+    if (!script_host_load_source(L"auto-mod", L"AutoMod", L"AutoMod/scripts/a.lua", auto_open_cursor_lua, lua_err)) return 161;
+    // Menu and Loading must keep cursor locked (false).
+    script_host_dispatch_frame({0.016f, 1, 1920.0f, 1080.0f, true, true});
+    if (g_ui_cursor_mode.load(std::memory_order_acquire)) return 162;
+    script_host_dispatch_frame({0.016f, 2, 1920.0f, 1080.0f, false, true});
+    if (g_ui_cursor_mode.load(std::memory_order_acquire)) return 163;
+    // First gameplay tick transitions Loading -> Gameplay (GameEnter) -> cursor must unlock immediately!
+    script_host_dispatch_tick(1.0f / 60.0f, 1);
+    if (!g_ui_cursor_mode.load(std::memory_order_acquire)) return 164;
+    // Closing the panel locks cursor back to game.
+    if (!script_host_set_panel_open_by_key("auto-mod:auto_open", false)) return 165;
+    if (g_ui_cursor_mode.load(std::memory_order_acquire)) return 166;
+
     // Clean up test storage file & folder.
     script_host_shutdown();
     const std::wstring storage_dir = test_dir + L"\\mod-data";
