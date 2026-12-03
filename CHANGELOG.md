@@ -4,6 +4,18 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+### Added
+
+- Added fail-closed fixed-timestep simulation tick hook (`tick_events` capability) on `Sim::step` (`0x00BA9A70`, cross-checked via gameplay callsite AOB + RIP-relative `g_sim_dt` decoding) and Lua 5.4 `dt.events.on_tick(fn)` receiving `(dt_seconds, tick)` strictly during live gameplay ticks, with a 250k instruction cap and 3-error automatic circuit breaker.
+- Added fail-closed native input action hook (`input_api` capability) evaluating all 84 `ActionDesc` bindings (`bindings.toml`, `key_layouts.toml`, `pad_layouts.toml`) across keyboard, mouse, gamepad, and dual-stick/wheel inputs, exposing `dt.input.is_down(action)`, `dt.input.just_pressed(action)`, `dt.input.axis(action)`, and `dt.input.is_captured()` with automatic menu/ImGui muting and dual frame/tick rising-edge latching.
+- Extended `src/loader/pe_scan.py` pre-launch AOB probing with `tick_events_supported` and `input_api_supported` detection.
+- Added `sdk/docs/TICK_AND_INPUT.md`, updated `sdk/lua/dt.lua` LuaLS stubs, and added the `sdk/examples/lua_tick_input/` example mod.
+
+### Fixed
+
+- Fixed Lua UI panel rapid flickering and dropped mouse clicks at high framerates (>200 FPS): replaced the `delta < 0.001s` frame-skip guard in `imgui_render_detour` with exact `ImGuiContext::FrameCount` deduplication so real high-FPS frames are never skipped.
+- Throttled displayed telemetry text refresh in `sdk/examples/lua_ui_panel` to 5 Hz (0.2s) for readable numbers while keeping controls instantly responsive.
+
 ## [0.8.5] - 2026-12-03
 
 ### Added

@@ -3,7 +3,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from loader.pe_scan import RESOURCE_OPEN_AOB, parse_aob_pattern, probe_game_executable, scan_unique_aob
+from loader.pe_scan import (
+    INPUT_ACTIVE_CHECK_AOB,
+    INPUT_EVAL_SLOT_AOB,
+    INPUT_FRAME_CALLSITE_AOB,
+    RESOURCE_OPEN_AOB,
+    SIM_STEP_AOB,
+    SIM_STEP_CALLSITE_AOB,
+    parse_aob_pattern,
+    probe_game_executable,
+    scan_unique_aob,
+)
 
 
 def _build_synthetic_pe64(text_bytes: bytes, imported_functions: tuple[str, ...] = ('malloc', 'free')) -> bytes:
@@ -96,6 +106,38 @@ class PeScanTests(unittest.TestCase):
             info = probe_game_executable(no_iat)
             self.assertFalse(info['overlay_supported'])
             self.assertFalse(info['has_iat_allocator'])
+
+    def test_probe_game_executable_detects_tick_and_input_aob_independently(self):
+        res = _materialize_pattern(RESOURCE_OPEN_AOB, fill_byte=0x55)
+        sim = _materialize_pattern(SIM_STEP_AOB, fill_byte=0x44)
+        sim_site = _materialize_pattern(SIM_STEP_CALLSITE_AOB, fill_byte=0x33)
+        in_eval = _materialize_pattern(INPUT_EVAL_SLOT_AOB, fill_byte=0x22)
+        in_act = _materialize_pattern(INPUT_ACTIVE_CHECK_AOB, fill_byte=0x11)
+        in_site = _materialize_pattern(INPUT_FRAME_CALLSITE_AOB, fill_byte=0x66)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Overlay only -> tick_events and input_api degrade cleanly to False.
+            base_only = Path(tmp) / 'overlay_only.exe'
+            base_only.write_bytes(_build_synthetic_pe64(b'\x90' * 16 + res + b'\xCC' * 16))
+            info_base = probe_game_executable(base_only)
+            self.assertTrue(info_base['overlay_supported'])
+            self.assertFalse(info_base['tick_events_supported'])
+            self.assertFalse(info_base['input_api_supported'])
+
+            # All patterns present uniquely -> both tick_events and input_api active.
+            full_text = (
+                b'\x90' * 16 + res + b'\xCC' * 16
+                + sim + b'\xCC' * 16 + sim_site + b'\xCC' * 16
+                + in_eval + b'\xCC' * 16 + in_act + b'\xCC' * 16 + in_site + b'\xCC' * 16
+            )
+            full_exe = Path(tmp) / 'full.exe'
+            full_exe.write_bytes(_build_synthetic_pe64(full_text))
+            info_full = probe_game_executable(full_exe)
+            self.assertTrue(info_full['overlay_supported'])
+            self.assertTrue(info_full['tick_events_supported'])
+            self.assertTrue(info_full['input_api_supported'])
+            self.assertIsNotNone(info_full['sim_step_rva'])
+            self.assertIsNotNone(info_full['input_hook_rva'])
 
 
 if __name__ == '__main__':

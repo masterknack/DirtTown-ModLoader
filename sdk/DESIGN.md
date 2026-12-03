@@ -34,7 +34,7 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
   - Active scripts are hashed (`SHA-256`) by the launcher before Steam starts, written to `modloader/.runtime/active-mods.tsv` (`SCRIPT` rows), and re-verified inside `dt_hook.dll` before loading.
   - Blocked globals: `io`, `os`, `package`, `debug`, `dofile`, `loadfile`, `load`.
 
-### Phase 2 — v0.8.5 (Current): Pattern Scanning & In-Game UI / Frame Hooks
+### Phase 2 — v0.8.5: Pattern Scanning & In-Game UI / Frame Hooks
 - **Capabilities**: `in_game_ui`, `frame_events`.
 - **Resilience across game builds**:
   - PE64 `.text` AOB byte-pattern scanning (fail-closed unless exactly 1 unique match) + PE64 Import Address Table (IAT) resolution for `malloc`/`free`, in both `dt_hook.dll` and the Python pre-launch probe (`src/loader/pe_scan.py`).
@@ -46,14 +46,14 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
   - `dt.ui.set_open(id, open)`, `dt.ui.is_open(id)`, `dt.ui.is_visible()`, `dt.ui.set_visible(bool)`.
   - `dt.events.on_frame(fn)` — per-frame callback receiving `{ dt, frame, width, height, in_menu }` with a 250k instruction cap and 3-error automatic circuit breaker.
 
-### Phase 3 — v0.8.6: Simulation Tick & Input Layer
-- **Planned capabilities**: `tick_events`, `input_api`.
-- **Reverse engineering targets**:
-  - Map the main simulation update / fixed-tick function and confirm thread affinity.
-  - Map input action queries (`key_layouts.toml` / `pad_layouts.toml` action state).
-- **Planned API**:
-  - `dt.events.on_tick(fn)` — fixed-timestep simulation hook receiving `(dt_seconds)`.
-  - `dt.input.is_down(action)`, `dt.input.just_pressed(action)`.
+### Phase 3 — v0.8.6 (In Development — `0.8.6-dev2`): Simulation Tick & Input Layer
+- **Capabilities**: `tick_events`, `input_api`.
+- **Reverse-engineered engine contracts (fail-closed AOB + RIP-relative decoding)**:
+  - **Fixed-timestep simulation loop**: hooks `Sim::step(Sim*)` (`0x00BA9A70`), cross-checked against its interactive gameplay callsite (`0x00268E85`) and live `g_sim_dt` (`0x0147E170`, 1/60 s). Return-address filtering restricts `on_tick` strictly to live gameplay ticks (excluding backdrop pre-sim, main menu, pause, and replay seek). Runs synchronously on the main thread with mutex-serialized Lua VM access.
+  - **Native input & action layer**: hooks the per-frame `InputSnapshot` check (`0x0029AC30` at gameplay callsite `0x00267E49`), decodes the 84-entry static `ActionDesc` table (`0x014A1C20`) via RIP-relative displacement, and evaluates live bindings (`bindings.toml` / `key_layouts.toml` / `pad_layouts.toml`) across keyboard, mouse, gamepad, and sticks via `eval_binding_slot` (`0x00293290`). Automatically mutes input when unfocused, in menus/pause, when **MODS** is open, or when Dear ImGui captures keyboard/text input (`ImGuiIO +0xCA/+0xCB`).
+- **API**:
+  - `dt.events.on_tick(fn)` — fixed-timestep gameplay hook receiving `(dt_seconds, tick_number)` with a 250k instruction cap and 3-error automatic circuit breaker.
+  - `dt.input.is_down(action)`, `dt.input.just_pressed(action)`, `dt.input.axis(action)`, `dt.input.is_captured()`.
 
 ### Phase 4 — v0.9.0: Gameplay, Vehicles & World SDK
 - **Planned capabilities**: `vehicle_api`, `world_api`, `camera_api`.
@@ -77,7 +77,7 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 | `toml_patch` | `v0.8.4` | `dt.toml.get / set / mul / add` comment-preserving TOML patching |
 | `in_game_ui` | `v0.8.5` | Native Dear ImGui panels and HUD widgets in menus and gameplay |
 | `frame_events` | `v0.8.5` | `dt.events.on_frame(frame)` on the render thread |
-| `tick_events` | `v0.8.6` (planned) | `dt.events.on_tick(dt)` on simulation thread |
-| `input_api` | `v0.8.6` (planned) | Safe action/hotkey queries |
+| `tick_events` | `v0.8.6` | `dt.events.on_tick(dt, tick)` on live fixed-timestep gameplay ticks |
+| `input_api` | `v0.8.6` | `dt.input.is_down / just_pressed / axis / is_captured` across all bound devices |
 | `vehicle_api` | `v0.9.0` (planned) | Runtime vehicle inspection, tuning, and spawning |
 | `world_api` | `v0.9.0` (planned) | World state, camera, and notifications |

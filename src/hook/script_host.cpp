@@ -18,11 +18,13 @@ namespace {
 constexpr size_t kMaxLuaMemoryBytes = 8 * 1024 * 1024;
 constexpr int kMaxLuaInstructionsPerCall = 2000000;
 constexpr int kMaxLuaInstructionsPerFrame = 250000;
+constexpr int kMaxLuaInstructionsPerTick = 250000;
 constexpr size_t kMaxScriptFileBytes = 1024 * 1024;
 constexpr size_t kMaxScriptOutputBytes = 16 * 1024 * 1024;
 constexpr size_t kMaxHooksPerMod = 64;
 constexpr size_t kMaxPanelsPerMod = 16;
 constexpr size_t kMaxFrameHooksPerMod = 16;
+constexpr size_t kMaxTickHooksPerMod = 16;
 constexpr unsigned int kMaxConsecutiveCallbackErrors = 3;
 constexpr size_t kMaxRecentScriptErrors = 32;
 
@@ -46,6 +48,27 @@ struct RegisteredFrameHook {
     int callback_ref = LUA_NOREF;
     unsigned int consecutive_errors = 0;
     bool disabled = false;
+};
+
+struct RegisteredTickHook {
+    std::wstring mod_id;
+    std::wstring mod_name;
+    std::string mod_id_utf8;
+    std::string mod_name_utf8;
+    int callback_ref = LUA_NOREF;
+    unsigned int consecutive_errors = 0;
+    bool disabled = false;
+};
+
+struct InputActionState {
+    std::unordered_map<std::string, size_t> name_to_index;
+    std::vector<uint8_t> curr_down;
+    std::vector<uint8_t> prev_down;
+    std::vector<uint8_t> frame_just_pressed;
+    std::vector<uint8_t> tick_latched_press;
+    std::vector<uint8_t> tick_just_pressed;
+    std::vector<float> curr_axis;
+    bool captured = true;
 };
 
 struct RegisteredUiPanel {
@@ -77,9 +100,11 @@ struct ScriptHostState {
     LuaMemoryTracker memory{};
     std::vector<RegisteredResourceHook> hooks;
     std::vector<RegisteredFrameHook> frame_hooks;
+    std::vector<RegisteredTickHook> tick_hooks;
     std::vector<RegisteredUiPanel> ui_panels;
     std::unordered_map<std::wstring, size_t> hooks_per_mod;
     std::unordered_map<std::wstring, size_t> frame_hooks_per_mod;
+    std::unordered_map<std::wstring, size_t> tick_hooks_per_mod;
     std::unordered_map<std::wstring, size_t> panels_per_mod;
     std::wstring current_mod_id;
     std::wstring current_mod_name;
@@ -98,9 +123,13 @@ struct ScriptHostState {
 
 std::mutex g_script_mutex;
 ScriptHostState g_host;
+std::mutex g_input_mutex;
+InputActionState g_input_state;
 std::atomic<unsigned int> g_frame_hook_count{0};
+std::atomic<unsigned int> g_tick_hook_count{0};
 std::atomic<unsigned int> g_panel_count{0};
 std::atomic<bool> g_ui_visible_atomic{true};
+thread_local bool tl_in_tick_dispatch = false;
 
 void record_script_error_locked(const std::string& message) {
     ++g_host.runtime_errors;
@@ -481,6 +510,10 @@ int lua_dt_has(lua_State* L) {
         supported = g_in_game_ui_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "frame_events") == 0) {
         supported = g_frame_hook_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "tick_events") == 0) {
+        supported = g_tick_hook_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "input_api") == 0) {
+        supported = g_input_api_active.load(std::memory_order_acquire);
     }
     lua_pushboolean(L, supported ? 1 : 0);
     return 1;
@@ -910,6 +943,121 @@ int lua_dt_events_on_frame(lua_State* L) {
     return 0;
 }
 
+int lua_dt_events_on_tick(lua_State* L) {
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    size_t& count = g_host.tick_hooks_per_mod[g_host.current_mod_id];
+    if (count >= kMaxTickHooksPerMod) {
+        return luaL_error(L, "mod exceeded maximum on_tick hook limit");
+    }
+    lua_pushvalue(L, 1);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    std::string id_utf8;
+    std::string name_utf8;
+    wide_to_utf8(g_host.current_mod_id, id_utf8);
+    wide_to_utf8(g_host.current_mod_name, name_utf8);
+    g_host.tick_hooks.push_back({
+        g_host.current_mod_id, g_host.current_mod_name,
+        std::move(id_utf8), std::move(name_utf8),
+        ref, 0, false
+    });
+    ++count;
+    g_tick_hook_count.store(static_cast<unsigned int>(g_host.tick_hooks.size()), std::memory_order_release);
+    return 0;
+}
+
+int lua_dt_input_is_down(lua_State* L) {
+    if (!lua_isstring(L, 1) || !g_input_api_active.load(std::memory_order_acquire)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    size_t len = 0;
+    const char* raw = lua_tolstring(L, 1, &len);
+    if (!raw || len == 0 || len > 128) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const std::string key = ascii_lower(std::string(raw, len));
+    bool down = false;
+    {
+        std::lock_guard<std::mutex> guard(g_input_mutex);
+        if (!g_input_state.captured) {
+            const auto it = g_input_state.name_to_index.find(key);
+            if (it != g_input_state.name_to_index.end() && it->second < g_input_state.curr_down.size()) {
+                down = g_input_state.curr_down[it->second] != 0;
+            }
+        }
+    }
+    lua_pushboolean(L, down ? 1 : 0);
+    return 1;
+}
+
+int lua_dt_input_just_pressed(lua_State* L) {
+    if (!lua_isstring(L, 1) || !g_input_api_active.load(std::memory_order_acquire)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    size_t len = 0;
+    const char* raw = lua_tolstring(L, 1, &len);
+    if (!raw || len == 0 || len > 128) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const std::string key = ascii_lower(std::string(raw, len));
+    bool pressed = false;
+    {
+        std::lock_guard<std::mutex> guard(g_input_mutex);
+        if (!g_input_state.captured) {
+            const auto it = g_input_state.name_to_index.find(key);
+            if (it != g_input_state.name_to_index.end()) {
+                const auto& edge_vec = tl_in_tick_dispatch
+                    ? g_input_state.tick_just_pressed
+                    : g_input_state.frame_just_pressed;
+                if (it->second < edge_vec.size()) {
+                    pressed = edge_vec[it->second] != 0;
+                }
+            }
+        }
+    }
+    lua_pushboolean(L, pressed ? 1 : 0);
+    return 1;
+}
+
+int lua_dt_input_axis(lua_State* L) {
+    if (!lua_isstring(L, 1) || !g_input_api_active.load(std::memory_order_acquire)) {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+    size_t len = 0;
+    const char* raw = lua_tolstring(L, 1, &len);
+    if (!raw || len == 0 || len > 128) {
+        lua_pushnumber(L, 0.0);
+        return 1;
+    }
+    const std::string key = ascii_lower(std::string(raw, len));
+    float value = 0.0f;
+    {
+        std::lock_guard<std::mutex> guard(g_input_mutex);
+        if (!g_input_state.captured) {
+            const auto it = g_input_state.name_to_index.find(key);
+            if (it != g_input_state.name_to_index.end() && it->second < g_input_state.curr_axis.size()) {
+                value = g_input_state.curr_axis[it->second];
+            }
+        }
+    }
+    lua_pushnumber(L, static_cast<double>(value));
+    return 1;
+}
+
+int lua_dt_input_is_captured(lua_State* L) {
+    bool captured = true;
+    if (g_input_api_active.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> guard(g_input_mutex);
+        captured = g_input_state.captured;
+    }
+    lua_pushboolean(L, captured ? 1 : 0);
+    return 1;
+}
+
 std::string make_panel_key(const std::wstring& mod_id, const char* panel_id) {
     std::string mod_utf8;
     wide_to_utf8(mod_id, mod_utf8);
@@ -1112,7 +1260,21 @@ bool ensure_lua_vm_locked() {
     lua_newtable(L);
     lua_pushcfunction(L, &lua_dt_events_on_frame);
     lua_setfield(L, -2, "on_frame");
+    lua_pushcfunction(L, &lua_dt_events_on_tick);
+    lua_setfield(L, -2, "on_tick");
     lua_setfield(L, -2, "events");
+
+    // Create `dt.input` subtable.
+    lua_newtable(L);
+    lua_pushcfunction(L, &lua_dt_input_is_down);
+    lua_setfield(L, -2, "is_down");
+    lua_pushcfunction(L, &lua_dt_input_just_pressed);
+    lua_setfield(L, -2, "just_pressed");
+    lua_pushcfunction(L, &lua_dt_input_axis);
+    lua_setfield(L, -2, "axis");
+    lua_pushcfunction(L, &lua_dt_input_is_captured);
+    lua_setfield(L, -2, "is_captured");
+    lua_setfield(L, -2, "input");
 
     // Create `dt.ui` subtable.
     lua_newtable(L);
@@ -1272,6 +1434,7 @@ void script_host_shutdown() {
     }
     g_host = ScriptHostState{};
     g_frame_hook_count.store(0, std::memory_order_release);
+    g_tick_hook_count.store(0, std::memory_order_release);
     g_panel_count.store(0, std::memory_order_release);
     g_ui_visible_atomic.store(true, std::memory_order_release);
 }
@@ -1325,6 +1488,7 @@ bool script_host_initialize_from_session() {
         ", failed=" + std::to_string(g_host.failed_scripts) +
         ", hooks=" + std::to_string(g_host.hooks.size()) +
         ", frame_hooks=" + std::to_string(g_host.frame_hooks.size()) +
+        ", tick_hooks=" + std::to_string(g_host.tick_hooks.size()) +
         ", panels=" + std::to_string(g_host.ui_panels.size()) + ")");
     return all_ok;
 }
@@ -1469,6 +1633,128 @@ void script_host_dispatch_frame(const FrameContext& frame) {
     lua_pop(L, 1);  // pop cached frame table
 }
 
+void script_host_dispatch_tick(float dt_seconds, unsigned long long tick_number) {
+    // Snapshot and clear latched tick edges even when no tick hooks are registered so latches stay fresh.
+    {
+        std::lock_guard<std::mutex> guard(g_input_mutex);
+        if (!g_input_state.tick_latched_press.empty()) {
+            g_input_state.tick_just_pressed = g_input_state.tick_latched_press;
+            std::fill(g_input_state.tick_latched_press.begin(),
+                      g_input_state.tick_latched_press.end(), 0);
+        }
+    }
+    if (g_tick_hook_count.load(std::memory_order_acquire) == 0) return;
+
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    if (!g_host.L || g_host.tick_hooks.empty()) return;
+    lua_State* L = g_host.L;
+
+    struct TickDispatchGuard {
+        TickDispatchGuard() { tl_in_tick_dispatch = true; }
+        ~TickDispatchGuard() { tl_in_tick_dispatch = false; }
+    } tick_guard;
+
+    const double dt_arg = (std::isfinite(dt_seconds) && dt_seconds > 0.0f)
+        ? static_cast<double>(dt_seconds)
+        : (1.0 / 60.0);
+
+    for (RegisteredTickHook& hook : g_host.tick_hooks) {
+        if (hook.disabled || hook.callback_ref == LUA_NOREF) continue;
+        set_current_mod_utf8_locked(L, hook.mod_id, hook.mod_name,
+                                    hook.mod_id_utf8, hook.mod_name_utf8);
+
+        lua_rawgeti(L, LUA_REGISTRYINDEX, hook.callback_ref);
+        lua_pushnumber(L, dt_arg);
+        lua_pushinteger(L, static_cast<lua_Integer>(tick_number));
+
+        lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerTick);
+        const int status = lua_pcall(L, 2, 0, 0);
+        lua_sethook(L, nullptr, 0, 0);
+
+        if (status != LUA_OK) {
+            const char* err = lua_tostring(L, -1);
+            std::string err_text = err ? err : "Lua on_tick error";
+            lua_pop(L, 1);
+            ++hook.consecutive_errors;
+            const std::string full_err = hook.mod_name_utf8 + " (on_tick): " + err_text;
+            record_script_error_locked(full_err);
+            emit_lua_log("ERROR", hook.mod_id_utf8, "on_tick callback failed: " + err_text);
+            if (hook.consecutive_errors >= kMaxConsecutiveCallbackErrors) {
+                hook.disabled = true;
+                emit_lua_log("ERROR", hook.mod_id_utf8,
+                             "Disabled on_tick callback after " +
+                             std::to_string(hook.consecutive_errors) + " consecutive errors");
+            }
+        } else {
+            hook.consecutive_errors = 0;
+        }
+    }
+}
+
+void script_host_register_input_actions(const std::vector<std::string>& action_names) {
+    std::lock_guard<std::mutex> guard(g_input_mutex);
+    g_input_state.name_to_index.clear();
+    g_input_state.name_to_index.reserve(action_names.size());
+    for (size_t i = 0; i < action_names.size(); ++i) {
+        if (!action_names[i].empty()) {
+            g_input_state.name_to_index[ascii_lower(action_names[i])] = i;
+        }
+    }
+    const size_t n = action_names.size();
+    g_input_state.curr_down.assign(n, 0);
+    g_input_state.prev_down.assign(n, 0);
+    g_input_state.frame_just_pressed.assign(n, 0);
+    g_input_state.tick_latched_press.assign(n, 0);
+    g_input_state.tick_just_pressed.assign(n, 0);
+    g_input_state.curr_axis.assign(n, 0.0f);
+    g_input_state.captured = true;
+}
+
+void script_host_update_input_state(const std::vector<uint8_t>& down_flags,
+                                    const std::vector<float>& axis_values,
+                                    bool captured) {
+    std::lock_guard<std::mutex> guard(g_input_mutex);
+    const size_t n = g_input_state.curr_down.size();
+    g_input_state.captured = captured;
+    if (n == 0) return;
+
+    if (captured) {
+        std::fill(g_input_state.curr_down.begin(), g_input_state.curr_down.end(), 0);
+        std::fill(g_input_state.prev_down.begin(), g_input_state.prev_down.end(), 0);
+        std::fill(g_input_state.frame_just_pressed.begin(), g_input_state.frame_just_pressed.end(), 0);
+        std::fill(g_input_state.tick_latched_press.begin(), g_input_state.tick_latched_press.end(), 0);
+        std::fill(g_input_state.tick_just_pressed.begin(), g_input_state.tick_just_pressed.end(), 0);
+        std::fill(g_input_state.curr_axis.begin(), g_input_state.curr_axis.end(), 0.0f);
+        return;
+    }
+
+    for (size_t i = 0; i < n; ++i) {
+        const uint8_t down = (i < down_flags.size() && down_flags[i] != 0) ? 1u : 0u;
+        const uint8_t rising = (down && !g_input_state.prev_down[i]) ? 1u : 0u;
+        g_input_state.curr_down[i] = down;
+        g_input_state.frame_just_pressed[i] = rising;
+        if (rising) {
+            g_input_state.tick_latched_press[i] = 1u;
+        }
+        g_input_state.prev_down[i] = down;
+        const float axis = (i < axis_values.size() && std::isfinite(axis_values[i]))
+            ? std::clamp(axis_values[i], -1.0f, 1.0f)
+            : (down ? 1.0f : 0.0f);
+        g_input_state.curr_axis[i] = axis;
+    }
+}
+
+void script_host_clear_input_state(bool captured) {
+    std::lock_guard<std::mutex> guard(g_input_mutex);
+    g_input_state.captured = captured;
+    std::fill(g_input_state.curr_down.begin(), g_input_state.curr_down.end(), 0);
+    std::fill(g_input_state.prev_down.begin(), g_input_state.prev_down.end(), 0);
+    std::fill(g_input_state.frame_just_pressed.begin(), g_input_state.frame_just_pressed.end(), 0);
+    std::fill(g_input_state.tick_latched_press.begin(), g_input_state.tick_latched_press.end(), 0);
+    std::fill(g_input_state.tick_just_pressed.begin(), g_input_state.tick_just_pressed.end(), 0);
+    std::fill(g_input_state.curr_axis.begin(), g_input_state.curr_axis.end(), 0.0f);
+}
+
 void script_host_render_ui_panels(const UiDrawBridge& bridge) {
     if (g_panel_count.load(std::memory_order_acquire) == 0 ||
         !g_ui_visible_atomic.load(std::memory_order_acquire)) return;
@@ -1541,6 +1827,10 @@ unsigned int script_host_panel_count() {
     return g_panel_count.load(std::memory_order_acquire);
 }
 
+unsigned int script_host_tick_hook_count() {
+    return g_tick_hook_count.load(std::memory_order_acquire);
+}
+
 std::vector<LuaPanelStatus> script_host_list_panels() {
     std::lock_guard<std::mutex> guard(g_script_mutex);
     std::vector<LuaPanelStatus> out;
@@ -1574,6 +1864,11 @@ ScriptHostSummary script_host_summary() {
     out.registered_hooks = static_cast<unsigned int>(g_host.hooks.size());
     out.registered_panels = static_cast<unsigned int>(g_host.ui_panels.size());
     out.registered_frame_hooks = static_cast<unsigned int>(g_host.frame_hooks.size());
+    out.registered_tick_hooks = static_cast<unsigned int>(g_host.tick_hooks.size());
+    {
+        std::lock_guard<std::mutex> in_guard(g_input_mutex);
+        out.input_action_count = static_cast<unsigned int>(g_input_state.name_to_index.size());
+    }
     out.patches_applied = g_host.patches_applied;
     out.runtime_errors = g_host.runtime_errors;
     out.recent_errors.assign(g_host.recent_errors.begin(), g_host.recent_errors.end());

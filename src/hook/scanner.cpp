@@ -35,6 +35,101 @@ const char* const kImGuiGetIOAobPattern =
     "48 8B 05 ?? ?? ?? ?? 48 83 C0 30 C3 "
     "0F 1F 40 00 48 8D 41 30 C3";
 
+// Fixed-timestep Sim::step(Sim*) prologue (verified unique across dirttown.exe .text).
+const char* const kSimStepAobPattern =
+    "41 57 41 56 41 55 41 54 55 57 56 53 "
+    "48 81 EC B8 02 00 00 "
+    "C5 F8 11 B4 24 10 02 00 00 "
+    "C5 F8 11 BC 24 20 02 00 00 "
+    "C5 78 11 84 24 30 02 00 00 "
+    "C5 78 11 8C 24 40 02 00 00 "
+    "C5 78 11 94 24 50 02 00 00 "
+    "C5 78 11 9C 24 60 02 00 00 "
+    "C5 78 11 A4 24 70 02 00 00 "
+    "C5 78 11 AC 24 80 02 00 00 "
+    "C5 78 11 B4 24 90 02 00 00 "
+    "C5 78 11 BC 24 A0 02 00 00 "
+    "48 8D 84 24 9F 01 00 00 "
+    "48 89 CB 48 83 E0 E0 "
+    "48 89 44 24 58 "
+    "E8 ?? ?? ?? ?? "
+    "48 89 D9 "
+    "E8 ?? ?? ?? ?? "
+    "C5 FA 10 35 ?? ?? ?? ?? "
+    "48 8B 05 ?? ?? ?? ?? "
+    "C5 FA 11 30 "
+    "E8 ?? ?? ?? ?? "
+    "C5 F9 EF C0 48 89 D9 "
+    "48 89 83 B0 F8 00 00 "
+    "48 89 83 B8 F8 00 00";
+
+// Interactive gameplay loop Sim::step callsite + g_sim_dt load (verified unique across dirttown.exe .text).
+// Offsets: +16 CALL Sim::step (disp +17, len 5); +26 VCVTSS2SD xmm0, xmm8, [rip+disp32] (disp +30, len 8).
+const char* const kSimStepCallsiteAobPattern =
+    "E8 ?? ?? ?? ?? "
+    "48 89 D9 "
+    "48 89 84 24 70 06 00 00 "
+    "E8 ?? ?? ?? ?? "
+    "E8 ?? ?? ?? ?? "
+    "C5 BA 5A 05 ?? ?? ?? ?? "
+    "C5 33 5C C8 "
+    "41 83 C5 01 "
+    "48 89 84 24 78 06 00 00 "
+    "C6 84 24 C6 05 00 00 01 "
+    "C5 79 2F C8";
+
+// Single binding-slot evaluator float(const BindingSlot*, const InputSnapshot*, u8, u8, u32) (verified unique).
+const char* const kInputEvalSlotAobPattern =
+    "48 83 EC 38 "
+    "C5 F0 57 C9 "
+    "0F B6 41 06 "
+    "49 89 D3 49 89 CA "
+    "8B 54 24 60 "
+    "84 C0 74 36 "
+    "3C 02 0F 84 ?? ?? ?? ?? "
+    "3C 03 0F 84 ?? ?? ?? ?? "
+    "3C 01 0F 84 ?? ?? ?? ??";
+
+// Per-frame Bindings/InputSnapshot active check (verified unique across dirttown.exe .text).
+// Offsets: +0x40 LEA r9, [rip+disp32] -> ActionDesc table (disp +0x43, len 7);
+//          +0x55 LEA r15, [r9+imm32] -> table byte size (imm32 at +0x58).
+const char* const kInputActiveCheckAobPattern =
+    "41 57 41 56 41 55 41 54 55 57 56 53 "
+    "48 83 EC 38 "
+    "4C 8B 11 "
+    "8D 42 FE "
+    "80 FA 06 "
+    "4D 89 C5 "
+    "41 0F 94 C7 "
+    "3C 01 "
+    "41 0F 96 C6 "
+    "3C 03 "
+    "40 0F 96 C7 "
+    "45 89 F3 "
+    "3C 04 "
+    "0F 96 C3 "
+    "45 08 FB "
+    "0F 85 ?? ?? ?? ?? "
+    "80 FA 05 "
+    "4C 8D 0D ?? ?? ?? ?? "
+    "4C 8D 35 ?? ?? ?? ?? "
+    "40 0F 94 C6 "
+    "80 FA 04 "
+    "4D 8D B9 ?? ?? ?? ??";
+
+// Full-frame InputSnapshot callsite in main gameplay loop (verified unique across dirttown.exe .text).
+// Offset +50: CALL input_active_check (disp +51, len 5).
+const char* const kInputFrameCallsiteAobPattern =
+    "48 8D 84 24 70 0F 00 00 "
+    "44 89 FA 4C 89 F1 "
+    "C4 E1 F9 6E D0 "
+    "48 8D 84 24 60 20 00 00 "
+    "4C 8D 84 24 60 0C 00 00 "
+    "C4 E3 E9 22 C0 01 "
+    "C5 FA 7F 84 24 78 0C 00 00 "
+    "E8 ?? ?? ?? ?? "
+    "84 C0 75 16";
+
 namespace {
 
 int hex_nibble(char ch) {
@@ -245,6 +340,31 @@ bool scan_module_text_unique(HMODULE module, const char* pattern_text,
     const auto base_addr = reinterpret_cast<uintptr_t>(module);
     const auto text_addr = reinterpret_cast<uintptr_t>(text_start);
     rva_out = (text_addr - base_addr) + offset;
+    return true;
+}
+
+size_t module_pe_image_size(HMODULE module) {
+    const uint8_t* base = nullptr;
+    const IMAGE_NT_HEADERS64* nt = nullptr;
+    size_t image_size = 0;
+    if (!valid_pe64_headers(module, base, nt, image_size)) return 0;
+    return image_size;
+}
+
+bool decode_rip_relative_rva(const uint8_t* module_base, size_t image_size,
+                             uintptr_t instr_rva, size_t disp_offset, size_t instr_len,
+                             uintptr_t& target_rva_out) {
+    target_rva_out = 0;
+    if (!module_base || disp_offset + sizeof(int32_t) > instr_len) return false;
+    if (instr_rva > image_size || instr_len > image_size - instr_rva) return false;
+    int32_t disp = 0;
+    std::memcpy(&disp, module_base + instr_rva + disp_offset, sizeof(disp));
+    const int64_t next_ip = static_cast<int64_t>(instr_rva + instr_len);
+    const int64_t target = next_ip + static_cast<int64_t>(disp);
+    if (target < 0 || static_cast<uint64_t>(target) >= static_cast<uint64_t>(image_size)) {
+        return false;
+    }
+    target_rva_out = static_cast<uintptr_t>(target);
     return true;
 }
 

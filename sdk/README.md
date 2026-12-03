@@ -10,7 +10,9 @@ Guides, starter templates, LuaLS type definitions, examples, and architecture re
   Read [`docs/LUA_SCRIPTING.md`](docs/LUA_SCRIPTING.md) and enable IDE autocomplete with [`lua/dt.lua`](lua/dt.lua).
 - **Want native in-game UI panels, HUD overlays, and per-frame hooks (`dt.ui.*`, `dt.events.on_frame`)?**
   Read [`docs/IN_GAME_UI.md`](docs/IN_GAME_UI.md).
-- **Curious about upcoming SDK APIs (`v0.8.6` – `v0.9.0`)?**
+- **Want fixed-timestep simulation ticks and live action input (`dt.events.on_tick`, `dt.input.*`)?**
+  Read [`docs/TICK_AND_INPUT.md`](docs/TICK_AND_INPUT.md).
+- **Curious about upcoming SDK APIs (`v0.9.0`)?**
   Read [`DESIGN.md`](DESIGN.md).
 
 ## Release Packages
@@ -39,6 +41,7 @@ Each release ships two SDK archives:
 - [`docs/RESOURCE_MODS.md`](docs/RESOURCE_MODS.md) — step-by-step guide to creating, testing, and packaging resource-override mods.
 - [`docs/LUA_SCRIPTING.md`](docs/LUA_SCRIPTING.md) — full Lua 5.4 scripting guide, API reference, recipes, sandbox rules, and VS Code setup.
 - [`docs/IN_GAME_UI.md`](docs/IN_GAME_UI.md) — guide to building native-styled in-game UI panels, HUDs, and `on_frame` hooks.
+- [`docs/TICK_AND_INPUT.md`](docs/TICK_AND_INPUT.md) — guide to fixed-timestep simulation hooks (`dt.events.on_tick`) and live action queries (`dt.input.*`).
 - [`DESIGN.md`](DESIGN.md) — SDK architecture specification and milestone roadmap (`v0.8.4` – `v0.9.0`).
 - [`lua/dt.lua`](lua/dt.lua) — LuaLS / EmmyLua type definitions.
 - [`templates/mod.toml`](templates/mod.toml) — starter mod manifest template.
@@ -46,6 +49,7 @@ Each release ships two SDK archives:
 - [`examples/basic_override/`](examples/basic_override/) — minimal full-file resource override example *(in `SDK-Examples` ZIP)*.
 - [`examples/lua_patch/`](examples/lua_patch/) — conflict-free Lua 5.4 TOML patch example *(in `SDK-Examples` ZIP)*.
 - [`examples/lua_ui_panel/`](examples/lua_ui_panel/) — live FPS telemetry HUD & interactive native UI panel example *(in `SDK-Examples` ZIP)*.
+- [`examples/lua_tick_input/`](examples/lua_tick_input/) — fixed-step simulation tick & live input monitor HUD example *(in `SDK-Examples` ZIP)*.
 
 ---
 

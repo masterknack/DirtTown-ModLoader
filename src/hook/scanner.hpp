@@ -33,9 +33,22 @@ void* resolve_pe_iat_function(HMODULE module, const char* function_name);
 bool scan_module_text_unique(HMODULE module, const char* pattern_text,
                              uintptr_t& rva_out, size_t* match_count_out = nullptr);
 
+// Decode a RIP-relative 32-bit displacement inside a module (e.g. CALL rel32 or LEA/MOV [rip+disp32]).
+bool decode_rip_relative_rva(const uint8_t* module_base, size_t image_size,
+                             uintptr_t instr_rva, size_t disp_offset, size_t instr_len,
+                             uintptr_t& target_rva_out);
+
+// Return SizeOfImage for a loaded PE64 module (0 on invalid headers).
+size_t module_pe_image_size(HMODULE module);
+
 // Shared AOB patterns verified on Dirt Town Demo x64.
 extern const char* const kResourceOpenAobPattern;
 extern const char* const kImGuiRenderAobPattern;
 extern const char* const kImGuiGetIOAobPattern;
+extern const char* const kSimStepAobPattern;
+extern const char* const kSimStepCallsiteAobPattern;
+extern const char* const kInputEvalSlotAobPattern;
+extern const char* const kInputActiveCheckAobPattern;
+extern const char* const kInputFrameCallsiteAobPattern;
 
 } // namespace dt_hook

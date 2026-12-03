@@ -52,6 +52,8 @@ struct ScriptHostSummary {
     unsigned int registered_hooks = 0;
     unsigned int registered_panels = 0;
     unsigned int registered_frame_hooks = 0;
+    unsigned int registered_tick_hooks = 0;
+    unsigned int input_action_count = 0;
     unsigned int patches_applied = 0;
     unsigned int runtime_errors = 0;
     std::vector<std::string> recent_errors;
@@ -66,11 +68,18 @@ bool script_host_has_matching_hooks(const std::wstring& resource_path);
 ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
                                              std::vector<char>& bytes);
 void script_host_dispatch_frame(const FrameContext& frame);
+void script_host_dispatch_tick(float dt_seconds, unsigned long long tick_number);
 void script_host_render_ui_panels(const UiDrawBridge& bridge);
+void script_host_register_input_actions(const std::vector<std::string>& action_names);
+void script_host_update_input_state(const std::vector<uint8_t>& down_flags,
+                                    const std::vector<float>& axis_values,
+                                    bool captured);
+void script_host_clear_input_state(bool captured);
 bool script_host_is_ui_visible();
 void script_host_set_ui_visible(bool visible);
 void script_host_toggle_ui_visible();
 unsigned int script_host_panel_count();
+unsigned int script_host_tick_hook_count();
 std::vector<LuaPanelStatus> script_host_list_panels();
 bool script_host_set_panel_open_by_key(const std::string& key, bool open);
 ScriptHostSummary script_host_summary();

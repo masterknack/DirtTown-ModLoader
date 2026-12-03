@@ -602,6 +602,116 @@ int main() {
     DeleteFileW(test_lua_log.c_str());
     g_runtime_directory.clear();
 
+    // v0.8.6 tests: decode_rip_relative_rva, tick_events (dt.events.on_tick), and input_api (dt.input.*).
+    {
+        std::vector<uint8_t> fake_img(0x2000, 0x90);
+        // CALL rel32 at 0x1000 -> target 0x1205 (disp = +0x200)
+        fake_img[0x1000] = 0xE8;
+        const int32_t pos_disp = 0x200;
+        std::memcpy(fake_img.data() + 0x1001, &pos_disp, sizeof(pos_disp));
+        uintptr_t target_rva = 0;
+        if (!decode_rip_relative_rva(fake_img.data(), fake_img.size(), 0x1000, 1, 5, target_rva) ||
+            target_rva != 0x1205) return 101;
+        // Negative displacement out-of-bounds must fail closed.
+        const int32_t bad_disp = -0x5000;
+        std::memcpy(fake_img.data() + 0x1001, &bad_disp, sizeof(bad_disp));
+        if (decode_rip_relative_rva(fake_img.data(), fake_img.size(), 0x1000, 1, 5, target_rva)) return 102;
+    }
+
+    script_host_shutdown();
+    g_tick_hook_active.store(false, std::memory_order_release);
+    g_input_api_active.store(false, std::memory_order_release);
+    script_host_register_input_actions({"machines.drive", "machines.brake", "player.camera"});
+
+    // When tick_events/input_api are inactive, dt.has reports false and dt.input.* returns safe defaults.
+    const std::string gated_lua = R"LUA(
+        assert(not dt.has("tick_events"))
+        assert(not dt.has("input_api"))
+        assert(not dt.input.is_down("machines.brake"))
+        assert(not dt.input.just_pressed("machines.brake"))
+        assert(dt.input.axis("machines.drive") == 0.0)
+        assert(dt.input.is_captured())
+    )LUA";
+    if (!script_host_load_source(L"gate-mod", L"GateMod", L"GateMod/scripts/gate.lua", gated_lua, lua_err)) return 103;
+
+    script_host_shutdown();
+    g_tick_hook_active.store(true, std::memory_order_release);
+    g_input_api_active.store(true, std::memory_order_release);
+
+    const std::string tick_input_lua = R"LUA(
+        assert(dt.has("tick_events") and dt.has("input_api"))
+        local tick_count = 0
+        local tick_brake_edges = 0
+        local frame_brake_edges = 0
+        local last_dt = 0
+        local last_axis = 0
+
+        dt.events.on_tick(function(step_dt, tick)
+            tick_count = tick_count + 1
+            last_dt = step_dt
+            assert(tick == tick_count)
+            -- Unknown action must never throw and must return false / 0.0.
+            assert(not dt.input.is_down("does.not.exist"))
+            assert(not dt.input.just_pressed("does.not.exist"))
+            assert(dt.input.axis("does.not.exist") == 0.0)
+            if dt.input.just_pressed("MACHINES.BRAKE") then
+                tick_brake_edges = tick_brake_edges + 1
+            end
+            last_axis = dt.input.axis("machines.drive")
+        end)
+
+        -- Crashing on_tick callback must auto-disable after 3 consecutive errors.
+        dt.events.on_tick(function()
+            error("tick boom")
+        end)
+
+        dt.events.on_frame(function()
+            if dt.input.just_pressed("machines.brake") then
+                frame_brake_edges = frame_brake_edges + 1
+            end
+        end)
+
+        -- Expose counts via dt.ui.panel text for assertion.
+        dt.ui.panel("tick_check", "Tick Check", function(ui)
+            ui.text(string.format("ticks=%d t_edge=%d f_edge=%d axis=%.2f cap=%s dt=%.4f",
+                tick_count, tick_brake_edges, frame_brake_edges, last_axis,
+                tostring(dt.input.is_captured()), last_dt))
+        end)
+    )LUA";
+    if (!script_host_load_source(L"tick-mod", L"TickMod", L"TickMod/scripts/tick.lua", tick_input_lua, lua_err)) return 104;
+    if (script_host_tick_hook_count() != 2) return 105;
+
+    // Frame 1: press brake + drive axis +0.75 (no sim tick yet — high-FPS scenario).
+    script_host_update_input_state({1, 1, 0}, {0.75f, 1.0f, 0.0f}, false);
+    script_host_dispatch_frame({0.008f, 1, 1920.0f, 1080.0f, false});
+    // Frame 2: release brake before the sim tick runs — latched tick edge must STILL fire once!
+    script_host_update_input_state({1, 0, 0}, {0.75f, 0.0f, 0.0f}, false);
+    script_host_dispatch_frame({0.008f, 2, 1920.0f, 1080.0f, false});
+    // Two sim ticks in one frame (low-FPS scenario): tick 1 consumes latched edge, tick 2 sees 0!
+    script_host_dispatch_tick(1.0f / 60.0f, 1);
+    script_host_dispatch_tick(1.0f / 60.0f, 2);
+    // Two more ticks to confirm circuit breaker disabled crashing on_tick after 3 errors (not 4).
+    script_host_dispatch_tick(1.0f / 60.0f, 3);
+    script_host_dispatch_tick(1.0f / 60.0f, 4);
+
+    // Render once before muting to verify live axis & edges.
+    mock_ui.last_text.clear();
+    script_host_render_ui_panels(mock_bridge);
+    if (mock_ui.last_text != "ticks=4 t_edge=1 f_edge=1 axis=0.75 cap=false dt=0.0167") return 106;
+
+    // Now simulate menu / ImGui capture muting: down/axis/just_pressed must all mute and cap=true.
+    script_host_clear_input_state(true);
+    script_host_dispatch_tick(1.0f / 60.0f, 5);
+    mock_ui.last_text.clear();
+    script_host_render_ui_panels(mock_bridge);
+    if (mock_ui.last_text != "ticks=5 t_edge=1 f_edge=1 axis=0.00 cap=true dt=0.0167") return 107;
+
+    const ScriptHostSummary tick_sum = script_host_summary();
+    if (tick_sum.registered_tick_hooks != 2 || tick_sum.input_action_count != 3 ||
+        tick_sum.runtime_errors != 3) return 108;
+
+    g_tick_hook_active.store(false, std::memory_order_release);
+    g_input_api_active.store(false, std::memory_order_release);
     g_frame_hook_active.store(false, std::memory_order_release);
     g_in_game_ui_active.store(false, std::memory_order_release);
     script_host_shutdown();

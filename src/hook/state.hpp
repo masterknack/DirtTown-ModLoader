@@ -31,7 +31,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.5"
+#define MODLOADER_VERSION "0.8.6-dev2"
 #endif
 
 namespace dt_hook {
@@ -222,6 +222,8 @@ extern bool g_native_menu_requested;
 extern std::atomic<bool> g_native_menu_active;
 extern std::atomic<bool> g_frame_hook_active;
 extern std::atomic<bool> g_in_game_ui_active;
+extern std::atomic<bool> g_tick_hook_active;
+extern std::atomic<bool> g_input_api_active;
 extern std::atomic<unsigned long long> g_mod_list_presses;
 extern int g_panel_tab;
 extern int g_status_filter;
@@ -324,5 +326,11 @@ LiveUiSnapshot capture_live_ui_snapshot();
 std::vector<int> filtered_snapshot_rows(const LiveUiSnapshot& snapshot, int filter);
 bool install_native_menu();
 bool install_frame_ui_hook();
+bool ui_is_imgui_capturing_input();
+
+// Simulation tick & input layer hooks (sim_input_hook.cpp)
+bool install_tick_hook();
+bool install_input_hook();
+void sim_input_on_frame_begin(bool in_menu);
 
 } // namespace dt_hook

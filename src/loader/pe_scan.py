@@ -24,6 +24,100 @@ RESOURCE_OPEN_AOB = (
 )
 
 VERIFIED_RESOURCE_OPEN_RVA = 0x00D1B030
+VERIFIED_SIM_STEP_RVA = 0x00BA9A70
+VERIFIED_INPUT_ACTIVE_RVA = 0x0029AC30
+
+# Must stay synchronized with src/hook/scanner.cpp.
+SIM_STEP_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 '
+    '48 81 EC B8 02 00 00 '
+    'C5 F8 11 B4 24 10 02 00 00 '
+    'C5 F8 11 BC 24 20 02 00 00 '
+    'C5 78 11 84 24 30 02 00 00 '
+    'C5 78 11 8C 24 40 02 00 00 '
+    'C5 78 11 94 24 50 02 00 00 '
+    'C5 78 11 9C 24 60 02 00 00 '
+    'C5 78 11 A4 24 70 02 00 00 '
+    'C5 78 11 AC 24 80 02 00 00 '
+    'C5 78 11 B4 24 90 02 00 00 '
+    'C5 78 11 BC 24 A0 02 00 00 '
+    '48 8D 84 24 9F 01 00 00 '
+    '48 89 CB 48 83 E0 E0 '
+    '48 89 44 24 58 '
+    'E8 ?? ?? ?? ?? '
+    '48 89 D9 '
+    'E8 ?? ?? ?? ?? '
+    'C5 FA 10 35 ?? ?? ?? ?? '
+    '48 8B 05 ?? ?? ?? ?? '
+    'C5 FA 11 30 '
+    'E8 ?? ?? ?? ?? '
+    'C5 F9 EF C0 48 89 D9 '
+    '48 89 83 B0 F8 00 00 '
+    '48 89 83 B8 F8 00 00'
+)
+
+SIM_STEP_CALLSITE_AOB = (
+    'E8 ?? ?? ?? ?? '
+    '48 89 D9 '
+    '48 89 84 24 70 06 00 00 '
+    'E8 ?? ?? ?? ?? '
+    'E8 ?? ?? ?? ?? '
+    'C5 BA 5A 05 ?? ?? ?? ?? '
+    'C5 33 5C C8 '
+    '41 83 C5 01 '
+    '48 89 84 24 78 06 00 00 '
+    'C6 84 24 C6 05 00 00 01 '
+    'C5 79 2F C8'
+)
+
+INPUT_EVAL_SLOT_AOB = (
+    '48 83 EC 38 '
+    'C5 F0 57 C9 '
+    '0F B6 41 06 '
+    '49 89 D3 49 89 CA '
+    '8B 54 24 60 '
+    '84 C0 74 36 '
+    '3C 02 0F 84 ?? ?? ?? ?? '
+    '3C 03 0F 84 ?? ?? ?? ?? '
+    '3C 01 0F 84 ?? ?? ?? ??'
+)
+
+INPUT_ACTIVE_CHECK_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 '
+    '48 83 EC 38 '
+    '4C 8B 11 '
+    '8D 42 FE '
+    '80 FA 06 '
+    '4D 89 C5 '
+    '41 0F 94 C7 '
+    '3C 01 '
+    '41 0F 96 C6 '
+    '3C 03 '
+    '40 0F 96 C7 '
+    '45 89 F3 '
+    '3C 04 '
+    '0F 96 C3 '
+    '45 08 FB '
+    '0F 85 ?? ?? ?? ?? '
+    '80 FA 05 '
+    '4C 8D 0D ?? ?? ?? ?? '
+    '4C 8D 35 ?? ?? ?? ?? '
+    '40 0F 94 C6 '
+    '80 FA 04 '
+    '4D 8D B9 ?? ?? ?? ??'
+)
+
+INPUT_FRAME_CALLSITE_AOB = (
+    '48 8D 84 24 70 0F 00 00 '
+    '44 89 FA 4C 89 F1 '
+    'C4 E1 F9 6E D0 '
+    '48 8D 84 24 60 20 00 00 '
+    '4C 8D 84 24 60 0C 00 00 '
+    'C4 E3 E9 22 C0 01 '
+    'C5 FA 7F 84 24 78 0C 00 00 '
+    'E8 ?? ?? ?? ?? '
+    '84 C0 75 16'
+)
 
 
 def parse_aob_pattern(pattern_text: str) -> list[int | None]:
@@ -159,9 +253,13 @@ def probe_game_executable(exe_path: Path | str) -> dict:
     result = {
         'overlay_supported': False,
         'native_menu_supported': False,
+        'tick_events_supported': False,
+        'input_api_supported': False,
         'method': 'unsupported',
         'sha256': '',
         'resource_open_rva': None,
+        'sim_step_rva': None,
+        'input_hook_rva': None,
         'has_iat_allocator': False,
     }
     if exe_path.is_symlink() or not exe_path.is_file():
@@ -178,8 +276,12 @@ def probe_game_executable(exe_path: Path | str) -> dict:
     if exe_hash == SUPPORTED_HOOK_GAME_SHA256:
         result['overlay_supported'] = True
         result['native_menu_supported'] = True
+        result['tick_events_supported'] = True
+        result['input_api_supported'] = True
         result['method'] = 'verified-hash'
         result['resource_open_rva'] = VERIFIED_RESOURCE_OPEN_RVA
+        result['sim_step_rva'] = VERIFIED_SIM_STEP_RVA
+        result['input_hook_rva'] = VERIFIED_INPUT_ACTIVE_RVA
         result['has_iat_allocator'] = True
         return result
 
@@ -200,11 +302,27 @@ def probe_game_executable(exe_path: Path | str) -> dict:
     if text_raw + text_rs > len(data):
         return result
 
+    text_bytes = data[text_raw:text_raw + text_rs]
     pattern = parse_aob_pattern(RESOURCE_OPEN_AOB)
-    offset, count = scan_unique_aob(data[text_raw:text_raw + text_rs], pattern)
+    offset, count = scan_unique_aob(text_bytes, pattern)
     if count == 1 and offset is not None:
         result['overlay_supported'] = True
         result['native_menu_supported'] = False
         result['method'] = 'aob-scan'
         result['resource_open_rva'] = text_va + offset
+
+        sim_off, sim_cnt = scan_unique_aob(text_bytes, parse_aob_pattern(SIM_STEP_AOB))
+        site_off, site_cnt = scan_unique_aob(text_bytes, parse_aob_pattern(SIM_STEP_CALLSITE_AOB))
+        if sim_cnt == 1 and sim_off is not None and site_cnt == 1 and site_off is not None:
+            result['tick_events_supported'] = True
+            result['sim_step_rva'] = text_va + sim_off
+
+        eval_off, eval_cnt = scan_unique_aob(text_bytes, parse_aob_pattern(INPUT_EVAL_SLOT_AOB))
+        act_off, act_cnt = scan_unique_aob(text_bytes, parse_aob_pattern(INPUT_ACTIVE_CHECK_AOB))
+        frm_off, frm_cnt = scan_unique_aob(text_bytes, parse_aob_pattern(INPUT_FRAME_CALLSITE_AOB))
+        if (eval_cnt == 1 and eval_off is not None
+                and act_cnt == 1 and act_off is not None
+                and frm_cnt == 1 and frm_off is not None):
+            result['input_api_supported'] = True
+            result['input_hook_rva'] = text_va + act_off
     return result

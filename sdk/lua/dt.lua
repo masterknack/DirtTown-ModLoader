@@ -122,6 +122,42 @@ local dt_events = {}
 ---@param callback fun(frame: DtFrameContext)
 function dt_events.on_frame(callback) end
 
+---Register a callback invoked on every fixed-timestep gameplay simulation tick (typically 60 Hz, dt = 1/60 s).
+---Does not fire during main menu idle, pause, backdrop pre-simulation, or replay seek.
+---Requires capability `"tick_events"`. Automatically disabled after 3 consecutive runtime errors.
+---@param callback fun(dt: number, tick: integer)
+function dt_events.on_tick(callback) end
+
+---@class DtInputApi
+local dt_input = {}
+
+---Return true while a named game action (from bindings.toml / key_layouts.toml / pad_layouts.toml,
+---e.g. `"machines.brake"`, `"machines.drive"`, `"player.jump"`, `"player.camera"`) is held down.
+---Safely returns false for unknown action names, when `"input_api"` is unavailable, or when menus/ImGui capture input.
+---@param action string
+---@return boolean down
+function dt_input.is_down(action) end
+
+---Return true on the rising edge when a named game action was just pressed.
+---Inside `dt.events.on_tick` this uses a latched per-tick edge so fast taps at high FPS are never missed and low-FPS multi-tick frames never double-fire.
+---Inside `dt.events.on_frame` / `dt.ui.panel` this reports the per-frame rising edge.
+---Safely returns false for unknown action names or when menus/ImGui capture input.
+---@param action string
+---@return boolean pressed
+function dt_input.just_pressed(action) end
+
+---Return the live analog/bipolar axis value in `[-1.0, 1.0]` for a named game action
+---(combining keyboard, mouse, gamepad, and dual-stick/wheel bindings).
+---Button/trigger actions return `1.0` while pressed and `0.0` otherwise.
+---Safely returns `0.0` for unknown action names or when menus/ImGui capture input.
+---@param action string
+---@return number value
+function dt_input.axis(action) end
+
+---Return true when gameplay input is currently muted (main menu, pause, unfocused window, MODS panel open, or ImGui capturing keyboard/text input).
+---@return boolean captured
+function dt_input.is_captured() end
+
 ---@class DtUiApi
 local dt_ui = {}
 
@@ -153,11 +189,12 @@ function dt_ui.is_visible() end
 function dt_ui.set_visible(visible) end
 
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.5")
+---@field api_version string ModLoader script API version (e.g. "0.8.6-dev2")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers
----@field events DtEventsApi Frame & lifecycle event hooks
+---@field events DtEventsApi Frame & simulation tick event hooks
+---@field input DtInputApi Safe gameplay action & axis queries (keyboard, mouse, gamepad, sticks)
 ---@field ui DtUiApi Native in-game Dear ImGui panel & HUD API
 dt = {}
 

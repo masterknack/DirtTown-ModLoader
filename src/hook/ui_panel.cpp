@@ -108,6 +108,7 @@ unsigned long long g_frame_counter = 0;
 unsigned long long g_last_main_menu_frame = 0;
 const void* g_primary_imgui_io = nullptr;
 float g_primary_viewport_area = 0.0f;
+int32_t g_last_imgui_frame_count = -1;
 LARGE_INTEGER g_qpc_freq{};
 LARGE_INTEGER g_qpc_last{};
 bool g_qpc_initialized = false;
@@ -628,6 +629,9 @@ void render_diagnostics_tab(const LiveUiSnapshot& snapshot, float avail_w, float
         if (lua_info.loaded_scripts > 0 || lua_info.failed_scripts > 0) {
             subtitle += " | lua " + std::to_string(lua_info.loaded_scripts) +
                 " (" + std::to_string(lua_info.patches_applied) + " patched";
+            if (lua_info.registered_tick_hooks > 0) {
+                subtitle += ", " + std::to_string(lua_info.registered_tick_hooks) + " tick";
+            }
             if (lua_info.registered_panels > 0) {
                 subtitle += ", " + std::to_string(lua_info.registered_panels) + " ui";
             }
@@ -1113,8 +1117,28 @@ void imgui_render_detour() {
             }
         }
 
-        // Compute build-independent frame delta via QueryPerformanceCounter.
-        // Skip duplicate sub-millisecond render passes within the same visual frame.
+        // Deduplicate multiple ImGui::Render() passes within the same ImGui frame using
+        // ImGuiContext::FrameCount (current_io == GImGui + 0x30) instead of a wall-clock threshold,
+        // so high-FPS frames (< 1 ms) never skip drawing Lua panels or drop mouse clicks.
+        if (current_io) {
+            const auto* ctx_bytes = static_cast<const unsigned char*>(current_io) - 0x30;
+            int32_t imgui_frame = 0;
+            int32_t imgui_ended = -1;
+            int32_t imgui_rendered = -1;
+            std::memcpy(&imgui_frame, ctx_bytes + 0x04, sizeof(int32_t));
+            std::memcpy(&imgui_ended, ctx_bytes + 0x08, sizeof(int32_t));
+            std::memcpy(&imgui_rendered, ctx_bytes + 0x10, sizeof(int32_t));
+            if (imgui_frame == g_last_imgui_frame_count ||
+                imgui_ended == imgui_frame ||
+                imgui_rendered == imgui_frame) {
+                in_detour = false;
+                g_original_imgui_render();
+                return;
+            }
+            g_last_imgui_frame_count = imgui_frame;
+        }
+
+        // Compute build-independent frame delta via QueryPerformanceCounter without dropping frames.
         LARGE_INTEGER now{};
         QueryPerformanceCounter(&now);
         float frame_dt = 1.0f / 60.0f;
@@ -1125,14 +1149,9 @@ void imgui_render_detour() {
         } else if (g_qpc_freq.QuadPart > 0) {
             const double delta = static_cast<double>(now.QuadPart - g_qpc_last.QuadPart) /
                                  static_cast<double>(g_qpc_freq.QuadPart);
-            if (delta < 0.001) {
-                in_detour = false;
-                g_original_imgui_render();
-                return;
-            }
             g_qpc_last = now;
-            if (std::isfinite(delta)) {
-                frame_dt = std::clamp(static_cast<float>(delta), 0.001f, 1.0f);
+            if (std::isfinite(delta) && delta > 0.0) {
+                frame_dt = std::clamp(static_cast<float>(delta), 0.0001f, 1.0f);
             }
         }
 
@@ -1158,6 +1177,7 @@ void imgui_render_detour() {
             g_prev_lua_ui_hotkey = false;
         }
 
+        sim_input_on_frame_begin(frame.in_menu);
         script_host_dispatch_frame(frame);
 
         if (panel_count > 0 && g_in_game_ui_active.load(std::memory_order_acquire) &&
@@ -1464,6 +1484,16 @@ bool install_frame_ui_hook() {
     log_line("INFO", "in-game frame hook active (ImGui::Render RVA=0x%08llX, in_game_ui=%s)",
              static_cast<unsigned long long>(render_rva), ui_ok ? "ACTIVE" : "INACTIVE");
     return true;
+}
+
+bool ui_is_imgui_capturing_input() {
+    const void* io = g_primary_imgui_io
+        ? g_primary_imgui_io
+        : (g_ui.get_io ? g_ui.get_io() : nullptr);
+    if (!io) return false;
+    const auto* io_bytes = reinterpret_cast<const uint8_t*>(io);
+    // Dear ImGui 1.92.9 ImGuiIO output flags: +0xCA WantCaptureKeyboard, +0xCB WantTextInput.
+    return io_bytes[0xCA] != 0 || io_bytes[0xCB] != 0;
 }
 
 } // namespace dt_hook

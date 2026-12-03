@@ -13,29 +13,45 @@ local in_menu_now = true
 local show_details = true
 local target_fps = 60
 
+-- Refresh displayed telemetry text at 5 Hz (every 0.20s) so digits stay readable at 300+ FPS,
+-- while buttons, checkboxes, and sliders remain immediately responsive every frame.
+local display_accum = 0.20
+local display_fps = 60.0
+local display_elapsed = 0.0
+local display_frames = 0
+local display_in_menu = true
+
 dt.events.on_frame(function(frame)
     frame_count = frame.frame
     in_menu_now = frame.in_menu
-    if frame.dt > 0.0001 and frame.dt < 1.0 then
+    if frame.dt > 0.00005 and frame.dt < 1.0 then
         elapsed = elapsed + frame.dt
+        display_accum = display_accum + frame.dt
         local instant = 1.0 / frame.dt
         fps_smooth = fps_smooth * 0.92 + instant * 0.08
+    end
+    if display_accum >= 0.20 or display_in_menu ~= in_menu_now then
+        display_accum = 0.0
+        display_fps = fps_smooth
+        display_elapsed = elapsed
+        display_frames = frame_count
+        display_in_menu = in_menu_now
     end
 end)
 
 dt.ui.panel("perf_panel", "LUA TELEMETRY", function(ui)
-    local ratio = math.min(1.0, fps_smooth / math.max(1, target_fps))
+    local ratio = math.min(1.0, display_fps / math.max(1, target_fps))
     local color = ratio >= 0.85 and "ok" or (ratio >= 0.55 and "warn" or "error")
 
-    ui.text(string.format("FPS: %.0f  (target %d)", fps_smooth, target_fps), color)
+    ui.text(string.format("FPS: %.0f  (target %d)", display_fps, target_fps), color)
     ui.progress(ratio)
 
     ui.separator()
     local changed
     show_details, changed = ui.checkbox("Show session details", show_details)
     if show_details then
-        ui.text(string.format("Session: %.1fs | Frame #%d", elapsed, frame_count), "muted")
-        ui.text("Screen: " .. (in_menu_now and "Main Menu" or "Gameplay"), "muted")
+        ui.text(string.format("Session: %.1fs | Frame #%d", display_elapsed, display_frames), "muted")
+        ui.text("Screen: " .. (display_in_menu and "Main Menu" or "Gameplay"), "muted")
     end
 
     ui.spacer(4)
@@ -44,6 +60,7 @@ dt.ui.panel("perf_panel", "LUA TELEMETRY", function(ui)
     ui.spacer(4)
     if ui.button("Reset Timer") then
         elapsed = 0.0
+        display_elapsed = 0.0
         dt.log("Reset session timer from in-game UI")
     end
 end, { x = 24, y = 24, width = 280, open = true, hud = false })

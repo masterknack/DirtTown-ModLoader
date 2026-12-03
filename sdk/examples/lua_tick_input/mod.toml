@@ -1,0 +1,8 @@
+[mod]
+id = "example-lua-tick-input"
+name = "Example Lua Tick & Input HUD"
+version = "0.8.6"
+author = "MasterKnack"
+description = "SDK example demonstrating dt.events.on_tick(dt) and dt.input.* live action & axis queries."
+enabled = true
+priority = 0
