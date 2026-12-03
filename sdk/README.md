@@ -22,17 +22,21 @@ Each release ships two SDK archives:
 - **`DirtTown-ModLoader-SDK-vX.Y.Z.zip`** — guides (`sdk/docs/`), architecture spec (`DESIGN.md`), LuaLS stubs (`sdk/lua/`), and starter templates (`sdk/templates/`), without example mod folders.
 - **`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`** — full SDK including runnable example mods under `sdk/examples/`.
 
-## What is Available in `v0.8.5`
+## What is Available in `v0.8.6`
 
 - **Resource overrides**: replace any file inside `data.pack` (TOML configs, meshes, textures, audio) by placing it at the matching path under `mods/<ModName>/`.
-- **Sandboxed Lua 5.4 resource patching**: place scripts under `mods/<ModName>/scripts/*.lua` to patch TOML and text resources dynamically without replacing whole files:
+- **Sandboxed Lua 5.4 resource patching (`v0.8.4+`)**: place scripts under `mods/<ModName>/scripts/*.lua` to patch TOML and text resources dynamically without replacing whole files:
   - `dt.on_resource(pattern, fn)` — exact path (`"machines/truck.toml"`) or wildcard (`"machines/*.toml"`).
   - `dt.toml.get / set / mul / add` — comment-preserving TOML scalar and flat-array (colors/vectors) patching.
-  - `dt.has(capability)` — check optional engine features (`logging`, `resource_patch`, `toml_patch`, `in_game_ui`, `frame_events`) before using them.
-  - `dt.log / warn / error` — structured mod-attributed logging.
-- **Native in-game UI & frame events (`v0.8.5`)**:
-  - `dt.ui.panel(id, title, draw_fn, opts)` — draggable native-styled Dear ImGui panels and HUD overlays active in both menus and gameplay (toggle with `Ctrl+F11` or **MODS → Diagnostics**).
+  - `dt.has(capability)` — check optional engine features (`logging`, `resource_patch`, `toml_patch`, `in_game_ui`, `frame_events`, `tick_events`, `input_api`) before using them.
+  - `dt.log / warn / error` — structured mod-attributed logging streamed live to the CLI console.
+- **Native in-game UI, cursor mode & per-panel hotkeys (`v0.8.5+` / `v0.8.6`)**:
+  - `dt.ui.panel(id, title, draw_fn, opts)` — draggable native-styled Dear ImGui panels and HUD overlays active in both menus and gameplay, with optional per-panel `hotkey` (e.g. `"F9"`, `"Ctrl+Shift+M"`) and `auto_cursor = true` (auto-unlocks cursor on open in gameplay and locks back on close via hotkey or `X`).
+  - `dt.ui.is_cursor_mode()` / `dt.ui.set_cursor_mode(bool)` + `Ctrl+F12` manual cursor toggle without pausing via `Esc`, and `Ctrl+F11` global visibility toggle.
   - `dt.events.on_frame(fn)` — per-frame render callback with automatic 3-error circuit breaker and per-frame instruction cap.
+- **Fixed-timestep simulation ticks & live input (`v0.8.6`)**:
+  - `dt.events.on_tick(fn)` — live 60 Hz gameplay simulation tick hook `(step_dt, tick)` (paused in menus/pause/replay seek).
+  - `dt.input.is_down / just_pressed / axis / is_captured` — live queries across all 84 native actions (keyboard, mouse, gamepad, dual sticks) with automatic menu/ImGui muting.
 - **IDE autocomplete**: add [`lua/dt.lua`](lua/dt.lua) to your Lua Language Server workspace library.
 - **ZIP packaging**: distribute `<ModName>/mod.toml` + overrides and/or `scripts/*.lua` in a ZIP; players install it with `modloader_dt.exe --install-mod <file>.zip`.
 

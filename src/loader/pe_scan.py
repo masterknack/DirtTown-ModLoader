@@ -119,6 +119,29 @@ INPUT_FRAME_CALLSITE_AOB = (
     '84 C0 75 16'
 )
 
+MOUSE_GRAB_GATE_AOB = (
+    '48 8B 8C 24 F8 98 03 00 '
+    'E8 ?? ?? ?? ?? '
+    'A8 01 '
+    '0F 85 ?? ?? ?? ?? '
+    '66 66 2E 0F 1F 84 00 00 00 00 00 '
+    '31 C0 '
+    '3A 84 24 40 01 00 00 '
+    '74 1C '
+    '88 84 24 40 01 00 00 '
+    '0F B6 94 24 40 01 00 00 '
+    '48 8B 8C 24 F8 98 03 00 '
+    'E8 ?? ?? ?? ??'
+)
+
+MOUSE_FOCUS_GATE_AOB = (
+    '48 8B 8C 24 F8 98 03 00 '
+    'E8 ?? ?? ?? ?? '
+    '48 C1 E8 09 '
+    '83 E0 01 '
+    'E9 ?? ?? ?? ??'
+)
+
 
 def parse_aob_pattern(pattern_text: str) -> list[int | None]:
     tokens = pattern_text.split()
@@ -255,6 +278,7 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         'native_menu_supported': False,
         'tick_events_supported': False,
         'input_api_supported': False,
+        'cursor_mode_supported': False,
         'method': 'unsupported',
         'sha256': '',
         'resource_open_rva': None,
@@ -278,6 +302,7 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         result['native_menu_supported'] = True
         result['tick_events_supported'] = True
         result['input_api_supported'] = True
+        result['cursor_mode_supported'] = True
         result['method'] = 'verified-hash'
         result['resource_open_rva'] = VERIFIED_RESOURCE_OPEN_RVA
         result['sim_step_rva'] = VERIFIED_SIM_STEP_RVA
@@ -325,4 +350,9 @@ def probe_game_executable(exe_path: Path | str) -> dict:
                 and frm_cnt == 1 and frm_off is not None):
             result['input_api_supported'] = True
             result['input_hook_rva'] = text_va + act_off
+
+        grab_off, grab_cnt = scan_unique_aob(text_bytes, parse_aob_pattern(MOUSE_GRAB_GATE_AOB))
+        focus_off, focus_cnt = scan_unique_aob(text_bytes, parse_aob_pattern(MOUSE_FOCUS_GATE_AOB))
+        if grab_cnt == 1 and grab_off is not None and focus_cnt == 1 and focus_off is not None:
+            result['cursor_mode_supported'] = True
     return result

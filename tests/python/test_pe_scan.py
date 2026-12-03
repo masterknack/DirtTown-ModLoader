@@ -7,6 +7,8 @@ from loader.pe_scan import (
     INPUT_ACTIVE_CHECK_AOB,
     INPUT_EVAL_SLOT_AOB,
     INPUT_FRAME_CALLSITE_AOB,
+    MOUSE_FOCUS_GATE_AOB,
+    MOUSE_GRAB_GATE_AOB,
     RESOURCE_OPEN_AOB,
     SIM_STEP_AOB,
     SIM_STEP_CALLSITE_AOB,
@@ -114,21 +116,25 @@ class PeScanTests(unittest.TestCase):
         in_eval = _materialize_pattern(INPUT_EVAL_SLOT_AOB, fill_byte=0x22)
         in_act = _materialize_pattern(INPUT_ACTIVE_CHECK_AOB, fill_byte=0x11)
         in_site = _materialize_pattern(INPUT_FRAME_CALLSITE_AOB, fill_byte=0x66)
+        mouse_grab = _materialize_pattern(MOUSE_GRAB_GATE_AOB, fill_byte=0x77)
+        mouse_focus = _materialize_pattern(MOUSE_FOCUS_GATE_AOB, fill_byte=0x88)
 
         with tempfile.TemporaryDirectory() as tmp:
-            # Overlay only -> tick_events and input_api degrade cleanly to False.
+            # Overlay only -> tick_events, input_api, and cursor_mode degrade cleanly to False.
             base_only = Path(tmp) / 'overlay_only.exe'
             base_only.write_bytes(_build_synthetic_pe64(b'\x90' * 16 + res + b'\xCC' * 16))
             info_base = probe_game_executable(base_only)
             self.assertTrue(info_base['overlay_supported'])
             self.assertFalse(info_base['tick_events_supported'])
             self.assertFalse(info_base['input_api_supported'])
+            self.assertFalse(info_base['cursor_mode_supported'])
 
-            # All patterns present uniquely -> both tick_events and input_api active.
+            # All patterns present uniquely -> tick_events, input_api, and cursor_mode active.
             full_text = (
                 b'\x90' * 16 + res + b'\xCC' * 16
                 + sim + b'\xCC' * 16 + sim_site + b'\xCC' * 16
                 + in_eval + b'\xCC' * 16 + in_act + b'\xCC' * 16 + in_site + b'\xCC' * 16
+                + mouse_grab + b'\xCC' * 16 + mouse_focus + b'\xCC' * 16
             )
             full_exe = Path(tmp) / 'full.exe'
             full_exe.write_bytes(_build_synthetic_pe64(full_text))
@@ -136,6 +142,7 @@ class PeScanTests(unittest.TestCase):
             self.assertTrue(info_full['overlay_supported'])
             self.assertTrue(info_full['tick_events_supported'])
             self.assertTrue(info_full['input_api_supported'])
+            self.assertTrue(info_full['cursor_mode_supported'])
             self.assertIsNotNone(info_full['sim_step_rva'])
             self.assertIsNotNone(info_full['input_hook_rva'])
 
