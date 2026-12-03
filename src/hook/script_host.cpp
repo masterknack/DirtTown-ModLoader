@@ -71,6 +71,17 @@ struct InputActionState {
     bool captured = true;
 };
 
+constexpr uint8_t kHotkeyModCtrl = 1u;
+constexpr uint8_t kHotkeyModAlt = 2u;
+constexpr uint8_t kHotkeyModShift = 4u;
+
+struct PanelHotkey {
+    uint16_t vk = 0;
+    uint8_t modifiers = 0;
+    std::string label;
+    bool prev_down = false;
+};
+
 struct RegisteredUiPanel {
     std::wstring mod_id;
     std::wstring mod_name;
@@ -84,6 +95,8 @@ struct RegisteredUiPanel {
     float width = 320.0f;
     bool hud = false;
     bool open = true;
+    bool auto_cursor = false;
+    PanelHotkey hotkey{};
     int callback_ref = LUA_NOREF;
     unsigned int consecutive_errors = 0;
     bool disabled = false;
@@ -128,7 +141,9 @@ InputActionState g_input_state;
 std::atomic<unsigned int> g_frame_hook_count{0};
 std::atomic<unsigned int> g_tick_hook_count{0};
 std::atomic<unsigned int> g_panel_count{0};
+std::atomic<unsigned int> g_panel_hotkey_count{0};
 std::atomic<bool> g_ui_visible_atomic{true};
+std::atomic<bool> g_last_frame_in_menu{true};
 thread_local bool tl_in_tick_dispatch = false;
 
 void record_script_error_locked(const std::string& message) {
@@ -1064,6 +1079,174 @@ std::string make_panel_key(const std::wstring& mod_id, const char* panel_id) {
     return ascii_lower(mod_utf8 + ":" + (panel_id ? panel_id : ""));
 }
 
+bool parse_panel_hotkey(const std::string& raw, PanelHotkey& out, std::string& err_out) {
+    out = PanelHotkey{};
+    err_out.clear();
+    const std::string trimmed = trim_ws(raw);
+    if (trimmed.empty()) return true;  // Empty string = no hotkey
+
+    uint8_t mods = 0;
+    uint16_t vk = 0;
+    std::string key_label;
+
+    size_t pos = 0;
+    while (pos <= trimmed.size()) {
+        size_t plus = trimmed.find('+', pos);
+        if (plus == std::string::npos) plus = trimmed.size();
+        const std::string raw_tok = trim_ws(trimmed.substr(pos, plus - pos));
+        pos = plus + 1;
+        if (raw_tok.empty()) {
+            err_out = "empty key token in hotkey '" + trimmed + "'";
+            return false;
+        }
+        std::string up = raw_tok;
+        std::transform(up.begin(), up.end(), up.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+
+        if (up == "CTRL" || up == "CONTROL") {
+            mods |= kHotkeyModCtrl;
+            continue;
+        }
+        if (up == "ALT") {
+            mods |= kHotkeyModAlt;
+            continue;
+        }
+        if (up == "SHIFT") {
+            mods |= kHotkeyModShift;
+            continue;
+        }
+
+        if (vk != 0) {
+            err_out = "multiple keys in hotkey '" + trimmed + "'";
+            return false;
+        }
+
+        if (up.size() == 1 && up[0] >= 'A' && up[0] <= 'Z') {
+            vk = static_cast<uint16_t>(up[0]);
+            key_label = up;
+        } else if (up.size() == 1 && up[0] >= '0' && up[0] <= '9') {
+            vk = static_cast<uint16_t>(up[0]);
+            key_label = up;
+        } else if (up.size() >= 2 && up[0] == 'F') {
+            int fnum = 0;
+            bool digits = true;
+            for (size_t i = 1; i < up.size(); ++i) {
+                if (up[i] < '0' || up[i] > '9') { digits = false; break; }
+                fnum = fnum * 10 + (up[i] - '0');
+            }
+            if (digits && fnum >= 1 && fnum <= 12) {
+                vk = static_cast<uint16_t>(VK_F1 + (fnum - 1));
+                key_label = "F" + std::to_string(fnum);
+            }
+        } else if (up.size() == 7 && up.compare(0, 6, "NUMPAD") == 0 && up[6] >= '0' && up[6] <= '9') {
+            vk = static_cast<uint16_t>(VK_NUMPAD0 + (up[6] - '0'));
+            key_label = std::string("Numpad") + up[6];
+        } else if (up == "TAB") {
+            vk = VK_TAB; key_label = "Tab";
+        } else if (up == "INSERT" || up == "INS") {
+            vk = VK_INSERT; key_label = "Insert";
+        } else if (up == "DELETE" || up == "DEL") {
+            vk = VK_DELETE; key_label = "Delete";
+        } else if (up == "HOME") {
+            vk = VK_HOME; key_label = "Home";
+        } else if (up == "END") {
+            vk = VK_END; key_label = "End";
+        } else if (up == "PAGEUP" || up == "PGUP") {
+            vk = VK_PRIOR; key_label = "PageUp";
+        } else if (up == "PAGEDOWN" || up == "PGDN") {
+            vk = VK_NEXT; key_label = "PageDown";
+        } else if (up == "GRAVE" || up == "OEM_3" || up == "`" || up == "~") {
+            vk = VK_OEM_3; key_label = "`";
+        } else if (up == "MINUS" || up == "-") {
+            vk = VK_OEM_MINUS; key_label = "-";
+        } else if (up == "EQUALS" || up == "=") {
+            vk = VK_OEM_PLUS; key_label = "=";
+        } else if (up == "LBRACKET" || up == "[") {
+            vk = VK_OEM_4; key_label = "[";
+        } else if (up == "RBRACKET" || up == "]") {
+            vk = VK_OEM_6; key_label = "]";
+        }
+
+        if (vk == 0) {
+            err_out = "unsupported key '" + raw_tok + "' in hotkey '" + trimmed + "'";
+            return false;
+        }
+    }
+
+    if (vk == 0) {
+        err_out = "hotkey '" + trimmed + "' has modifiers but no key";
+        return false;
+    }
+
+    // Reserve ModLoader's built-in global shortcuts.
+    if (mods == kHotkeyModCtrl && (vk == VK_F11 || vk == VK_F12)) {
+        err_out = "hotkey '" + trimmed + "' is reserved by ModLoader (Ctrl+F11 / Ctrl+F12)";
+        return false;
+    }
+
+    std::string canonical;
+    if (mods & kHotkeyModCtrl) canonical += "Ctrl+";
+    if (mods & kHotkeyModAlt) canonical += "Alt+";
+    if (mods & kHotkeyModShift) canonical += "Shift+";
+    canonical += key_label;
+
+    out.vk = vk;
+    out.modifiers = mods;
+    out.label = std::move(canonical);
+    out.prev_down = false;
+    return true;
+}
+
+void update_panel_hotkey_count_locked() {
+    unsigned int with_hotkey = 0;
+    for (const RegisteredUiPanel& p : g_host.ui_panels) {
+        if (p.hotkey.vk != 0) ++with_hotkey;
+    }
+    g_panel_hotkey_count.store(with_hotkey, std::memory_order_release);
+}
+
+bool any_auto_cursor_panel_open_locked() {
+    if (!g_ui_visible_atomic.load(std::memory_order_acquire)) return false;
+    for (const RegisteredUiPanel& p : g_host.ui_panels) {
+        if (!p.disabled && !p.hud && p.auto_cursor && p.open) return true;
+    }
+    return false;
+}
+
+void on_panel_open_changed_locked(const RegisteredUiPanel& panel, bool was_open, bool is_open, bool in_menu) {
+    if (panel.hud || !panel.auto_cursor || was_open == is_open) return;
+    if (!g_cursor_hook_active.load(std::memory_order_acquire)) return;
+    if (is_open) {
+        if (!in_menu && g_ui_visible_atomic.load(std::memory_order_acquire)) {
+            g_ui_cursor_mode.store(true, std::memory_order_release);
+        }
+    } else {
+        if (!any_auto_cursor_panel_open_locked()) {
+            g_ui_cursor_mode.store(false, std::memory_order_release);
+        }
+    }
+}
+
+bool toggle_panel_by_hotkey_locked(RegisteredUiPanel& panel, bool in_menu) {
+    const bool ui_visible = g_ui_visible_atomic.load(std::memory_order_acquire);
+    if (!ui_visible) {
+        g_ui_visible_atomic.store(true, std::memory_order_release);
+        panel.open = true;
+        panel.disabled = false;
+        panel.consecutive_errors = 0;
+        on_panel_open_changed_locked(panel, false, true, in_menu);
+        return true;
+    }
+    const bool was_open = panel.open;
+    panel.open = !was_open;
+    if (panel.open) {
+        panel.disabled = false;
+        panel.consecutive_errors = 0;
+    }
+    on_panel_open_changed_locked(panel, was_open, panel.open, in_menu);
+    return true;
+}
+
 int lua_dt_ui_panel(lua_State* L) {
     const char* panel_id = luaL_checkstring(L, 1);
     const char* title = luaL_checkstring(L, 2);
@@ -1078,6 +1261,13 @@ int lua_dt_ui_panel(lua_State* L) {
     float width = 320.0f;
     bool hud = false;
     bool open = true;
+    bool auto_cursor = false;
+    PanelHotkey hotkey{};
+
+    std::string id_utf8;
+    std::string name_utf8;
+    wide_to_utf8(g_host.current_mod_id, id_utf8);
+    wide_to_utf8(g_host.current_mod_name, name_utf8);
 
     if (lua_istable(L, 4)) {
         lua_getfield(L, 4, "x");
@@ -1095,6 +1285,34 @@ int lua_dt_ui_panel(lua_State* L) {
         lua_getfield(L, 4, "open");
         if (lua_isboolean(L, -1)) open = lua_toboolean(L, -1) != 0;
         lua_pop(L, 1);
+        lua_getfield(L, 4, "auto_cursor");
+        if (lua_isboolean(L, -1)) auto_cursor = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+        lua_getfield(L, 4, "hotkey");
+        if (lua_isstring(L, -1)) {
+            const char* raw_hk = lua_tostring(L, -1);
+            std::string hk_err;
+            if (!parse_panel_hotkey(raw_hk ? raw_hk : "", hotkey, hk_err)) {
+                emit_lua_log("WARN", id_utf8, "Ignoring panel '" + std::string(panel_id) + "' " + hk_err);
+                hotkey = PanelHotkey{};
+            }
+        }
+        lua_pop(L, 1);
+    }
+    if (hud) {
+        auto_cursor = false;
+    }
+
+    if (hotkey.vk != 0) {
+        for (const RegisteredUiPanel& other : g_host.ui_panels) {
+            if (other.key != key && other.hotkey.vk == hotkey.vk &&
+                other.hotkey.modifiers == hotkey.modifiers) {
+                emit_lua_log("WARN", id_utf8,
+                             "Panel '" + std::string(panel_id) + "' hotkey '" + hotkey.label +
+                             "' conflicts with panel '" + other.title + "' (" + other.mod_id_utf8 + ")");
+                break;
+            }
+        }
     }
 
     lua_pushvalue(L, 3);
@@ -1109,9 +1327,12 @@ int lua_dt_ui_panel(lua_State* L) {
             existing.width = width;
             existing.hud = hud;
             existing.open = open;
+            existing.auto_cursor = auto_cursor;
+            existing.hotkey = std::move(hotkey);
             existing.callback_ref = ref;
             existing.consecutive_errors = 0;
             existing.disabled = false;
+            update_panel_hotkey_count_locked();
             return 0;
         }
     }
@@ -1121,18 +1342,16 @@ int lua_dt_ui_panel(lua_State* L) {
         luaL_unref(L, LUA_REGISTRYINDEX, ref);
         return luaL_error(L, "mod exceeded maximum UI panel limit");
     }
-    std::string id_utf8;
-    std::string name_utf8;
-    wide_to_utf8(g_host.current_mod_id, id_utf8);
-    wide_to_utf8(g_host.current_mod_name, name_utf8);
     g_host.ui_panels.push_back({
         g_host.current_mod_id, g_host.current_mod_name,
         std::move(id_utf8), std::move(name_utf8),
         key, panel_id, title,
-        x, y, width, hud, open, ref, 0, false
+        x, y, width, hud, open, auto_cursor, std::move(hotkey),
+        ref, 0, false
     });
     ++count;
     g_panel_count.store(static_cast<unsigned int>(g_host.ui_panels.size()), std::memory_order_release);
+    update_panel_hotkey_count_locked();
     return 0;
 }
 
@@ -1142,7 +1361,10 @@ int lua_dt_ui_set_open(lua_State* L) {
     const std::string key = make_panel_key(g_host.current_mod_id, panel_id);
     for (RegisteredUiPanel& panel : g_host.ui_panels) {
         if (panel.key == key) {
+            const bool was_open = panel.open;
             panel.open = open;
+            on_panel_open_changed_locked(panel, was_open, open,
+                                         g_last_frame_in_menu.load(std::memory_order_acquire));
             lua_pushboolean(L, 1);
             return 1;
         }
@@ -1458,7 +1680,9 @@ void script_host_shutdown() {
     g_frame_hook_count.store(0, std::memory_order_release);
     g_tick_hook_count.store(0, std::memory_order_release);
     g_panel_count.store(0, std::memory_order_release);
+    g_panel_hotkey_count.store(0, std::memory_order_release);
     g_ui_visible_atomic.store(true, std::memory_order_release);
+    g_last_frame_in_menu.store(true, std::memory_order_release);
 }
 
 bool script_host_load_source(const std::wstring& mod_id, const std::wstring& mod_name,
@@ -1778,6 +2002,49 @@ void script_host_clear_input_state(bool captured) {
     std::fill(g_input_state.curr_axis.begin(), g_input_state.curr_axis.end(), 0.0f);
 }
 
+void script_host_poll_panel_hotkeys(bool game_focused, bool in_menu, bool text_input_active) {
+    g_last_frame_in_menu.store(in_menu, std::memory_order_release);
+    if (g_panel_hotkey_count.load(std::memory_order_acquire) == 0) return;
+
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    if (g_host.ui_panels.empty()) return;
+
+    if (!game_focused || text_input_active) {
+        for (RegisteredUiPanel& panel : g_host.ui_panels) {
+            panel.hotkey.prev_down = false;
+        }
+        return;
+    }
+
+    uint8_t active_mods = 0;
+    if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) active_mods |= kHotkeyModCtrl;
+    if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) active_mods |= kHotkeyModAlt;
+    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) active_mods |= kHotkeyModShift;
+
+    for (RegisteredUiPanel& panel : g_host.ui_panels) {
+        if (panel.hotkey.vk == 0) continue;
+        const bool key_down = (GetAsyncKeyState(static_cast<int>(panel.hotkey.vk)) & 0x8000) != 0;
+        const bool combo_down = key_down && (active_mods == panel.hotkey.modifiers);
+        if (combo_down && !panel.hotkey.prev_down) {
+            toggle_panel_by_hotkey_locked(panel, in_menu);
+        }
+        panel.hotkey.prev_down = combo_down;
+    }
+}
+
+bool script_host_trigger_hotkey_for_test(uint16_t vk, uint8_t modifiers, bool in_menu) {
+    g_last_frame_in_menu.store(in_menu, std::memory_order_release);
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    bool triggered = false;
+    for (RegisteredUiPanel& panel : g_host.ui_panels) {
+        if (panel.hotkey.vk == vk && panel.hotkey.modifiers == modifiers) {
+            toggle_panel_by_hotkey_locked(panel, in_menu);
+            triggered = true;
+        }
+    }
+    return triggered;
+}
+
 void script_host_render_ui_panels(const UiDrawBridge& bridge) {
     if (g_panel_count.load(std::memory_order_acquire) == 0 ||
         !g_ui_visible_atomic.load(std::memory_order_acquire)) return;
@@ -1785,17 +2052,21 @@ void script_host_render_ui_panels(const UiDrawBridge& bridge) {
     if (!g_host.L || g_host.ui_panels.empty() || g_host.ui_table_ref == LUA_NOREF) return;
     if (!bridge.begin_panel || !bridge.end_panel) return;
     lua_State* L = g_host.L;
+    const bool in_menu = g_last_frame_in_menu.load(std::memory_order_acquire);
 
     for (RegisteredUiPanel& panel : g_host.ui_panels) {
         if (panel.disabled || !panel.open || panel.callback_ref == LUA_NOREF) continue;
+        const bool was_open = panel.open;
         bool open_now = panel.open;
         if (!bridge.begin_panel(bridge.user, panel.key.c_str(), panel.title.c_str(),
                                 panel.x, panel.y, panel.width, panel.hud, &open_now)) {
             panel.open = open_now;
+            on_panel_open_changed_locked(panel, was_open, panel.open, in_menu);
             bridge.end_panel(bridge.user);
             continue;
         }
         panel.open = open_now;
+        on_panel_open_changed_locked(panel, was_open, panel.open, in_menu);
 
         set_current_mod_utf8_locked(L, panel.mod_id, panel.mod_name,
                                     panel.mod_id_utf8, panel.mod_name_utf8);
@@ -1859,20 +2130,24 @@ std::vector<LuaPanelStatus> script_host_list_panels() {
     std::vector<LuaPanelStatus> out;
     out.reserve(g_host.ui_panels.size());
     for (const RegisteredUiPanel& panel : g_host.ui_panels) {
-        out.push_back({panel.key, panel.title, panel.mod_name_utf8, panel.open, panel.hud, panel.disabled});
+        out.push_back({panel.key, panel.title, panel.mod_name_utf8, panel.hotkey.label,
+                       panel.open, panel.hud, panel.auto_cursor, panel.disabled});
     }
     return out;
 }
 
 bool script_host_set_panel_open_by_key(const std::string& key, bool open) {
     std::lock_guard<std::mutex> guard(g_script_mutex);
+    const bool in_menu = g_last_frame_in_menu.load(std::memory_order_acquire);
     for (RegisteredUiPanel& panel : g_host.ui_panels) {
         if (panel.key == key) {
+            const bool was_open = panel.open;
             panel.open = open;
             if (open) {
                 panel.disabled = false;
                 panel.consecutive_errors = 0;
             }
+            on_panel_open_changed_locked(panel, was_open, panel.open, in_menu);
             return true;
         }
     }

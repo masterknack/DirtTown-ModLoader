@@ -34,13 +34,25 @@ During live gameplay, Dirt Town locks the mouse to relative camera look (`SDL_Se
 
 ```lua
 dt.ui.panel(id, title, draw_fn, {
-    x = 24,        -- Initial X position in pixels
-    y = 24,        -- Initial Y position in pixels
-    width = 300,   -- Content width in pixels (180..900)
-    open = true,   -- Starts visible (can be toggled with dt.ui.set_open)
-    hud = false,   -- true = fixed HUD overlay without close button; false = draggable panel
+    x = 24,            -- Initial X position in pixels
+    y = 24,            -- Initial Y position in pixels
+    width = 300,       -- Content width in pixels (180..900)
+    open = true,       -- Starts visible (can be toggled with dt.ui.set_open or hotkey)
+    hud = false,       -- true = fixed HUD overlay without close button; false = draggable panel
+    hotkey = "F9",     -- Optional per-panel toggle shortcut (e.g. "F9", "Alt+T", "Ctrl+Shift+M")
+    auto_cursor = true,-- Optional (non-HUD): unlock mouse cursor on open in gameplay, lock back on close (hotkey or X)
 })
 ```
+
+### Per-Panel Hotkeys & `auto_cursor` (`v0.8.6+`)
+
+- **`hotkey`**: lets each mod bind its own toggle key (`F1`–`F12`, `A`–`Z`, `0`–`9`, `Numpad0`–`Numpad9`, `Tab`, `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `` ` ``, `-`, `=`, `[`, `]`, optionally prefixed with `Ctrl+`, `Alt+`, `Shift+`).
+  - Pressing a panel's hotkey toggles `panel.open` — including reopening a panel that the player previously closed with **`X`** during gameplay (and automatically restoring global UI visibility if hidden with `Ctrl+F11`).
+  - If a mod omits `hotkey`, closing the panel with `X` leaves it closed until opened from **MODS → Diagnostics** or via `dt.ui.set_open(...)`.
+  - Built-in shortcuts **`Ctrl+F11`** (global visibility) and **`Ctrl+F12`** (manual cursor mode) are reserved by ModLoader.
+- **`auto_cursor = true`** (ignored for `hud = true`):
+  - Opening the panel during live gameplay (via its `hotkey` or `dt.ui.set_open(id, true)`) automatically unlocks the Windows mouse cursor so the player can interact immediately.
+  - Closing the panel (via its `hotkey`, clicking **`X`**, or `dt.ui.set_open(id, false)`) automatically locks the cursor back to the game once no other `auto_cursor` panel remains open.
 
 Helper methods:
 - `dt.ui.set_open(id, true|false)` — programmatically show or hide one of your mod's panels.

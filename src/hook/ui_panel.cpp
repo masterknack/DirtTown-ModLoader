@@ -821,8 +821,9 @@ void render_diagnostics_tab(const LiveUiSnapshot& snapshot, float avail_w, float
             for (size_t i = 0; i < lua_panels.size(); ++i) {
                 const LuaPanelStatus& p = lua_panels[i];
                 if (i > 0) g_menu_same_line(0.0f, font_sz * 0.30f);
+                const std::string key_tag = p.hotkey_label.empty() ? "" : (" [" + p.hotkey_label + "]");
                 const std::string state_tag = p.disabled ? " [err]" : (p.open ? " [on]" : " [off]");
-                const std::string lbl = p.title + state_tag + "##ml.luapanel." + encode_hex(p.key);
+                const std::string lbl = p.title + key_tag + state_tag + "##ml.luapanel." + encode_hex(p.key);
                 if (g_game_menu_button(lbl.c_str(), theme_kind, p.open && !p.disabled, 0.82f, nullptr)) {
                     script_host_set_panel_open_by_key(p.key, !p.open || p.disabled);
                     if (!script_host_is_ui_visible()) script_host_set_ui_visible(true);
@@ -1207,6 +1208,13 @@ void imgui_render_detour() {
                 g_prev_cursor_esc = esc_now;
             }
         }
+
+        bool want_text_input = false;
+        if (current_io) {
+            const auto* io_bytes = static_cast<const uint8_t*>(current_io);
+            want_text_input = (io_bytes[0xCB] != 0);
+        }
+        script_host_poll_panel_hotkeys(game_fg, frame.in_menu, want_text_input);
 
         sim_input_on_frame_begin(frame.in_menu);
         script_host_dispatch_frame(frame);

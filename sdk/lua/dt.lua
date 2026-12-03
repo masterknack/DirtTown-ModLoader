@@ -25,6 +25,8 @@
 ---@field width? number Panel content width in pixels (180..900, default 320)
 ---@field open? boolean Whether the panel starts open (default true)
 ---@field hud? boolean When true, renders as a fixed translucent HUD overlay without a close button
+---@field hotkey? string Optional per-panel toggle shortcut (e.g. "F9", "Ctrl+F9", "Alt+Shift+M"). Reserved: Ctrl+F11, Ctrl+F12.
+---@field auto_cursor? boolean When true (non-HUD), opening this panel in gameplay automatically unlocks the cursor and closing it (via hotkey or X) locks the cursor back when no other auto_cursor panel remains open.
 
 ---@alias DtUiColor "default"|"muted"|"ok"|"warn"|"error"|number[]
 
@@ -199,7 +201,7 @@ function dt_ui.is_cursor_mode() end
 function dt_ui.set_cursor_mode(enabled) end
 
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.6-dev3")
+---@field api_version string ModLoader script API version (e.g. "0.8.6-dev4")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers

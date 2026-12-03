@@ -41,8 +41,10 @@ struct LuaPanelStatus {
     std::string key;
     std::string title;
     std::string mod_name;
+    std::string hotkey_label;
     bool open = false;
     bool hud = false;
+    bool auto_cursor = false;
     bool disabled = false;
 };
 
@@ -69,6 +71,8 @@ ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
                                              std::vector<char>& bytes);
 void script_host_dispatch_frame(const FrameContext& frame);
 void script_host_dispatch_tick(float dt_seconds, unsigned long long tick_number);
+void script_host_poll_panel_hotkeys(bool game_focused, bool in_menu, bool text_input_active);
+bool script_host_trigger_hotkey_for_test(uint16_t vk, uint8_t modifiers, bool in_menu);
 void script_host_render_ui_panels(const UiDrawBridge& bridge);
 void script_host_register_input_actions(const std::vector<std::string>& action_names);
 void script_host_update_input_state(const std::vector<uint8_t>& down_flags,

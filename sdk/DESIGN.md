@@ -46,19 +46,22 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
   - `dt.ui.set_open(id, open)`, `dt.ui.is_open(id)`, `dt.ui.is_visible()`, `dt.ui.set_visible(bool)`.
   - `dt.events.on_frame(fn)` — per-frame callback receiving `{ dt, frame, width, height, in_menu }` with a 250k instruction cap and 3-error automatic circuit breaker.
 
-### Phase 3 — v0.8.6 (In Development — `0.8.6-dev3`): Simulation Tick, Input Layer & In-Game Cursor Mode
-- **Capabilities**: `tick_events`, `input_api` (plus in-game UI cursor mode when `in_game_ui` is active).
+### Phase 3 — v0.8.6 (In Development — `0.8.6-dev4`): Simulation Tick, Input Layer & In-Game Cursor/Hotkeys
+- **Capabilities**: `tick_events`, `input_api` (plus in-game UI cursor mode and per-panel hotkeys when `in_game_ui` is active).
 - **Reverse-engineered engine contracts (fail-closed AOB + RIP-relative decoding)**:
   - **Fixed-timestep simulation loop**: hooks `Sim::step(Sim*)` (`0x00BA9A70`), cross-checked against its interactive gameplay callsite (`0x00268E85`) and live `g_sim_dt` (`0x0147E170`, 1/60 s). Return-address filtering restricts `on_tick` strictly to live gameplay ticks (excluding backdrop pre-sim, main menu, pause, and replay seek). Runs synchronously on the main thread with mutex-serialized Lua VM access.
   - **Native input & action layer**: hooks the per-frame `InputSnapshot` check (`0x0029AC30` at gameplay callsite `0x00267E49`), decodes the 84-entry static `ActionDesc` table (`0x014A1C20`) via RIP-relative displacement, and evaluates live bindings (`bindings.toml` / `key_layouts.toml` / `pad_layouts.toml`) across keyboard, mouse, gamepad, and sticks via `eval_binding_slot` (`0x00293290`). Automatically mutes input when unfocused, in menus/pause, when **MODS** is open, or when Dear ImGui captures keyboard/text input (`ImGuiIO +0xCA/+0xCB`).
-  - **In-game UI cursor mode (`Ctrl+F12`)**: hooks Dirt Town's `SDL_GetWindowFlags` thunk (`0x00D3E3A0`) gated strictly by the return address of the gameplay mouse-grab focus check (`0x002702F3` → `0x002674E0`). When toggled on via `Ctrl+F12` or `dt.ui.set_cursor_mode(true)`, clearing `SDL_WINDOW_INPUT_FOCUS` at that single callsite causes the engine itself to disable relative mouse mode, pause mouse camera-look, show the Windows cursor, and clear `ImGuiConfigFlags_NoMouse` so Lua panels are directly clickable without pausing via `Esc`.
+  - **In-game UI cursor mode (`Ctrl+F12`) & per-panel hotkeys**: hooks Dirt Town's `SDL_GetWindowFlags` thunk (`0x00D3E3A0`) gated strictly by the return address of the gameplay mouse-grab focus check (`0x002702F3` → `0x002674E0`). When toggled on via `Ctrl+F12`, `dt.ui.set_cursor_mode(true)`, or a panel's `auto_cursor = true` option, clearing `SDL_WINDOW_INPUT_FOCUS` at that single callsite causes the engine itself to disable relative mouse mode, pause mouse camera-look, show the Windows cursor, and clear `ImGuiConfigFlags_NoMouse` so Lua panels are directly clickable without pausing via `Esc`.
 - **API**:
   - `dt.events.on_tick(fn)` — fixed-timestep gameplay hook receiving `(dt_seconds, tick_number)` with a 250k instruction cap and 3-error automatic circuit breaker.
   - `dt.input.is_down(action)`, `dt.input.just_pressed(action)`, `dt.input.axis(action)`, `dt.input.is_captured()`.
-  - `dt.ui.is_cursor_mode()`, `dt.ui.set_cursor_mode(enabled)` — read/toggle `Ctrl+F12` in-game UI cursor mode.
+  - `dt.ui.is_cursor_mode()`, `dt.ui.set_cursor_mode(enabled)` — read/toggle in-game UI cursor mode.
+  - `dt.ui.panel(..., { hotkey = "F9", auto_cursor = true })` — per-panel toggle shortcuts (reopening panels closed via `X`) and automatic cursor lock/unlock lifecycle.
 
 ### Phase 4 — v0.9.0: Gameplay, Vehicles & World SDK
 - **Planned capabilities**: `vehicle_api`, `world_api`, `camera_api`.
+- **Planned UI enhancement — Opt-in Mod Toolbar**:
+  - A compact ModLoader toolbar that stays **completely hidden when empty**, allowing mods to explicitly register an icon/button entry (e.g. `dt.ui.toolbar_button(...)`) to open or toggle their panel/tool without forcing every panel to appear in it.
 - **Reverse engineering targets**:
   - Machine class registry & safe spawn pipeline (validating lifecycle and rollback).
   - Read/write wrappers for active Jolt `VehicleController` / engine / transmission state.

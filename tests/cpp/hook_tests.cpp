@@ -752,6 +752,87 @@ int main() {
     )LUA";
     if (!script_host_load_source(L"cursor-mod2", L"CursorMod2", L"CursorMod2/scripts/cursor2.lua", cursor_active_lua, lua_err)) return 111;
 
+    // Per-panel hotkey & auto_cursor tests (v0.8.6-dev4).
+    script_host_shutdown();
+    g_cursor_hook_active.store(true, std::memory_order_release);
+    g_ui_cursor_mode.store(false, std::memory_order_release);
+    g_in_game_ui_active.store(true, std::memory_order_release);
+    script_host_set_ui_visible(true);
+    const std::string hotkey_lua = R"LUA(
+        dt.ui.panel("p1", "Panel One", function(ui)
+            ui.text("one")
+        end, { open = false, hotkey = "f9", auto_cursor = true })
+
+        dt.ui.panel("p2", "Panel Two", function(ui)
+            ui.text("two")
+        end, { open = false, hotkey = "ctrl+shift+m", auto_cursor = true })
+
+        -- Reserved hotkey must be ignored gracefully without failing panel registration.
+        dt.ui.panel("p3", "Reserved Key", function(ui)
+            ui.text("three")
+        end, { open = true, hotkey = "Ctrl+F11" })
+
+        -- Panel without hotkey has empty hotkey_label.
+        dt.ui.panel("p4", "No Hotkey", function(ui)
+            ui.text("four")
+        end, { open = true })
+    )LUA";
+    if (!script_host_load_source(L"hk-mod", L"HkMod", L"HkMod/scripts/hk.lua", hotkey_lua, lua_err)) return 112;
+
+    auto hk_panels = script_host_list_panels();
+    if (hk_panels.size() != 4) return 113;
+    if (hk_panels[0].hotkey_label != "F9" || !hk_panels[0].auto_cursor || hk_panels[0].open) return 114;
+    if (hk_panels[1].hotkey_label != "Ctrl+Shift+M" || !hk_panels[1].auto_cursor) return 115;
+    if (!hk_panels[2].hotkey_label.empty() || !hk_panels[3].hotkey_label.empty()) return 116;
+
+    // Press F9 in gameplay -> opens p1 AND activates cursor mode.
+    if (!script_host_trigger_hotkey_for_test(VK_F9, 0, false)) return 117;
+    if (!g_ui_cursor_mode.load(std::memory_order_acquire)) return 118;
+    hk_panels = script_host_list_panels();
+    if (!hk_panels[0].open) return 119;
+
+    // Press Ctrl+Shift+M -> opens p2 as well; cursor remains ON.
+    if (!script_host_trigger_hotkey_for_test('M', 1u | 4u, false)) return 120;
+    if (!g_ui_cursor_mode.load(std::memory_order_acquire)) return 121;
+
+    // Close p1 by clicking X (simulated via bridge setting *open_inout = false):
+    // p2 is still open with auto_cursor=true, so cursor must STAY ON.
+    struct CloseOneBridgeState { std::string target_key; };
+    CloseOneBridgeState close_state{"hk-mod:p1"};
+    UiDrawBridge close_bridge = mock_bridge;
+    close_bridge.user = &close_state;
+    close_bridge.begin_panel = [](void* user, const char* id, const char*,
+                                  float, float, float, bool, bool* open_inout) -> bool {
+        auto* st = static_cast<CloseOneBridgeState*>(user);
+        if (open_inout && id && st->target_key == id) {
+            *open_inout = false;
+        }
+        return true;
+    };
+    close_bridge.end_panel = [](void*) {};
+    close_bridge.text = [](void*, const char*, uint32_t) {};
+    script_host_render_ui_panels(close_bridge);
+    hk_panels = script_host_list_panels();
+    if (hk_panels[0].open || !hk_panels[1].open) return 122;
+    if (!g_ui_cursor_mode.load(std::memory_order_acquire)) return 123;
+
+    // Now close p2 via its hotkey Ctrl+Shift+M -> no auto_cursor panel remains -> cursor turns OFF!
+    if (!script_host_trigger_hotkey_for_test('M', 1u | 4u, false)) return 124;
+    if (g_ui_cursor_mode.load(std::memory_order_acquire)) return 125;
+
+    // Hide global UI (Ctrl+F11), then press F9 -> must restore global UI, open p1, and enable cursor!
+    script_host_set_ui_visible(false);
+    g_ui_cursor_mode.store(false, std::memory_order_release);
+    if (!script_host_trigger_hotkey_for_test(VK_F9, 0, false)) return 126;
+    if (!script_host_is_ui_visible() || !g_ui_cursor_mode.load(std::memory_order_acquire)) return 127;
+    hk_panels = script_host_list_panels();
+    if (!hk_panels[0].open) return 128;
+
+    // Close p1 via X when it is the only auto_cursor panel -> cursor turns OFF!
+    close_state.target_key = "hk-mod:p1";
+    script_host_render_ui_panels(close_bridge);
+    if (g_ui_cursor_mode.load(std::memory_order_acquire)) return 129;
+
     g_cursor_hook_active.store(false, std::memory_order_release);
     g_ui_cursor_mode.store(false, std::memory_order_release);
     g_tick_hook_active.store(false, std::memory_order_release);
