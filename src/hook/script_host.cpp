@@ -37,6 +37,7 @@ enum class PanelShowIn : uint8_t {
     Gameplay = 0,
     Menu = 1,
     All = 2,
+    Loading = 3,
 };
 
 enum class GameState : uint8_t {
@@ -44,6 +45,7 @@ enum class GameState : uint8_t {
     Menu = 1,
     Gameplay = 2,
     Pause = 3,
+    Loading = 4,
 };
 
 enum class LifecycleEventType : uint8_t {
@@ -54,6 +56,8 @@ enum class LifecycleEventType : uint8_t {
     StateChange = 4,
     FocusLost = 5,
     FocusGained = 6,
+    LoadingEnter = 7,
+    LoadingExit = 8,
 };
 
 struct LuaMemoryTracker {
@@ -1032,13 +1036,22 @@ void push_scoped_ui_table(lua_State* L) {
 
 bool parse_panel_hotkey(const std::string& raw, PanelHotkey& out, std::string& err_out);
 
-bool panel_allowed_in_state(PanelShowIn show_in, bool in_menu) {
+GameState effective_game_state_locked(bool in_menu) {
+    if (g_host.game_state != GameState::Unknown) {
+        if (in_menu) return GameState::Menu;
+        return g_host.game_state;
+    }
+    return in_menu ? GameState::Menu : GameState::Gameplay;
+}
+
+bool panel_allowed_in_state(PanelShowIn show_in, GameState state) {
     switch (show_in) {
-    case PanelShowIn::Gameplay: return !in_menu;
-    case PanelShowIn::Menu:     return in_menu;
+    case PanelShowIn::Gameplay: return state == GameState::Gameplay || state == GameState::Pause;
+    case PanelShowIn::Menu:     return state == GameState::Menu;
+    case PanelShowIn::Loading:  return state == GameState::Loading;
     case PanelShowIn::All:      return true;
     }
-    return !in_menu;
+    return state == GameState::Gameplay || state == GameState::Pause;
 }
 
 bool parse_show_in(const std::string& raw, PanelShowIn& out) {
@@ -1049,6 +1062,10 @@ bool parse_show_in(const std::string& raw, PanelShowIn& out) {
     }
     if (lower == "menu") {
         out = PanelShowIn::Menu;
+        return true;
+    }
+    if (lower == "loading") {
+        out = PanelShowIn::Loading;
         return true;
     }
     if (lower == "all" || lower == "both") {
@@ -1063,6 +1080,7 @@ const char* game_state_name(GameState st) {
     case GameState::Menu:     return "menu";
     case GameState::Gameplay: return "gameplay";
     case GameState::Pause:    return "pause";
+    case GameState::Loading:  return "loading";
     case GameState::Unknown:  return "menu";
     }
     return "menu";
@@ -1070,13 +1088,15 @@ const char* game_state_name(GameState st) {
 
 bool parse_lifecycle_event(const std::string& raw, LifecycleEventType& out) {
     const std::string lower = ascii_lower(trim_ws(raw));
-    if (lower == "menu_enter")   { out = LifecycleEventType::MenuEnter;   return true; }
-    if (lower == "game_enter")   { out = LifecycleEventType::GameEnter;   return true; }
-    if (lower == "pause_enter")  { out = LifecycleEventType::PauseEnter;  return true; }
-    if (lower == "pause_exit")   { out = LifecycleEventType::PauseExit;   return true; }
-    if (lower == "state_change") { out = LifecycleEventType::StateChange; return true; }
-    if (lower == "focus_lost")   { out = LifecycleEventType::FocusLost;   return true; }
-    if (lower == "focus_gained") { out = LifecycleEventType::FocusGained; return true; }
+    if (lower == "menu_enter")    { out = LifecycleEventType::MenuEnter;    return true; }
+    if (lower == "game_enter")    { out = LifecycleEventType::GameEnter;    return true; }
+    if (lower == "loading_enter") { out = LifecycleEventType::LoadingEnter; return true; }
+    if (lower == "loading_exit")  { out = LifecycleEventType::LoadingExit;  return true; }
+    if (lower == "pause_enter")   { out = LifecycleEventType::PauseEnter;   return true; }
+    if (lower == "pause_exit")    { out = LifecycleEventType::PauseExit;    return true; }
+    if (lower == "state_change")  { out = LifecycleEventType::StateChange;  return true; }
+    if (lower == "focus_lost")    { out = LifecycleEventType::FocusLost;    return true; }
+    if (lower == "focus_gained")  { out = LifecycleEventType::FocusGained;  return true; }
     return false;
 }
 
@@ -1203,7 +1223,7 @@ int lua_dt_events_on(lua_State* L) {
     luaL_checktype(L, 2, LUA_TFUNCTION);
     LifecycleEventType ev_type{};
     if (!parse_lifecycle_event(raw_event ? raw_event : "", ev_type)) {
-        return luaL_error(L, "unknown event '%s' (expected menu_enter, game_enter, pause_enter, pause_exit, state_change, focus_lost, or focus_gained)",
+        return luaL_error(L, "unknown event '%s' (expected loading_enter, loading_exit, menu_enter, game_enter, pause_enter, pause_exit, state_change, focus_lost, or focus_gained)",
                           raw_event ? raw_event : "");
     }
     size_t& count = g_host.event_hooks_per_mod[g_host.current_mod_id];
@@ -1598,7 +1618,10 @@ void update_panel_hotkey_count_locked() {
 bool any_auto_cursor_panel_open_locked() {
     if (!g_ui_visible_atomic.load(std::memory_order_acquire)) return false;
     for (const RegisteredUiPanel& p : g_host.ui_panels) {
-        if (!p.disabled && !p.hud && p.auto_cursor && p.open && p.show_in != PanelShowIn::Menu) return true;
+        if (!p.disabled && !p.hud && p.auto_cursor && p.open &&
+            (p.show_in == PanelShowIn::Gameplay || p.show_in == PanelShowIn::All)) {
+            return true;
+        }
     }
     return false;
 }
@@ -1606,8 +1629,10 @@ bool any_auto_cursor_panel_open_locked() {
 void on_panel_open_changed_locked(const RegisteredUiPanel& panel, bool was_open, bool is_open, bool in_menu) {
     if (panel.hud || !panel.auto_cursor || was_open == is_open) return;
     if (!g_cursor_hook_active.load(std::memory_order_acquire)) return;
+    const GameState state = effective_game_state_locked(in_menu);
     if (is_open) {
-        if (!in_menu && panel_allowed_in_state(panel.show_in, in_menu) &&
+        if (!in_menu && state != GameState::Loading &&
+            panel_allowed_in_state(panel.show_in, state) &&
             g_ui_visible_atomic.load(std::memory_order_acquire)) {
             g_ui_cursor_mode.store(true, std::memory_order_release);
         }
@@ -1619,7 +1644,8 @@ void on_panel_open_changed_locked(const RegisteredUiPanel& panel, bool was_open,
 }
 
 bool toggle_panel_by_hotkey_locked(RegisteredUiPanel& panel, bool in_menu) {
-    if (!panel_allowed_in_state(panel.show_in, in_menu)) return false;
+    const GameState state = effective_game_state_locked(in_menu);
+    if (!panel_allowed_in_state(panel.show_in, state)) return false;
     const bool ui_visible = g_ui_visible_atomic.load(std::memory_order_acquire);
     if (!ui_visible) {
         g_ui_visible_atomic.store(true, std::memory_order_release);
@@ -2265,13 +2291,15 @@ struct DispatchDepthGuard {
 
 const char* lifecycle_event_name(LifecycleEventType ev) {
     switch (ev) {
-    case LifecycleEventType::MenuEnter:   return "menu_enter";
-    case LifecycleEventType::GameEnter:   return "game_enter";
-    case LifecycleEventType::PauseEnter:  return "pause_enter";
-    case LifecycleEventType::PauseExit:   return "pause_exit";
-    case LifecycleEventType::StateChange: return "state_change";
-    case LifecycleEventType::FocusLost:   return "focus_lost";
-    case LifecycleEventType::FocusGained: return "focus_gained";
+    case LifecycleEventType::MenuEnter:    return "menu_enter";
+    case LifecycleEventType::GameEnter:    return "game_enter";
+    case LifecycleEventType::LoadingEnter: return "loading_enter";
+    case LifecycleEventType::LoadingExit:  return "loading_exit";
+    case LifecycleEventType::PauseEnter:   return "pause_enter";
+    case LifecycleEventType::PauseExit:    return "pause_exit";
+    case LifecycleEventType::StateChange:  return "state_change";
+    case LifecycleEventType::FocusLost:    return "focus_lost";
+    case LifecycleEventType::FocusGained:  return "focus_gained";
     }
     return "event";
 }
@@ -2387,15 +2415,18 @@ void transition_game_state_locked(lua_State* L, GameState next_state) {
     const char* prev_name = (prev == GameState::Unknown) ? "none" : game_state_name(prev);
     const char* next_name = game_state_name(next_state);
 
-    if (prev == GameState::Pause && next_state == GameState::Menu) {
+    if (prev == GameState::Loading) {
+        dispatch_lifecycle_event_locked(L, LifecycleEventType::LoadingExit);
+    } else if (prev == GameState::Pause) {
         dispatch_lifecycle_event_locked(L, LifecycleEventType::PauseExit);
-        dispatch_lifecycle_event_locked(L, LifecycleEventType::MenuEnter);
+    }
+
+    if (next_state == GameState::Loading) {
+        dispatch_lifecycle_event_locked(L, LifecycleEventType::LoadingEnter);
     } else if (next_state == GameState::Menu) {
         dispatch_lifecycle_event_locked(L, LifecycleEventType::MenuEnter);
     } else if (next_state == GameState::Gameplay) {
-        if (prev == GameState::Pause) {
-            dispatch_lifecycle_event_locked(L, LifecycleEventType::PauseExit);
-        } else {
+        if (prev != GameState::Pause) {
             dispatch_lifecycle_event_locked(L, LifecycleEventType::GameEnter);
         }
     } else if (next_state == GameState::Pause) {
@@ -2421,8 +2452,11 @@ void update_game_state_and_focus_locked(lua_State* L, const FrameContext& frame,
         g_host.time_since_last_tick_sec = 0.0;
         g_host.frames_without_tick = 0;
         next_state = GameState::Menu;
-    } else {
-        if (g_tick_hook_active.load(std::memory_order_acquire) && g_host.ever_ticked_in_gameplay) {
+    } else if (g_tick_hook_active.load(std::memory_order_acquire)) {
+        if (!g_host.ever_ticked_in_gameplay) {
+            // Left Main Menu (or initial boot) and no simulation tick has run yet -> Loading screen.
+            next_state = GameState::Loading;
+        } else {
             g_host.time_since_last_tick_sec += frame_dt;
             ++g_host.frames_without_tick;
             if (g_host.time_since_last_tick_sec >= kPauseDetectSeconds &&
@@ -2431,9 +2465,9 @@ void update_game_state_and_focus_locked(lua_State* L, const FrameContext& frame,
             } else {
                 next_state = GameState::Gameplay;
             }
-        } else {
-            next_state = GameState::Gameplay;
         }
+    } else {
+        next_state = GameState::Gameplay;
     }
     transition_game_state_locked(L, next_state);
 }
@@ -2579,7 +2613,8 @@ void script_host_dispatch_tick(float dt_seconds, unsigned long long tick_number)
     g_host.time_since_last_tick_sec = 0.0;
     g_host.frames_without_tick = 0;
 
-    if (g_host.game_state == GameState::Pause) {
+    if (g_host.game_state == GameState::Pause || g_host.game_state == GameState::Loading ||
+        g_host.game_state == GameState::Unknown) {
         transition_game_state_locked(L, GameState::Gameplay);
     }
 
@@ -2728,6 +2763,7 @@ void script_host_poll_panel_hotkeys(bool game_focused, bool in_menu, bool text_i
     }
 
     if (g_host.L && !g_host.script_hotkeys.empty()) {
+        const GameState cur_state = effective_game_state_locked(in_menu);
         DispatchDepthGuard depth_guard;
         const size_t initial_count = g_host.script_hotkeys.size();
         for (size_t i = 0; i < initial_count; ++i) {
@@ -2739,7 +2775,7 @@ void script_host_poll_panel_hotkeys(bool game_focused, bool in_menu, bool text_i
             const bool combo_down = key_down && (active_mods == g_host.script_hotkeys[i].hotkey.modifiers);
             const bool was_down = g_host.script_hotkeys[i].hotkey.prev_down;
             g_host.script_hotkeys[i].hotkey.prev_down = combo_down;
-            if (combo_down && !was_down && panel_allowed_in_state(g_host.script_hotkeys[i].when, in_menu)) {
+            if (combo_down && !was_down && panel_allowed_in_state(g_host.script_hotkeys[i].when, cur_state)) {
                 dispatch_script_hotkey_locked(g_host.L, i);
             }
         }
@@ -2749,6 +2785,7 @@ void script_host_poll_panel_hotkeys(bool game_focused, bool in_menu, bool text_i
 bool script_host_trigger_hotkey_for_test(uint16_t vk, uint8_t modifiers, bool in_menu) {
     g_last_frame_in_menu.store(in_menu, std::memory_order_release);
     std::lock_guard<std::mutex> guard(g_script_mutex);
+    const GameState cur_state = effective_game_state_locked(in_menu);
     bool triggered = false;
     for (RegisteredUiPanel& panel : g_host.ui_panels) {
         if (panel.hotkey.vk == vk && panel.hotkey.modifiers == modifiers) {
@@ -2764,7 +2801,7 @@ bool script_host_trigger_hotkey_for_test(uint16_t vk, uint8_t modifiers, bool in
             if (g_host.script_hotkeys[i].removed || g_host.script_hotkeys[i].disabled) continue;
             if (g_host.script_hotkeys[i].hotkey.vk == vk &&
                 g_host.script_hotkeys[i].hotkey.modifiers == modifiers &&
-                panel_allowed_in_state(g_host.script_hotkeys[i].when, in_menu)) {
+                panel_allowed_in_state(g_host.script_hotkeys[i].when, cur_state)) {
                 dispatch_script_hotkey_locked(g_host.L, i);
                 triggered = true;
             }
@@ -2781,10 +2818,11 @@ void script_host_render_ui_panels(const UiDrawBridge& bridge) {
     if (!bridge.begin_panel || !bridge.end_panel) return;
     lua_State* L = g_host.L;
     const bool in_menu = g_last_frame_in_menu.load(std::memory_order_acquire);
+    const GameState cur_state = effective_game_state_locked(in_menu);
 
     for (RegisteredUiPanel& panel : g_host.ui_panels) {
         if (panel.disabled || !panel.open || panel.callback_ref == LUA_NOREF) continue;
-        if (!panel_allowed_in_state(panel.show_in, in_menu)) continue;
+        if (!panel_allowed_in_state(panel.show_in, cur_state)) continue;
         const bool was_open = panel.open;
         bool open_now = panel.open;
         if (!bridge.begin_panel(bridge.user, panel.key.c_str(), panel.title.c_str(),

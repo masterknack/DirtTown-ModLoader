@@ -103,12 +103,14 @@ dt.events.on("menu_enter", function()
     end
 end)
 
+dt.events.on("loading_enter", function() dt.log("Loading screen shown") end)
+dt.events.on("loading_exit", function() dt.log("Loading finished") end)
 dt.events.on("pause_enter", function() dt.log("Paused") end)
 dt.events.on("pause_exit", function() dt.log("Resumed") end)
 dt.events.on("focus_lost", function() dt.log("Alt+Tab out") end)
 dt.events.on("focus_gained", function() dt.log("Window focused") end)
 dt.events.on("state_change", function(new_state, prev_state)
-    -- new_state: "menu" | "gameplay" | "pause"
+    -- new_state: "loading" | "menu" | "gameplay" | "pause"
 end)
 ```
 

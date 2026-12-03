@@ -12,9 +12,9 @@
 ---@field mod_id string ID of the mod owning this callback
 ---@field mod_name string Folder name of the mod owning this callback
 
----@alias DtGameState "menu"|"gameplay"|"pause"
----@alias DtUiScope "gameplay"|"menu"|"all"
----@alias DtLifecycleEvent "menu_enter"|"game_enter"|"pause_enter"|"pause_exit"|"state_change"|"focus_lost"|"focus_gained"
+---@alias DtGameState "loading"|"menu"|"gameplay"|"pause"
+---@alias DtUiScope "gameplay"|"menu"|"loading"|"all"
+---@alias DtLifecycleEvent "loading_enter"|"loading_exit"|"menu_enter"|"game_enter"|"pause_enter"|"pause_exit"|"state_change"|"focus_lost"|"focus_gained"
 
 ---@class DtFrameContext
 ---@field dt number Seconds since the previous frame (ImGuiIO::DeltaTime)

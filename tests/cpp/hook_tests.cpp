@@ -848,6 +848,8 @@ int main() {
         local frame_hits = 0
         local hotkey_hits = 0
 
+        dt.events.on("loading_enter", function() log_events[#log_events + 1] = "loading_enter" end)
+        dt.events.on("loading_exit", function() log_events[#log_events + 1] = "loading_exit" end)
         dt.events.on("menu_enter", function() log_events[#log_events + 1] = "menu_enter" end)
         dt.events.on("game_enter", function() log_events[#log_events + 1] = "game_enter" end)
         dt.events.on("pause_enter", function() log_events[#log_events + 1] = "pause_enter" end)
@@ -891,6 +893,10 @@ int main() {
         dt.ui.panel("menu_only", "Menu Only", function(ui)
             ui.text("menu")
         end, { open = true, show_in = "menu" })
+
+        dt.ui.panel("loading_only", "Loading Only", function(ui)
+            ui.text("loading")
+        end, { open = true, show_in = "loading" })
 
         dt.ui.panel("all_ctx", "All Ctx", function(ui)
             ui.text(string.format("st=%s f=%d a=%d er=%d es=%d hk=%d now=%.2f sim=%.2f ev=%s",
@@ -936,10 +942,18 @@ int main() {
     script_host_render_ui_panels(vis_bridge);
     if (vis_rec.rendered.size() != 2 || vis_rec.rendered[0] != "mod-a:menu_only" || vis_rec.rendered[1] != "mod-a:all_ctx") return 135;
 
-    // 2. Enter Gameplay + 3 sim ticks (0.06s total -> sim timer fires once at 0.05s) + Alt+B hotkey.
+    // 2. Leave Main Menu (no sim tick yet -> Loading screen): gp_only & menu_only hidden; gameplay hotkeys blocked!
     script_host_dispatch_frame({0.06f, 2, 1920.0f, 1080.0f, false, true});
-    if (script_host_game_state() != "gameplay") return 136;
+    if (script_host_game_state() != "loading") return 136;
+    if (script_host_trigger_hotkey_for_test(VK_F9, 0, false)) return 143;
+    if (script_host_trigger_hotkey_for_test('B', 2u, false)) return 144;
+    vis_rec.rendered.clear();
+    script_host_render_ui_panels(vis_bridge);
+    if (vis_rec.rendered.size() != 2 || vis_rec.rendered[0] != "mod-a:loading_only" || vis_rec.rendered[1] != "mod-a:all_ctx") return 145;
+
+    // 3. First sim ticks arrive -> Loading exits, Gameplay enters! (0.06s total -> sim timer fires once at 0.05s)
     script_host_dispatch_tick(0.02f, 1);
+    if (script_host_game_state() != "gameplay") return 146;
     script_host_dispatch_tick(0.02f, 2);
     script_host_dispatch_tick(0.02f, 3);
     // Alt+B fires once and self-unsubscribes; second trigger must return false.
@@ -950,13 +964,13 @@ int main() {
     script_host_render_ui_panels(vis_bridge);
     if (vis_rec.rendered.size() != 2 || vis_rec.rendered[0] != "mod-a:gp_only" || vis_rec.rendered[1] != "mod-a:all_ctx") return 139;
 
-    // 3. Simulate Pause (3+ frames totaling >= 0.15s with no sim ticks) + Focus Lost/Gained.
+    // 4. Simulate Pause (3+ frames totaling >= 0.15s with no sim ticks) + Focus Lost/Gained.
     script_host_dispatch_frame({0.06f, 3, 1920.0f, 1080.0f, false, false});
     script_host_dispatch_frame({0.06f, 4, 1920.0f, 1080.0f, false, true});
     script_host_dispatch_frame({0.06f, 5, 1920.0f, 1080.0f, false, true});
     if (script_host_game_state() != "pause") return 140;
 
-    // 4. Resume via sim tick -> pause_exit -> gameplay.
+    // 5. Resume via sim tick -> pause_exit -> gameplay.
     script_host_dispatch_tick(0.02f, 4);
     if (script_host_game_state() != "gameplay") return 141;
 
@@ -965,7 +979,8 @@ int main() {
     // Expected: f=2 (self-unsubscribed on frame 2), a=1 (one-shot), er=2 (0.12s + 0.24s), es=1 (0.06s, 4th tick=0.08s < 0.10s), hk=1
     const std::string expected_dev5 =
         "st=gameplay f=2 a=1 er=2 es=1 hk=1 now=0.30 sim=0.08 "
-        "ev=menu_enter,none->menu,game_enter,menu->gameplay,focus_lost,focus_gained,pause_enter,gameplay->pause,pause_exit,pause->gameplay";
+        "ev=menu_enter,none->menu,loading_enter,menu->loading,loading_exit,game_enter,loading->gameplay,"
+        "focus_lost,focus_gained,pause_enter,gameplay->pause,pause_exit,pause->gameplay";
     if (vis_rec.all_text != expected_dev5) {
         std::fprintf(stderr, "dev5 mismatch:\n got: %s\n exp: %s\n",
                      vis_rec.all_text.c_str(), expected_dev5.c_str());
