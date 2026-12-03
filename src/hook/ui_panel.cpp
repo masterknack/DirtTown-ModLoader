@@ -954,6 +954,8 @@ struct LuaUiRenderContext {
     int theme_kind = 0;
     float font_sz = 16.0f;
     float content_w = 280.0f;
+    float view_w = 1920.0f;
+    float view_h = 1080.0f;
 };
 
 MenuButton active_menu_button_fn() {
@@ -961,7 +963,7 @@ MenuButton active_menu_button_fn() {
 }
 
 bool lua_ui_begin_panel(void* user, const char* id, const char* title,
-                        float x, float y, float width, bool hud, bool* open_inout) {
+                        float x, float y, float width, bool hud, uint8_t anchor, bool* open_inout) {
     auto* ctx = static_cast<LuaUiRenderContext*>(user);
     ctx->frame_begun = false;
     ctx->window_begun = false;
@@ -972,8 +974,27 @@ bool lua_ui_begin_panel(void* user, const char* id, const char* title,
     // which expands to the full viewport width when AlwaysAutoResize is active.
     ctx->content_w = std::clamp(width, 180.0f, 900.0f);
 
-    const ImVec2 pos{x, y};
-    const ImVec2 pivot{0.0f, 0.0f};
+    ImVec2 pos{x, y};
+    ImVec2 pivot{0.0f, 0.0f};
+    const float vw = ctx->view_w > 0.0f ? ctx->view_w : 1920.0f;
+    const float vh = ctx->view_h > 0.0f ? ctx->view_h : 1080.0f;
+    switch (static_cast<UiAnchor>(anchor)) {
+    case UiAnchor::TopLeft:
+        pos = {x, y}; pivot = {0.0f, 0.0f}; break;
+    case UiAnchor::TopCenter:
+        pos = {vw * 0.5f + x, y}; pivot = {0.5f, 0.0f}; break;
+    case UiAnchor::TopRight:
+        pos = {vw + x, y}; pivot = {1.0f, 0.0f}; break;
+    case UiAnchor::BottomLeft:
+        pos = {x, vh + y}; pivot = {0.0f, 1.0f}; break;
+    case UiAnchor::BottomCenter:
+        pos = {vw * 0.5f + x, vh + y}; pivot = {0.5f, 1.0f}; break;
+    case UiAnchor::BottomRight:
+        pos = {vw + x, vh + y}; pivot = {1.0f, 1.0f}; break;
+    case UiAnchor::None:
+    default:
+        pos = {x, y}; pivot = {0.0f, 0.0f}; break;
+    }
     const int cond = hud ? 1 : 4;  // ImGuiCond_Always : ImGuiCond_FirstUseEver
     if (g_ui.set_next_window_pos) g_ui.set_next_window_pos(&pos, cond, &pivot);
 
@@ -1077,6 +1098,88 @@ void lua_ui_spacer(void* user, float height) {
     auto* ctx = static_cast<LuaUiRenderContext*>(user);
     const ImVec2 step{ctx->content_w, std::max(0.0f, height)};
     g_ui.dummy(&step);
+}
+
+void render_lua_toasts(float view_w, float view_h) {
+    (void)view_h;
+    if (script_host_toast_count() == 0) return;
+    const std::vector<UiToastEntry> toasts = script_host_active_toasts();
+    if (toasts.empty() || !g_ui.imgui_begin || !g_ui.imgui_end || !g_ui.get_window_draw_list) return;
+
+    const float vw = view_w > 0.0f ? view_w : 1920.0f;
+    const ImVec2 pos{vw * 0.5f, 18.0f};
+    const ImVec2 pivot{0.5f, 0.0f};
+    if (g_ui.set_next_window_pos) g_ui.set_next_window_pos(&pos, 1, &pivot);
+
+    if (g_ui.imgui_begin("##dtmod.toasts", nullptr, 0xE7)) {
+        const float font_sz = std::max(12.0f, g_ui.get_font_size());
+        const float card_w = std::clamp(vw * 0.26f, 280.0f, 440.0f);
+        const float pad_x = font_sz * 0.75f;
+        const float pad_y = font_sz * 0.42f;
+        const float accent_w = 5.0f;
+        const float text_w = std::max(140.0f, card_w - pad_x * 2.0f - accent_w);
+        void* const draw_list = g_ui.get_window_draw_list();
+
+        for (const UiToastEntry& toast : toasts) {
+            const float fade = (toast.remaining_sec < 0.45f)
+                ? std::clamp(toast.remaining_sec / 0.45f, 0.0f, 1.0f)
+                : 1.0f;
+            const unsigned int bg_alpha = static_cast<unsigned int>(235.0f * fade);
+            const unsigned int fg_alpha = static_cast<unsigned int>(255.0f * fade);
+
+            uint32_t accent = im_col32(46, 98, 152, fg_alpha);   // info
+            if (toast.kind == 1) accent = im_col32(34, 148, 86, fg_alpha);       // ok
+            else if (toast.kind == 2) accent = im_col32(196, 128, 22, fg_alpha); // warn
+            else if (toast.kind == 3) accent = im_col32(188, 42, 42, fg_alpha);  // error
+
+            const ImVec2 card_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+            const float text_h = std::max(font_sz, unpack_vec2(g_ui.measure_text(4, toast.message.c_str(), text_w)).y);
+            const float card_h = pad_y * 2.0f + text_h;
+
+            const ImVec2 bg_min{card_pos.x, card_pos.y};
+            const ImVec2 bg_max{card_pos.x + card_w, card_pos.y + card_h};
+            const ImVec2 bar_max{card_pos.x + accent_w, card_pos.y + card_h};
+
+            g_ui.add_rect_filled(draw_list, &bg_min, &bg_max, im_col32(238, 232, 212, bg_alpha), 5.0f, 0);
+            g_ui.add_rect_filled(draw_list, &bg_min, &bar_max, accent, 2.0f, 0);
+            g_ui.draw_text(4, pack_vec2({card_pos.x + accent_w + pad_x * 0.8f, card_pos.y + pad_y}),
+                           toast.message.c_str(), text_w, im_col32(24, 28, 36, fg_alpha));
+
+            const ImVec2 step{card_w, card_h + font_sz * 0.35f};
+            g_ui.dummy(&step);
+        }
+    }
+    g_ui.imgui_end();
+}
+
+void render_mod_toolbar(float view_w, float view_h) {
+    if (script_host_toolbar_count() == 0) return;
+    const std::vector<UiToolbarEntry> items = script_host_list_toolbar_items();
+    if (items.empty() || !g_ui.imgui_begin || !g_ui.imgui_end) return;
+    MenuButton btn_fn = active_menu_button_fn();
+    if (!btn_fn) return;
+
+    const float vw = view_w > 0.0f ? view_w : 1920.0f;
+    const float vh = view_h > 0.0f ? view_h : 1080.0f;
+    const ImVec2 pos{vw * 0.5f, vh - 14.0f};
+    const ImVec2 pivot{0.5f, 1.0f};
+    if (g_ui.set_next_window_pos) g_ui.set_next_window_pos(&pos, 1, &pivot);
+
+    if (g_ui.imgui_begin("##dtmod.toolbar", nullptr, 0xE7)) {
+        const float font_sz = std::max(12.0f, g_ui.get_font_size());
+        const int theme_kind = g_ui.panel_theme_kind();
+        alignas(16) unsigned char frame_state[256]{};
+        g_ui.panel_frame_begin(frame_state, theme_kind, 0.92f, false, false);
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (i > 0 && g_menu_same_line) g_menu_same_line(0.0f, font_sz * 0.35f);
+            const std::string lbl = items[i].label + "##dtmod.tb." + encode_hex(items[i].key);
+            if (btn_fn(lbl.c_str(), theme_kind, items[i].active, 0.80f, nullptr)) {
+                script_host_click_toolbar_item(items[i].key);
+            }
+        }
+        g_ui.panel_frame_end(frame_state);
+    }
+    g_ui.imgui_end();
 }
 
 void imgui_render_detour() {
@@ -1220,9 +1323,11 @@ void imgui_render_detour() {
         sim_input_on_frame_begin(frame.in_menu);
         script_host_dispatch_frame(frame);
 
-        if (panel_count > 0 && g_in_game_ui_active.load(std::memory_order_acquire) &&
-            script_host_is_ui_visible()) {
+        const bool ui_active = g_in_game_ui_active.load(std::memory_order_acquire);
+        if (panel_count > 0 && ui_active && script_host_is_ui_visible()) {
             LuaUiRenderContext render_ctx{};
+            render_ctx.view_w = view_w;
+            render_ctx.view_h = view_h;
             UiDrawBridge bridge{};
             bridge.user = &render_ctx;
             bridge.begin_panel = &lua_ui_begin_panel;
@@ -1235,6 +1340,12 @@ void imgui_render_detour() {
             bridge.same_line = &lua_ui_same_line;
             bridge.spacer = &lua_ui_spacer;
             script_host_render_ui_panels(bridge);
+        }
+        if (ui_active && script_host_is_ui_visible()) {
+            render_mod_toolbar(view_w, view_h);
+        }
+        if (ui_active) {
+            render_lua_toasts(view_w, view_h);
         }
     } catch (...) {
         // Keep the game's render pass resilient to any unexpected failure.

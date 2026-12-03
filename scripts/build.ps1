@@ -161,6 +161,7 @@ try {
     $hookLibSources = @(
         (Join-Path $hookSrcRoot 'metadata.cpp'),
         (Join-Path $hookSrcRoot 'scanner.cpp'),
+        (Join-Path $hookSrcRoot 'mod_storage.cpp'),
         (Join-Path $hookSrcRoot 'script_host.cpp'),
         (Join-Path $hookSrcRoot 'resource_hook.cpp'),
         (Join-Path $hookSrcRoot 'parser_hook.cpp'),

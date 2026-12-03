@@ -143,3 +143,52 @@ end, { when = "gameplay" }) -- "gameplay" (default) | "menu" | "all"
 ```
 
 Uses the same safe key parser as panel hotkeys (`Ctrl+F11` and `Ctrl+F12` are reserved, and shortcuts are automatically muted while unfocused or typing in an ImGui text field).
+
+---
+
+## Custom Event Bus & Cross-Mod Messaging (`v0.8.7+`)
+
+Any mod can broadcast custom events to other mods (or decouple its own modules) using `dt.events.emit(name, payload)` and `dt.events.on(name, callback)`:
+
+```lua
+-- Mod A (subscriber)
+local sub_id = dt.events.on("economy:payout", function(data)
+    dt.notify("Earned $" .. tostring(data.amount), "ok")
+end)
+
+-- Mod B (emitter)
+local count = dt.events.emit("economy:payout", { amount = 1250, source = "excavator" })
+```
+
+Safety rules:
+- Custom event names must be 1–64 characters matching `[A-Za-z0-9_.:-]` (e.g. `"mymod:ready"`, `"economy.payout"`).
+- Built-in lifecycle event names (`menu_enter`, `game_enter`, `loading_enter`, `loading_exit`, `pause_enter`, `pause_exit`, `state_change`, `focus_lost`, `focus_gained`) are reserved and cannot be emitted by mods.
+- `payload` must be JSON-serializable (scalars or nested tables, no functions/userdata/NaN/Inf) and is **deep-copied per listener**, so one listener mutating its table never corrupts another mod's copy.
+- Nested `emit` recursion is capped at depth 8 to prevent infinite ping-pong loops.
+- Unsubscribe anytime with `dt.events.off(sub_id)`.
+
+---
+
+## Sandboxed Per-Mod Persistence (`dt.storage`, `v0.8.7+`)
+
+Mods can persist settings, presets, or stats across game restarts without direct filesystem access (`io` stays sandboxed). Each mod gets its own isolated JSON file at `modloader/mod-data/<mod_id>.json`:
+
+```lua
+if dt.has("storage") then
+    local target_fps = dt.storage.get("target_fps", 60)
+    local prefs = dt.storage.get("prefs", { show_details = true })
+
+    -- Later, when the player changes a slider or checkbox:
+    dt.storage.set("target_fps", target_fps)
+    dt.storage.set("prefs", prefs)
+    -- Auto-saves atomically (0.5s debounce + flush on shutdown), or call dt.storage.save()
+end
+```
+
+| Function | Description |
+| :--- | :--- |
+| `dt.storage.get(key [, default])` | Read a stored value (boolean, number, string, or table), or `default` (`nil`) if missing |
+| `dt.storage.set(key, value)` | Store a JSON-serializable value (or `nil` to delete). Caps: depth 8, 256 keys, 512 array items, 64 KiB total per mod |
+| `dt.storage.delete(key)` | Delete a single key (returns `true` if it existed) |
+| `dt.storage.clear()` | Remove all keys for this mod |
+| `dt.storage.save()` | Flush changes immediately to disk via atomic `.tmp` + rename |

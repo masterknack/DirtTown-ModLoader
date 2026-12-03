@@ -34,16 +34,43 @@ During live gameplay, Dirt Town locks the mouse to relative camera look (`SDL_Se
 
 ```lua
 dt.ui.panel(id, title, draw_fn, {
-    x = 24,               -- Initial X position in pixels
-    y = 24,               -- Initial Y position in pixels
-    width = 300,          -- Content width in pixels (180..900)
-    open = true,          -- Starts visible (can be toggled with dt.ui.set_open or hotkey)
-    hud = false,          -- true = fixed HUD overlay without close button; false = draggable panel
-    show_in = "gameplay", -- "gameplay" (default), "menu", "loading", or "all"
-    hotkey = "F9",        -- Optional per-panel toggle shortcut (e.g. "F9", "Alt+T", "Ctrl+Shift+M")
-    auto_cursor = true,   -- Optional (non-HUD): unlock mouse cursor on open in gameplay, lock back on close (hotkey or X)
+    x = 24,                 -- Initial X position in pixels (ignored if `anchor` is set)
+    y = 24,                 -- Initial Y position in pixels (ignored if `anchor` is set)
+    anchor = "top_right",   -- Optional resolution-adaptive anchor: "top_left"|"top_center"|"top_right"|"bottom_left"|"bottom_center"|"bottom_right"
+    offset_x = -16,         -- Optional X offset from anchor (defaults to 16px inward for left/right anchors, 0 for center)
+    offset_y = 16,          -- Optional Y offset from anchor (defaults to 16px inward for top/bottom anchors)
+    width = 300,            -- Content width in pixels (180..900)
+    open = true,            -- Starts visible (can be toggled with dt.ui.set_open or hotkey)
+    hud = false,            -- true = fixed HUD overlay without close button; false = draggable panel
+    show_in = "gameplay",   -- "gameplay" (default), "menu", "loading", or "all"
+    hotkey = "F9",          -- Optional per-panel toggle shortcut (e.g. "F9", "Alt+T", "Ctrl+Shift+M")
+    auto_cursor = true,     -- Optional (non-HUD): unlock mouse cursor on open in gameplay, lock back on close (hotkey or X)
+    toolbar = "MY MOD",     -- Optional opt-in Mod Toolbar button: `true`, `"LABEL"`, or `{ label = "LABEL" }`
 })
 ```
+
+### Simple HUD Anchoring & Toast Notifications (`v0.8.7+`)
+
+- **`anchor` + `offset_x` / `offset_y`**: pin a HUD overlay or panel to any screen edge or corner (`"top_left"`, `"top_center"`, `"top_right"`, `"bottom_left"`, `"bottom_center"`, `"bottom_right"`, or short aliases `"tl"`, `"tc"`, `"tr"`, `"bl"`, `"bc"`, `"br"`). Anchored HUDs automatically adapt to viewport resizes (1080p, 1440p, 4K, ultrawide) with sensible 16 px inward default margins — no manual `frame.width` math needed:
+  ```lua
+  dt.ui.panel("mini_hud", "SPEED", function(ui)
+      ui.text("Ready", "ok")
+  end, { hud = true, anchor = "bottom_right", width = 200 })
+  ```
+- **`dt.notify(message [, kind [, duration]])`** (also available as `dt.ui.notify(...)`, gated by `dt.has("hud_api")`): shows a clean, auto-expiring warm-paper toast card at `top_center` with a colored status stripe (`"info"` default, `"ok"`, `"warn"`, `"error"`) and duration in seconds (default `3.0`, clamped `0.5..15.0`). Rate-limited per mod (burst 6, refill 2/sec) with up to 6 simultaneous toasts so mods cannot spam the screen.
+
+### Opt-In Mod Toolbar (`v0.8.7+`)
+
+- By default, **no toolbar is drawn at all** — the screen stays 100% vanilla if no mod opts in.
+- Any panel can add a toggle button to the compact bottom-center Mod Toolbar by setting `toolbar = true`, `toolbar = "FPS"`, or `toolbar = { label = "FPS" }`. Clicking the button toggles the panel (respecting `auto_cursor` just like its hotkey).
+- Headless mods without panels can also add standalone action buttons:
+  ```lua
+  local btn_id = dt.ui.toolbar_button("quick_ping", "PING", function()
+      dt.notify("Ping triggered!", "ok", 2.0)
+  end, { show_in = "gameplay" })
+  -- Later: dt.ui.remove_toolbar_button("quick_ping") or dt.events.off(btn_id)
+  ```
+- Toolbar items respect `show_in` (`"gameplay"` by default) and automatically hide when global Lua UI is hidden (`Ctrl+F11`).
 
 ### Panel Visibility Context (`show_in`), Hotkeys & `auto_cursor` (`v0.8.6+`)
 

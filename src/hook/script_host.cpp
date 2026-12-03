@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "mod_storage.hpp"
 #include "script_host.hpp"
 
 extern "C" {
@@ -26,8 +27,12 @@ constexpr size_t kMaxPanelsPerMod = 16;
 constexpr size_t kMaxFrameHooksPerMod = 16;
 constexpr size_t kMaxTickHooksPerMod = 16;
 constexpr size_t kMaxEventHooksPerMod = 32;
+constexpr size_t kMaxCustomEventHooksPerMod = 32;
 constexpr size_t kMaxTimersPerMod = 64;
 constexpr size_t kMaxScriptHotkeysPerMod = 32;
+constexpr size_t kMaxToolbarButtonsPerMod = 8;
+constexpr size_t kMaxActiveToasts = 6;
+constexpr unsigned int kMaxEmitDepth = 8;
 constexpr unsigned int kMaxConsecutiveCallbackErrors = 3;
 constexpr size_t kMaxRecentScriptErrors = 32;
 constexpr double kPauseDetectSeconds = 0.15;
@@ -161,6 +166,39 @@ struct RegisteredScriptHotkey {
     bool removed = false;
 };
 
+struct RegisteredCustomEventHook {
+    uint64_t handle = 0;
+    std::string event_lower;
+    std::wstring mod_id;
+    std::wstring mod_name;
+    std::string mod_id_utf8;
+    std::string mod_name_utf8;
+    int callback_ref = LUA_NOREF;
+    unsigned int consecutive_errors = 0;
+    bool disabled = false;
+    bool removed = false;
+};
+
+struct RegisteredToolbarButton {
+    uint64_t handle = 0;
+    std::wstring mod_id;
+    std::wstring mod_name;
+    std::string mod_id_utf8;
+    std::string mod_name_utf8;
+    std::string key;
+    std::string label;
+    PanelShowIn show_in = PanelShowIn::Gameplay;
+    int callback_ref = LUA_NOREF;
+    unsigned int consecutive_errors = 0;
+    bool disabled = false;
+    bool removed = false;
+};
+
+struct ToastRateBucket {
+    double tokens = 6.0;
+    double last_time_sec = 0.0;
+};
+
 struct RegisteredUiPanel {
     std::wstring mod_id;
     std::wstring mod_name;
@@ -176,6 +214,8 @@ struct RegisteredUiPanel {
     bool open = true;
     bool auto_cursor = false;
     PanelShowIn show_in = PanelShowIn::Gameplay;
+    UiAnchor anchor = UiAnchor::None;
+    std::string toolbar_label;
     PanelHotkey hotkey{};
     int callback_ref = LUA_NOREF;
     unsigned int consecutive_errors = 0;
@@ -195,18 +235,25 @@ struct ScriptHostState {
     std::vector<RegisteredFrameHook> frame_hooks;
     std::vector<RegisteredTickHook> tick_hooks;
     std::vector<RegisteredEventHook> event_hooks;
+    std::vector<RegisteredCustomEventHook> custom_event_hooks;
     std::vector<RegisteredTimer> timers;
     std::vector<RegisteredScriptHotkey> script_hotkeys;
+    std::vector<RegisteredToolbarButton> toolbar_buttons;
     std::vector<RegisteredUiPanel> ui_panels;
+    std::deque<UiToastEntry> toasts;
+    std::unordered_map<std::wstring, ToastRateBucket> toast_rates;
     std::unordered_map<std::wstring, size_t> hooks_per_mod;
     std::unordered_map<std::wstring, size_t> frame_hooks_per_mod;
     std::unordered_map<std::wstring, size_t> tick_hooks_per_mod;
     std::unordered_map<std::wstring, size_t> event_hooks_per_mod;
+    std::unordered_map<std::wstring, size_t> custom_event_hooks_per_mod;
     std::unordered_map<std::wstring, size_t> timers_per_mod;
     std::unordered_map<std::wstring, size_t> script_hotkeys_per_mod;
+    std::unordered_map<std::wstring, size_t> toolbar_buttons_per_mod;
     std::unordered_map<std::wstring, size_t> panels_per_mod;
     uint64_t next_handle = 1;
     unsigned int dispatch_depth = 0;
+    unsigned int emit_depth = 0;
     bool needs_compaction = false;
     double session_time_sec = 0.0;
     double sim_time_sec = 0.0;
@@ -240,6 +287,8 @@ std::atomic<unsigned int> g_tick_hook_count{0};
 std::atomic<unsigned int> g_panel_count{0};
 std::atomic<unsigned int> g_panel_hotkey_count{0};
 std::atomic<unsigned int> g_script_hotkey_count{0};
+std::atomic<unsigned int> g_toast_count{0};
+std::atomic<unsigned int> g_toolbar_count{0};
 std::atomic<bool> g_ui_visible_atomic{true};
 std::atomic<bool> g_last_frame_in_menu{false};
 thread_local bool tl_in_tick_dispatch = false;
@@ -618,8 +667,9 @@ int lua_dt_has(lua_State* L) {
     bool supported =
         std::strcmp(cap, "logging") == 0 ||
         std::strcmp(cap, "resource_patch") == 0 ||
-        std::strcmp(cap, "toml_patch") == 0;
-    if (!supported && std::strcmp(cap, "in_game_ui") == 0) {
+        std::strcmp(cap, "toml_patch") == 0 ||
+        std::strcmp(cap, "storage") == 0;
+    if (!supported && (std::strcmp(cap, "in_game_ui") == 0 || std::strcmp(cap, "hud_api") == 0)) {
         supported = g_in_game_ui_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "frame_events") == 0) {
         supported = g_frame_hook_active.load(std::memory_order_acquire);
@@ -1100,6 +1150,31 @@ bool parse_lifecycle_event(const std::string& raw, LifecycleEventType& out) {
     return false;
 }
 
+void set_current_mod_utf8_locked(lua_State* L, const std::wstring& mod_id, const std::wstring& mod_name,
+                                 const std::string& id_utf8, const std::string& name_utf8);
+
+bool parse_anchor(const std::string& raw, UiAnchor& out) {
+    const std::string lower = ascii_lower(trim_ws(raw));
+    if (lower.empty() || lower == "none") { out = UiAnchor::None; return true; }
+    if (lower == "top_left" || lower == "tl") { out = UiAnchor::TopLeft; return true; }
+    if (lower == "top_center" || lower == "tc" || lower == "top") { out = UiAnchor::TopCenter; return true; }
+    if (lower == "top_right" || lower == "tr") { out = UiAnchor::TopRight; return true; }
+    if (lower == "bottom_left" || lower == "bl") { out = UiAnchor::BottomLeft; return true; }
+    if (lower == "bottom_center" || lower == "bc" || lower == "bottom") { out = UiAnchor::BottomCenter; return true; }
+    if (lower == "bottom_right" || lower == "br") { out = UiAnchor::BottomRight; return true; }
+    return false;
+}
+
+bool valid_custom_event_name(const std::string& name) {
+    if (name.empty() || name.size() > 64) return false;
+    for (unsigned char ch : name) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == ':' || ch == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 void update_active_counts_locked() {
     unsigned int active_frames = 0;
     for (const RegisteredFrameHook& h : g_host.frame_hooks) {
@@ -1118,6 +1193,15 @@ void update_active_counts_locked() {
         if (!h.removed && !h.disabled && h.hotkey.vk != 0) ++active_hotkeys;
     }
     g_script_hotkey_count.store(active_hotkeys, std::memory_order_release);
+
+    unsigned int toolbar_items = 0;
+    for (const RegisteredUiPanel& p : g_host.ui_panels) {
+        if (!p.toolbar_label.empty()) ++toolbar_items;
+    }
+    for (const RegisteredToolbarButton& b : g_host.toolbar_buttons) {
+        if (!b.removed && !b.disabled) ++toolbar_items;
+    }
+    g_toolbar_count.store(toolbar_items, std::memory_order_release);
 }
 
 void compact_removed_locked() {
@@ -1131,8 +1215,10 @@ void compact_removed_locked() {
     erase_removed(g_host.frame_hooks);
     erase_removed(g_host.tick_hooks);
     erase_removed(g_host.event_hooks);
+    erase_removed(g_host.custom_event_hooks);
     erase_removed(g_host.timers);
     erase_removed(g_host.script_hotkeys);
+    erase_removed(g_host.toolbar_buttons);
     update_active_counts_locked();
 }
 
@@ -1163,8 +1249,10 @@ bool remove_handle_locked(lua_State* L, uint64_t handle, const std::wstring& own
     if (try_remove(g_host.frame_hooks, g_host.frame_hooks_per_mod)) return true;
     if (try_remove(g_host.tick_hooks, g_host.tick_hooks_per_mod)) return true;
     if (try_remove(g_host.event_hooks, g_host.event_hooks_per_mod)) return true;
+    if (try_remove(g_host.custom_event_hooks, g_host.custom_event_hooks_per_mod)) return true;
     if (try_remove(g_host.timers, g_host.timers_per_mod)) return true;
     if (try_remove(g_host.script_hotkeys, g_host.script_hotkeys_per_mod)) return true;
+    if (try_remove(g_host.toolbar_buttons, g_host.toolbar_buttons_per_mod)) return true;
     return false;
 }
 
@@ -1221,30 +1309,238 @@ int lua_dt_events_on_tick(lua_State* L) {
 int lua_dt_events_on(lua_State* L) {
     const char* raw_event = luaL_checkstring(L, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
-    LifecycleEventType ev_type{};
-    if (!parse_lifecycle_event(raw_event ? raw_event : "", ev_type)) {
-        return luaL_error(L, "unknown event '%s' (expected loading_enter, loading_exit, menu_enter, game_enter, pause_enter, pause_exit, state_change, focus_lost, or focus_gained)",
-                          raw_event ? raw_event : "");
-    }
-    size_t& count = g_host.event_hooks_per_mod[g_host.current_mod_id];
-    if (count >= kMaxEventHooksPerMod) {
-        return luaL_error(L, "mod exceeded maximum event listener limit");
-    }
-    lua_pushvalue(L, 2);
-    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const std::string ev_trimmed = trim_ws(raw_event ? raw_event : "");
     std::string id_utf8;
     std::string name_utf8;
     wide_to_utf8(g_host.current_mod_id, id_utf8);
     wide_to_utf8(g_host.current_mod_name, name_utf8);
+
+    LifecycleEventType ev_type{};
+    if (parse_lifecycle_event(ev_trimmed, ev_type)) {
+        size_t& count = g_host.event_hooks_per_mod[g_host.current_mod_id];
+        if (count >= kMaxEventHooksPerMod) {
+            return luaL_error(L, "mod exceeded maximum event listener limit");
+        }
+        lua_pushvalue(L, 2);
+        const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+        const uint64_t handle = g_host.next_handle++;
+        g_host.event_hooks.push_back({
+            handle, ev_type,
+            g_host.current_mod_id, g_host.current_mod_name,
+            std::move(id_utf8), std::move(name_utf8),
+            ref, 0, false, false
+        });
+        ++count;
+        lua_pushinteger(L, static_cast<lua_Integer>(handle));
+        return 1;
+    }
+
+    if (!valid_custom_event_name(ev_trimmed)) {
+        return luaL_error(L, "invalid event name '%s' (use letters, digits, '_', '.', ':', '-')", ev_trimmed.c_str());
+    }
+    size_t& count = g_host.custom_event_hooks_per_mod[g_host.current_mod_id];
+    if (count >= kMaxCustomEventHooksPerMod) {
+        return luaL_error(L, "mod exceeded maximum custom event listener limit");
+    }
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
     const uint64_t handle = g_host.next_handle++;
-    g_host.event_hooks.push_back({
-        handle, ev_type,
+    g_host.custom_event_hooks.push_back({
+        handle, ascii_lower(ev_trimmed),
         g_host.current_mod_id, g_host.current_mod_name,
         std::move(id_utf8), std::move(name_utf8),
         ref, 0, false, false
     });
     ++count;
     lua_pushinteger(L, static_cast<lua_Integer>(handle));
+    return 1;
+}
+
+int lua_dt_events_emit(lua_State* L) {
+    const char* raw_event = luaL_checkstring(L, 1);
+    const std::string ev_trimmed = trim_ws(raw_event ? raw_event : "");
+    LifecycleEventType reserved{};
+    if (parse_lifecycle_event(ev_trimmed, reserved)) {
+        return luaL_error(L, "cannot emit reserved lifecycle event '%s'", ev_trimmed.c_str());
+    }
+    if (!valid_custom_event_name(ev_trimmed)) {
+        return luaL_error(L, "invalid custom event name '%s'", ev_trimmed.c_str());
+    }
+    if (g_host.emit_depth >= kMaxEmitDepth) {
+        return luaL_error(L, "custom event recursion limit exceeded (%d)", static_cast<int>(kMaxEmitDepth));
+    }
+
+    const bool has_payload = (lua_gettop(L) >= 2 && !lua_isnil(L, 2));
+    JsonValue payload = JsonValue::make_null();
+    if (has_payload) {
+        std::string payload_err;
+        if (!json_from_lua(L, 2, payload, payload_err)) {
+            return luaL_error(L, "invalid event payload: %s", payload_err.c_str());
+        }
+    }
+
+    const std::string target_lower = ascii_lower(ev_trimmed);
+    const std::wstring saved_mod_id = g_host.current_mod_id;
+    const std::wstring saved_mod_name = g_host.current_mod_name;
+    std::string saved_id_utf8;
+    std::string saved_name_utf8;
+    wide_to_utf8(saved_mod_id, saved_id_utf8);
+    wide_to_utf8(saved_mod_name, saved_name_utf8);
+
+    ++g_host.emit_depth;
+    ++g_host.dispatch_depth;
+    int delivered = 0;
+    const size_t initial_count = g_host.custom_event_hooks.size();
+    for (size_t i = 0; i < initial_count; ++i) {
+        if (g_host.custom_event_hooks[i].removed || g_host.custom_event_hooks[i].disabled ||
+            g_host.custom_event_hooks[i].event_lower != target_lower ||
+            g_host.custom_event_hooks[i].callback_ref == LUA_NOREF) {
+            continue;
+        }
+        set_current_mod_utf8_locked(L, g_host.custom_event_hooks[i].mod_id, g_host.custom_event_hooks[i].mod_name,
+                                    g_host.custom_event_hooks[i].mod_id_utf8, g_host.custom_event_hooks[i].mod_name_utf8);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, g_host.custom_event_hooks[i].callback_ref);
+        int nargs = 0;
+        if (has_payload) {
+            json_push_lua(L, payload);
+            nargs = 1;
+        }
+        lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
+        const int status = lua_pcall(L, nargs, 0, 0);
+        lua_sethook(L, nullptr, 0, 0);
+
+        if (status != LUA_OK) {
+            const char* err = lua_tostring(L, -1);
+            std::string err_text = err ? err : "Lua custom event error";
+            lua_pop(L, 1);
+            RegisteredCustomEventHook& hook = g_host.custom_event_hooks[i];
+            ++hook.consecutive_errors;
+            const std::string full_err = hook.mod_name_utf8 + " (event " + target_lower + "): " + err_text;
+            record_script_error_locked(full_err);
+            emit_lua_log("ERROR", hook.mod_id_utf8, "Custom event '" + target_lower + "' failed: " + err_text);
+            if (hook.consecutive_errors >= kMaxConsecutiveCallbackErrors) {
+                hook.disabled = true;
+                emit_lua_log("ERROR", hook.mod_id_utf8,
+                             "Disabled listener for '" + target_lower + "' after " +
+                             std::to_string(hook.consecutive_errors) + " consecutive errors");
+            }
+        } else {
+            g_host.custom_event_hooks[i].consecutive_errors = 0;
+            ++delivered;
+        }
+    }
+    if (g_host.dispatch_depth > 0) --g_host.dispatch_depth;
+    if (g_host.emit_depth > 0) --g_host.emit_depth;
+    set_current_mod_utf8_locked(L, saved_mod_id, saved_mod_name, saved_id_utf8, saved_name_utf8);
+    compact_removed_locked();
+
+    lua_pushinteger(L, delivered);
+    return 1;
+}
+
+int lua_dt_storage_get(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    JsonValue val;
+    if (key && mod_storage_get(g_host.current_mod_id, key, val)) {
+        json_push_lua(L, val);
+        return 1;
+    }
+    if (lua_gettop(L) >= 2) {
+        lua_pushvalue(L, 2);
+        return 1;
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+int lua_dt_storage_set(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    JsonValue val = JsonValue::make_null();
+    std::string err;
+    if (lua_gettop(L) >= 2 && !lua_isnil(L, 2)) {
+        if (!json_from_lua(L, 2, val, err)) {
+            return luaL_error(L, "dt.storage.set invalid value: %s", err.c_str());
+        }
+    }
+    if (!mod_storage_set(g_host.current_mod_id, key ? key : "", val, err)) {
+        std::string id_utf8;
+        wide_to_utf8(g_host.current_mod_id, id_utf8);
+        emit_lua_log("WARN", id_utf8, "dt.storage.set failed: " + err);
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+int lua_dt_storage_delete(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    const bool removed = key && mod_storage_delete(g_host.current_mod_id, key);
+    lua_pushboolean(L, removed ? 1 : 0);
+    return 1;
+}
+
+int lua_dt_storage_clear(lua_State* L) {
+    (void)L;
+    mod_storage_clear(g_host.current_mod_id);
+    return 0;
+}
+
+int lua_dt_storage_save(lua_State* L) {
+    std::string err;
+    const bool ok = mod_storage_save(g_host.current_mod_id, err);
+    if (!ok) {
+        std::string id_utf8;
+        wide_to_utf8(g_host.current_mod_id, id_utf8);
+        emit_lua_log("WARN", id_utf8, "dt.storage.save failed: " + err);
+    }
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int lua_dt_notify(lua_State* L) {
+    const char* raw_msg = luaL_checkstring(L, 1);
+    std::string msg = trim_ws(raw_msg ? raw_msg : "");
+    if (msg.empty()) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    if (msg.size() > 200) {
+        msg.resize(197);
+        msg += "...";
+    }
+    uint8_t kind = 0;  // info
+    if (lua_isstring(L, 2)) {
+        const std::string k = ascii_lower(trim_ws(lua_tostring(L, 2)));
+        if (k == "ok" || k == "success") kind = 1;
+        else if (k == "warn" || k == "warning") kind = 2;
+        else if (k == "error" || k == "err") kind = 3;
+    }
+    float duration = 3.5f;
+    if (lua_isnumber(L, 3)) {
+        const double d = static_cast<double>(lua_tonumber(L, 3));
+        if (std::isfinite(d)) duration = std::clamp(static_cast<float>(d), 0.5f, 15.0f);
+    }
+
+    // Per-mod rate limit (burst 6, refill 2/s) to prevent accidental on_frame toast spam.
+    ToastRateBucket& bucket = g_host.toast_rates[g_host.current_mod_id];
+    const double now = g_host.session_time_sec;
+    if (now > bucket.last_time_sec) {
+        bucket.tokens = std::min(6.0, bucket.tokens + (now - bucket.last_time_sec) * 2.0);
+        bucket.last_time_sec = now;
+    }
+    if (bucket.tokens < 1.0) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    bucket.tokens -= 1.0;
+
+    if (g_host.toasts.size() >= kMaxActiveToasts) {
+        g_host.toasts.pop_front();
+    }
+    g_host.toasts.push_back({std::move(msg), kind, duration, duration});
+    g_toast_count.store(static_cast<unsigned int>(g_host.toasts.size()), std::memory_order_release);
+    lua_pushboolean(L, 1);
     return 1;
 }
 
@@ -1676,11 +1972,19 @@ int lua_dt_ui_panel(lua_State* L) {
 
     float x = 24.0f + static_cast<float>(g_host.ui_panels.size() % 4) * 36.0f;
     float y = 24.0f + static_cast<float>(g_host.ui_panels.size() % 4) * 36.0f;
+    bool has_explicit_x = false;
+    bool has_explicit_y = false;
+    float offset_x = 0.0f;
+    float offset_y = 0.0f;
+    bool has_offset_x = false;
+    bool has_offset_y = false;
     float width = 320.0f;
     bool hud = false;
     bool open = true;
     bool auto_cursor = false;
     PanelShowIn show_in = PanelShowIn::Gameplay;
+    UiAnchor anchor = UiAnchor::None;
+    std::string toolbar_label;
     PanelHotkey hotkey{};
 
     std::string id_utf8;
@@ -1690,10 +1994,26 @@ int lua_dt_ui_panel(lua_State* L) {
 
     if (lua_istable(L, 4)) {
         lua_getfield(L, 4, "x");
-        if (lua_isnumber(L, -1)) x = std::clamp(static_cast<float>(lua_tonumber(L, -1)), 0.0f, 3840.0f);
+        if (lua_isnumber(L, -1)) { x = std::clamp(static_cast<float>(lua_tonumber(L, -1)), 0.0f, 3840.0f); has_explicit_x = true; }
         lua_pop(L, 1);
         lua_getfield(L, 4, "y");
-        if (lua_isnumber(L, -1)) y = std::clamp(static_cast<float>(lua_tonumber(L, -1)), 0.0f, 2160.0f);
+        if (lua_isnumber(L, -1)) { y = std::clamp(static_cast<float>(lua_tonumber(L, -1)), 0.0f, 2160.0f); has_explicit_y = true; }
+        lua_pop(L, 1);
+        lua_getfield(L, 4, "offset_x");
+        if (lua_isnumber(L, -1)) { offset_x = std::clamp(static_cast<float>(lua_tonumber(L, -1)), -2000.0f, 2000.0f); has_offset_x = true; }
+        lua_pop(L, 1);
+        lua_getfield(L, 4, "offset_y");
+        if (lua_isnumber(L, -1)) { offset_y = std::clamp(static_cast<float>(lua_tonumber(L, -1)), -2000.0f, 2000.0f); has_offset_y = true; }
+        lua_pop(L, 1);
+        lua_getfield(L, 4, "anchor");
+        if (lua_isstring(L, -1)) {
+            const char* raw_anchor = lua_tostring(L, -1);
+            if (!parse_anchor(raw_anchor ? raw_anchor : "", anchor)) {
+                emit_lua_log("WARN", id_utf8, "Panel '" + std::string(panel_id) +
+                             "' has unknown anchor value; using manual x/y");
+                anchor = UiAnchor::None;
+            }
+        }
         lua_pop(L, 1);
         lua_getfield(L, 4, "width");
         if (lua_isnumber(L, -1)) width = std::clamp(static_cast<float>(lua_tonumber(L, -1)), 180.0f, 900.0f);
@@ -1717,6 +2037,24 @@ int lua_dt_ui_panel(lua_State* L) {
             }
         }
         lua_pop(L, 1);
+        lua_getfield(L, 4, "toolbar");
+        if (lua_isboolean(L, -1) && lua_toboolean(L, -1) != 0) {
+            toolbar_label = title;
+        } else if (lua_isstring(L, -1)) {
+            const char* raw_tb = lua_tostring(L, -1);
+            toolbar_label = trim_ws(raw_tb ? raw_tb : "");
+        } else if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "label");
+            if (lua_isstring(L, -1)) {
+                const char* raw_tb = lua_tostring(L, -1);
+                toolbar_label = trim_ws(raw_tb ? raw_tb : "");
+            } else {
+                toolbar_label = title;
+            }
+            lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+        if (toolbar_label.size() > 32) toolbar_label.resize(32);
         lua_getfield(L, 4, "hotkey");
         if (lua_isstring(L, -1)) {
             const char* raw_hk = lua_tostring(L, -1);
@@ -1727,6 +2065,22 @@ int lua_dt_ui_panel(lua_State* L) {
             }
         }
         lua_pop(L, 1);
+    }
+    if (anchor != UiAnchor::None) {
+        // Default 16 px inward margin from anchored screen edge unless caller specified offset_x/offset_y.
+        if (has_offset_x) {
+            x = offset_x;
+        } else if (!has_explicit_x) {
+            if (anchor == UiAnchor::TopLeft || anchor == UiAnchor::BottomLeft) x = 16.0f;
+            else if (anchor == UiAnchor::TopRight || anchor == UiAnchor::BottomRight) x = -16.0f;
+            else x = 0.0f;
+        }
+        if (has_offset_y) {
+            y = offset_y;
+        } else if (!has_explicit_y) {
+            if (anchor == UiAnchor::TopLeft || anchor == UiAnchor::TopCenter || anchor == UiAnchor::TopRight) y = 16.0f;
+            else y = -16.0f;
+        }
     }
     if (hud) {
         auto_cursor = false;
@@ -1758,11 +2112,14 @@ int lua_dt_ui_panel(lua_State* L) {
             existing.open = open;
             existing.auto_cursor = auto_cursor;
             existing.show_in = show_in;
+            existing.anchor = anchor;
+            existing.toolbar_label = std::move(toolbar_label);
             existing.hotkey = std::move(hotkey);
             existing.callback_ref = ref;
             existing.consecutive_errors = 0;
             existing.disabled = false;
             update_panel_hotkey_count_locked();
+            update_active_counts_locked();
             return 0;
         }
     }
@@ -1776,13 +2133,100 @@ int lua_dt_ui_panel(lua_State* L) {
         g_host.current_mod_id, g_host.current_mod_name,
         std::move(id_utf8), std::move(name_utf8),
         key, panel_id, title,
-        x, y, width, hud, open, auto_cursor, show_in, std::move(hotkey),
+        x, y, width, hud, open, auto_cursor, show_in, anchor, std::move(toolbar_label), std::move(hotkey),
         ref, 0, false
     });
     ++count;
     g_panel_count.store(static_cast<unsigned int>(g_host.ui_panels.size()), std::memory_order_release);
     update_panel_hotkey_count_locked();
+    update_active_counts_locked();
     return 0;
+}
+
+int lua_dt_ui_toolbar_button(lua_State* L) {
+    const char* btn_id = luaL_checkstring(L, 1);
+    const char* raw_label = luaL_checkstring(L, 2);
+    luaL_checktype(L, 3, LUA_TFUNCTION);
+    std::string label = trim_ws(raw_label ? raw_label : "");
+    if (!*btn_id || std::strlen(btn_id) > 64 || label.empty()) {
+        return luaL_error(L, "invalid toolbar button id or label");
+    }
+    if (label.size() > 32) label.resize(32);
+
+    PanelShowIn show_in = PanelShowIn::Gameplay;
+    if (lua_istable(L, 4)) {
+        lua_getfield(L, 4, "show_in");
+        if (lua_isstring(L, -1)) {
+            const char* raw_show = lua_tostring(L, -1);
+            PanelShowIn parsed{};
+            if (parse_show_in(raw_show ? raw_show : "", parsed)) {
+                show_in = parsed;
+            }
+        }
+        lua_pop(L, 1);
+    }
+
+    const std::string key = std::string("btn:") + make_panel_key(g_host.current_mod_id, btn_id);
+    lua_pushvalue(L, 3);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+
+    for (RegisteredToolbarButton& existing : g_host.toolbar_buttons) {
+        if (!existing.removed && existing.key == key) {
+            if (existing.callback_ref != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, existing.callback_ref);
+            existing.label = std::move(label);
+            existing.show_in = show_in;
+            existing.callback_ref = ref;
+            existing.consecutive_errors = 0;
+            existing.disabled = false;
+            update_active_counts_locked();
+            lua_pushinteger(L, static_cast<lua_Integer>(existing.handle));
+            return 1;
+        }
+    }
+
+    size_t& count = g_host.toolbar_buttons_per_mod[g_host.current_mod_id];
+    if (count >= kMaxToolbarButtonsPerMod) {
+        luaL_unref(L, LUA_REGISTRYINDEX, ref);
+        return luaL_error(L, "mod exceeded maximum toolbar button limit");
+    }
+    std::string id_utf8;
+    std::string name_utf8;
+    wide_to_utf8(g_host.current_mod_id, id_utf8);
+    wide_to_utf8(g_host.current_mod_name, name_utf8);
+    const uint64_t handle = g_host.next_handle++;
+    g_host.toolbar_buttons.push_back({
+        handle,
+        g_host.current_mod_id, g_host.current_mod_name,
+        std::move(id_utf8), std::move(name_utf8),
+        key, std::move(label), show_in,
+        ref, 0, false, false
+    });
+    ++count;
+    update_active_counts_locked();
+    lua_pushinteger(L, static_cast<lua_Integer>(handle));
+    return 1;
+}
+
+int lua_dt_ui_remove_toolbar_button(lua_State* L) {
+    if (lua_type(L, 1) == LUA_TSTRING) {
+        const char* btn_id = lua_tostring(L, 1);
+        if (!btn_id || !*btn_id) {
+            lua_pushboolean(L, 0);
+            return 1;
+        }
+        const std::string key = std::string("btn:") + make_panel_key(g_host.current_mod_id, btn_id);
+        uint64_t handle = 0;
+        for (const RegisteredToolbarButton& btn : g_host.toolbar_buttons) {
+            if (!btn.removed && btn.key == key && btn.mod_id == g_host.current_mod_id) {
+                handle = btn.handle;
+                break;
+            }
+        }
+        const bool ok = (handle != 0) && remove_handle_locked(L, handle, g_host.current_mod_id);
+        lua_pushboolean(L, ok ? 1 : 0);
+        return 1;
+    }
+    return lua_dt_events_off(L);
 }
 
 int lua_dt_ui_set_open(lua_State* L) {
@@ -1911,8 +2355,24 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "warn");
     lua_pushcfunction(L, &lua_dt_error);
     lua_setfield(L, -2, "error");
+    lua_pushcfunction(L, &lua_dt_notify);
+    lua_setfield(L, -2, "notify");
     lua_pushcfunction(L, &lua_dt_on_resource);
     lua_setfield(L, -2, "on_resource");
+
+    // Create `dt.storage` subtable.
+    lua_newtable(L);
+    lua_pushcfunction(L, &lua_dt_storage_get);
+    lua_setfield(L, -2, "get");
+    lua_pushcfunction(L, &lua_dt_storage_set);
+    lua_setfield(L, -2, "set");
+    lua_pushcfunction(L, &lua_dt_storage_delete);
+    lua_setfield(L, -2, "delete");
+    lua_pushcfunction(L, &lua_dt_storage_clear);
+    lua_setfield(L, -2, "clear");
+    lua_pushcfunction(L, &lua_dt_storage_save);
+    lua_setfield(L, -2, "save");
+    lua_setfield(L, -2, "storage");
 
     // Create `dt.toml` subtable.
     lua_newtable(L);
@@ -1936,6 +2396,8 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "on");
     lua_pushcfunction(L, &lua_dt_events_off);
     lua_setfield(L, -2, "off");
+    lua_pushcfunction(L, &lua_dt_events_emit);
+    lua_setfield(L, -2, "emit");
     lua_pushcfunction(L, &lua_dt_events_after);
     lua_setfield(L, -2, "after");
     lua_pushcfunction(L, &lua_dt_events_every);
@@ -1984,6 +2446,12 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "is_cursor_mode");
     lua_pushcfunction(L, &lua_dt_ui_set_cursor_mode);
     lua_setfield(L, -2, "set_cursor_mode");
+    lua_pushcfunction(L, &lua_dt_notify);
+    lua_setfield(L, -2, "notify");
+    lua_pushcfunction(L, &lua_dt_ui_toolbar_button);
+    lua_setfield(L, -2, "toolbar_button");
+    lua_pushcfunction(L, &lua_dt_ui_remove_toolbar_button);
+    lua_setfield(L, -2, "remove_toolbar_button");
     lua_setfield(L, -2, "ui");
 
     // Pre-allocate reusable `dt.mod`, `frame`, and scoped `ui` tables to avoid per-frame GC churn.
@@ -2134,8 +2602,11 @@ void script_host_shutdown() {
     g_panel_count.store(0, std::memory_order_release);
     g_panel_hotkey_count.store(0, std::memory_order_release);
     g_script_hotkey_count.store(0, std::memory_order_release);
+    g_toast_count.store(0, std::memory_order_release);
+    g_toolbar_count.store(0, std::memory_order_release);
     g_ui_visible_atomic.store(true, std::memory_order_release);
     g_last_frame_in_menu.store(false, std::memory_order_release);
+    mod_storage_shutdown();
 }
 
 bool script_host_load_source(const std::wstring& mod_id, const std::wstring& mod_name,
@@ -2519,6 +2990,23 @@ void script_host_dispatch_frame(const FrameContext& frame) {
         : (1.0 / 60.0);
     g_host.session_time_sec += frame_dt;
 
+    // Advance and expire active toast notifications.
+    if (!g_host.toasts.empty()) {
+        for (UiToastEntry& toast : g_host.toasts) {
+            toast.remaining_sec -= static_cast<float>(frame_dt);
+        }
+        while (!g_host.toasts.empty() && g_host.toasts.front().remaining_sec <= 0.0f) {
+            g_host.toasts.pop_front();
+        }
+        g_host.toasts.erase(
+            std::remove_if(g_host.toasts.begin(), g_host.toasts.end(),
+                           [](const UiToastEntry& t) { return t.remaining_sec <= 0.0f; }),
+            g_host.toasts.end());
+        g_toast_count.store(static_cast<unsigned int>(g_host.toasts.size()), std::memory_order_release);
+    }
+
+    mod_storage_flush_dirty(frame_dt, false);
+
     update_game_state_and_focus_locked(L, frame, frame_dt);
     dispatch_timers_locked(L, frame_dt, false);
 
@@ -2826,7 +3314,8 @@ void script_host_render_ui_panels(const UiDrawBridge& bridge) {
         const bool was_open = panel.open;
         bool open_now = panel.open;
         if (!bridge.begin_panel(bridge.user, panel.key.c_str(), panel.title.c_str(),
-                                panel.x, panel.y, panel.width, panel.hud, &open_now)) {
+                                panel.x, panel.y, panel.width, panel.hud,
+                                static_cast<uint8_t>(panel.anchor), &open_now)) {
             panel.open = open_now;
             on_panel_open_changed_locked(panel, was_open, panel.open, in_menu);
             bridge.end_panel(bridge.user);
@@ -2917,6 +3406,95 @@ bool script_host_set_panel_open_by_key(const std::string& key, bool open) {
             on_panel_open_changed_locked(panel, was_open, panel.open, in_menu);
             return true;
         }
+    }
+    return false;
+}
+
+std::vector<UiToastEntry> script_host_active_toasts() {
+    if (g_toast_count.load(std::memory_order_acquire) == 0) return {};
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    return std::vector<UiToastEntry>(g_host.toasts.begin(), g_host.toasts.end());
+}
+
+unsigned int script_host_toast_count() {
+    return g_toast_count.load(std::memory_order_acquire);
+}
+
+unsigned int script_host_toolbar_count() {
+    return g_toolbar_count.load(std::memory_order_acquire);
+}
+
+std::vector<UiToolbarEntry> script_host_list_toolbar_items() {
+    if (g_toolbar_count.load(std::memory_order_acquire) == 0) return {};
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    std::vector<UiToolbarEntry> out;
+    const bool in_menu = g_last_frame_in_menu.load(std::memory_order_acquire);
+    const GameState cur_state = effective_game_state_locked(in_menu);
+    for (const RegisteredUiPanel& panel : g_host.ui_panels) {
+        if (panel.toolbar_label.empty()) continue;
+        if (!panel_allowed_in_state(panel.show_in, cur_state)) continue;
+        out.push_back({std::string("panel:") + panel.key, panel.toolbar_label, panel.open && !panel.disabled});
+    }
+    for (const RegisteredToolbarButton& btn : g_host.toolbar_buttons) {
+        if (btn.removed || btn.disabled) continue;
+        if (!panel_allowed_in_state(btn.show_in, cur_state)) continue;
+        out.push_back({btn.key, btn.label, false});
+    }
+    return out;
+}
+
+bool script_host_click_toolbar_item(const std::string& key) {
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    const bool in_menu = g_last_frame_in_menu.load(std::memory_order_acquire);
+    if (key.compare(0, 6, "panel:") == 0) {
+        const std::string pkey = key.substr(6);
+        for (RegisteredUiPanel& panel : g_host.ui_panels) {
+            if (panel.key == pkey) {
+                const bool was_open = panel.open;
+                panel.open = !was_open;
+                if (panel.open) {
+                    panel.disabled = false;
+                    panel.consecutive_errors = 0;
+                }
+                on_panel_open_changed_locked(panel, was_open, panel.open, in_menu);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (!g_host.L) return false;
+    DispatchDepthGuard depth_guard;
+    const size_t initial_count = g_host.toolbar_buttons.size();
+    for (size_t i = 0; i < initial_count; ++i) {
+        if (g_host.toolbar_buttons[i].removed || g_host.toolbar_buttons[i].disabled ||
+            g_host.toolbar_buttons[i].key != key || g_host.toolbar_buttons[i].callback_ref == LUA_NOREF) {
+            continue;
+        }
+        lua_State* L = g_host.L;
+        set_current_mod_utf8_locked(L, g_host.toolbar_buttons[i].mod_id, g_host.toolbar_buttons[i].mod_name,
+                                    g_host.toolbar_buttons[i].mod_id_utf8, g_host.toolbar_buttons[i].mod_name_utf8);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, g_host.toolbar_buttons[i].callback_ref);
+        lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
+        const int status = lua_pcall(L, 0, 0, 0);
+        lua_sethook(L, nullptr, 0, 0);
+        if (status != LUA_OK) {
+            const char* err = lua_tostring(L, -1);
+            std::string err_text = err ? err : "Lua toolbar button error";
+            lua_pop(L, 1);
+            RegisteredToolbarButton& btn = g_host.toolbar_buttons[i];
+            ++btn.consecutive_errors;
+            const std::string full_err = btn.mod_name_utf8 + " (toolbar " + btn.label + "): " + err_text;
+            record_script_error_locked(full_err);
+            emit_lua_log("ERROR", btn.mod_id_utf8, "Toolbar button '" + btn.label + "' failed: " + err_text);
+            if (btn.consecutive_errors >= kMaxConsecutiveCallbackErrors) {
+                btn.disabled = true;
+                update_active_counts_locked();
+            }
+        } else {
+            g_host.toolbar_buttons[i].consecutive_errors = 0;
+        }
+        return true;
     }
     return false;
 }

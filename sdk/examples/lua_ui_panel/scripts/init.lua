@@ -10,8 +10,9 @@ local fps_smooth = 60.0
 local elapsed = 0.0
 local frame_count = 0
 local in_menu_now = true
-local show_details = true
-local target_fps = 60
+local has_storage = dt.has("storage")
+local show_details = has_storage and dt.storage.get("show_details", true) or true
+local target_fps = has_storage and dt.storage.get("target_fps", 60) or 60
 
 -- Refresh displayed telemetry text at 5 Hz (every 0.20s) so digits stay readable at 300+ FPS,
 -- while buttons, checkboxes, and sliders remain immediately responsive every frame.
@@ -49,20 +50,30 @@ dt.ui.panel("perf_panel", "LUA TELEMETRY", function(ui)
     ui.separator()
     local changed
     show_details, changed = ui.checkbox("Show session details", show_details)
+    if changed and has_storage then
+        dt.storage.set("show_details", show_details)
+    end
     if show_details then
         ui.text(string.format("Session: %.1fs | Frame #%d", display_elapsed, display_frames), "muted")
         ui.text("Screen: " .. (display_in_menu and "Main Menu" or "Gameplay"), "muted")
     end
 
     ui.spacer(4)
-    target_fps = ui.slider("Target FPS", target_fps, 30, 144, 10)
+    local fps_changed
+    target_fps, fps_changed = ui.slider("Target FPS", target_fps, 30, 144, 10)
+    if fps_changed and has_storage then
+        dt.storage.set("target_fps", target_fps)
+    end
 
     ui.spacer(4)
     if ui.button("Reset Timer") then
         elapsed = 0.0
         display_elapsed = 0.0
         dt.log("Reset session timer from in-game UI")
+        if dt.notify then
+            dt.notify("Session timer reset", "ok", 2.0)
+        end
     end
-end, { x = 24, y = 24, width = 280, open = true, hud = false, show_in = "gameplay", hotkey = "F10", auto_cursor = true })
+end, { anchor = "top_left", offset_x = 24, offset_y = 24, width = 280, open = true, hud = false, show_in = "gameplay", hotkey = "F10", auto_cursor = true, toolbar = "FPS" })
 
-dt.log("Example Lua UI panel registered (gameplay only; F10: toggle + auto-cursor, Ctrl+F11: toggle all UI)")
+dt.log("Example Lua UI panel registered (gameplay only; F10 or toolbar: toggle + auto-cursor, Ctrl+F11: toggle all UI)")

@@ -24,10 +24,33 @@ struct FrameContext {
     bool focused = true;
 };
 
+enum class UiAnchor : uint8_t {
+    None = 0,
+    TopLeft = 1,
+    TopCenter = 2,
+    TopRight = 3,
+    BottomLeft = 4,
+    BottomCenter = 5,
+    BottomRight = 6,
+};
+
+struct UiToastEntry {
+    std::string message;
+    uint8_t kind = 0;  // 0=info, 1=ok, 2=warn, 3=error
+    float remaining_sec = 0.0f;
+    float total_sec = 3.5f;
+};
+
+struct UiToolbarEntry {
+    std::string key;
+    std::string label;
+    bool active = false;
+};
+
 struct UiDrawBridge {
     void* user = nullptr;
     bool (*begin_panel)(void* user, const char* id, const char* title,
-                        float x, float y, float width, bool hud, bool* open_inout) = nullptr;
+                        float x, float y, float width, bool hud, uint8_t anchor, bool* open_inout) = nullptr;
     void (*end_panel)(void* user) = nullptr;
     void (*text)(void* user, const char* text, uint32_t rgba) = nullptr;
     void (*header)(void* user, const char* text) = nullptr;
@@ -87,6 +110,11 @@ unsigned int script_host_panel_count();
 unsigned int script_host_tick_hook_count();
 std::vector<LuaPanelStatus> script_host_list_panels();
 bool script_host_set_panel_open_by_key(const std::string& key, bool open);
+std::vector<UiToastEntry> script_host_active_toasts();
+unsigned int script_host_toast_count();
+unsigned int script_host_toolbar_count();
+std::vector<UiToolbarEntry> script_host_list_toolbar_items();
+bool script_host_click_toolbar_item(const std::string& key);
 std::string script_host_game_state();
 ScriptHostSummary script_host_summary();
 

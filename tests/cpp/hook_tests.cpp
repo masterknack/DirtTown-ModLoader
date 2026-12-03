@@ -498,7 +498,7 @@ int main() {
     } mock_ui;
     UiDrawBridge mock_bridge{};
     mock_bridge.user = &mock_ui;
-    mock_bridge.begin_panel = [](void* u, const char*, const char* title, float, float, float, bool, bool*) -> bool {
+    mock_bridge.begin_panel = [](void* u, const char*, const char* title, float, float, float, bool, uint8_t, bool*) -> bool {
         auto* s = static_cast<MockUiState*>(u); ++s->begins; s->last_title = title; return true;
     };
     mock_bridge.end_panel = [](void* u) { ++static_cast<MockUiState*>(u)->ends; };
@@ -802,7 +802,7 @@ int main() {
     UiDrawBridge close_bridge = mock_bridge;
     close_bridge.user = &close_state;
     close_bridge.begin_panel = [](void* user, const char* id, const char*,
-                                  float, float, float, bool, bool* open_inout) -> bool {
+                                  float, float, float, bool, uint8_t, bool* open_inout) -> bool {
         auto* st = static_cast<CloseOneBridgeState*>(user);
         if (open_inout && id && st->target_key == id) {
             *open_inout = false;
@@ -922,7 +922,7 @@ int main() {
     UiDrawBridge vis_bridge = mock_bridge;
     vis_bridge.user = &vis_rec;
     vis_bridge.begin_panel = [](void* user, const char* id, const char*,
-                                float, float, float, bool, bool*) -> bool {
+                                float, float, float, bool, uint8_t, bool*) -> bool {
         static_cast<VisiblePanelRecorder*>(user)->rendered.push_back(id ? id : "");
         return true;
     };
@@ -987,13 +987,173 @@ int main() {
         return 142;
     }
 
+    // v0.8.7-dev1 tests: dt.storage persistence + isolation, Custom Event Bus (dt.events.emit),
+    // simple HUD anchoring (anchor), dt.notify() toasts + rate-limit + expiry, and Opt-in Mod Toolbar.
+    script_host_shutdown();
+    g_runtime_directory = runtime_dir;
+    g_in_game_ui_active.store(true, std::memory_order_release);
+    g_cursor_hook_active.store(true, std::memory_order_release);
+    g_tick_hook_active.store(true, std::memory_order_release);
+    script_host_set_ui_visible(true);
+
+    // Before any opt-in toolbar registration, toolbar must be completely empty (hidden).
+    if (script_host_toolbar_count() != 0) return 147;
+
+    const std::string storage_write_lua = R"LUA(
+        assert(dt.has("storage"))
+        assert(dt.has("hud_api"))
+        dt.storage.clear()
+        assert(dt.storage.get("missing", 42) == 42)
+        assert(dt.storage.set("flag", true))
+        assert(dt.storage.set("count", 17))
+        assert(dt.storage.set("ratio", 1.5))
+        assert(dt.storage.set("name", "Dozer \"X\"\nLine2"))
+        assert(dt.storage.set("nested", { tags = { "a", "b" }, power = 2.25 }))
+        assert(dt.storage.set("temp", "gone"))
+        assert(dt.storage.delete("temp"))
+        assert(not dt.storage.delete("temp"))
+        assert(dt.storage.save())
+    )LUA";
+    if (!script_host_load_source(L"store-mod", L"StoreMod", L"StoreMod/scripts/s.lua", storage_write_lua, lua_err)) return 148;
+
+    // Reload clean Lua VM -> persisted storage must load back identically, while another mod stays isolated!
+    script_host_shutdown();
+    g_in_game_ui_active.store(true, std::memory_order_release);
+    g_cursor_hook_active.store(true, std::memory_order_release);
+    g_tick_hook_active.store(true, std::memory_order_release);
+    script_host_set_ui_visible(true);
+
+    const std::string storage_read_and_bus_a = R"LUA(
+        assert(dt.storage.get("flag") == true)
+        assert(dt.storage.get("count") == 17)
+        assert(dt.storage.get("ratio") == 1.5)
+        assert(dt.storage.get("name") == "Dozer \"X\"\nLine2")
+        local n = dt.storage.get("nested")
+        assert(type(n) == "table" and n.power == 2.25 and n.tags[1] == "a" and n.tags[2] == "b")
+        assert(dt.storage.get("temp") == nil)
+
+        -- Event Bus: receiver 1 mutates its payload copy; receiver 2 must still see original!
+        local bus_log = {}
+        local l1 = dt.events.on("turbo:changed", function(p)
+            bus_log[#bus_log + 1] = "r1:" .. tostring(p.enabled) .. ":" .. tostring(p.factor)
+            p.enabled = false
+            p.factor = 999
+        end)
+        dt.events.on("turbo:changed", function(p)
+            bus_log[#bus_log + 1] = "r2:" .. tostring(p.enabled) .. ":" .. tostring(p.factor)
+        end)
+
+        -- Reserved lifecycle events must not be emittable.
+        local ok_reserved = pcall(function() dt.events.emit("game_enter") end)
+        assert(not ok_reserved)
+
+        -- Infinite recursion must stop cleanly at depth limit (8) without hanging or crashing.
+        local loop_calls = 0
+        local hit_depth_err = false
+        dt.events.on("loop:ping", function()
+            loop_calls = loop_calls + 1
+            local ok, err = pcall(function() dt.events.emit("loop:ping") end)
+            if not ok and tostring(err):find("recursion", 1, true) then
+                hit_depth_err = true
+            end
+        end)
+        dt.events.emit("loop:ping")
+        assert(loop_calls == 8 and hit_depth_err)
+
+        -- Emit from this mod -> 2 listeners delivered.
+        assert(dt.events.emit("turbo:changed", { enabled = true, factor = 2.5 }) == 2)
+        assert(bus_log[1] == "r1:true:2.5" and bus_log[2] == "r2:true:2.5")
+        assert(dt.events.off(l1))
+        assert(dt.events.emit("turbo:changed", { enabled = true, factor = 3.0 }) == 1)
+
+        -- Toasts: burst 6 succeeds, 7th in same instant is rate-limited.
+        for i = 1, 6 do
+            assert(dt.notify("Toast " .. tostring(i), i == 1 and "ok" or "info", 0.5))
+        end
+        assert(not dt.notify("Rate limited", "warn", 0.5))
+
+        -- Anchored HUD panel + Opt-in Mod Toolbar (panel & standalone button).
+        local btn_clicks = 0
+        dt.ui.panel("anchored_hud", "Anchored", function(ui)
+            ui.text("clicks=" .. tostring(btn_clicks))
+        end, { open = false, hud = false, anchor = "top_right", offset_x = -20, offset_y = 24,
+               auto_cursor = true, toolbar = "ANCH" })
+
+        local tb_id
+        tb_id = dt.ui.toolbar_button("ping", "PING", function()
+            btn_clicks = btn_clicks + 1
+            if btn_clicks == 1 then
+                assert(dt.ui.remove_toolbar_button(tb_id))
+            end
+        end)
+        assert(type(tb_id) == "number" and tb_id > 0)
+    )LUA";
+    if (!script_host_load_source(L"store-mod", L"StoreMod", L"StoreMod/scripts/r.lua", storage_read_and_bus_a, lua_err)) {
+        std::fprintf(stderr, "149 lua_err: %s\n", lua_err.c_str());
+        return 149;
+    }
+
+    // Different mod must not see store-mod's keys.
+    const std::string storage_other_mod = R"LUA(
+        assert(dt.storage.get("flag") == nil)
+    )LUA";
+    if (!script_host_load_source(L"other-mod", L"OtherMod", L"OtherMod/scripts/o.lua", storage_other_mod, lua_err)) return 150;
+
+    // Verify toast count (6) and expiry after 0.6s frame time.
+    if (script_host_toast_count() != 6) return 151;
+    const auto toasts_now = script_host_active_toasts();
+    if (toasts_now.size() != 6 || toasts_now[0].kind != 1 || toasts_now[0].message != "Toast 1") return 152;
+
+    // In Main Menu: toolbar must hide gameplay items; after 0.6s toasts expire.
+    script_host_dispatch_frame({0.6f, 1, 1920.0f, 1080.0f, true, true});
+    if (script_host_toast_count() != 0) return 153;
+    if (!script_host_list_toolbar_items().empty()) return 154;
+
+    // Enter gameplay (tick arrives) -> toolbar exposes both ANCH and PING.
+    script_host_dispatch_frame({0.016f, 2, 1920.0f, 1080.0f, false, true});
+    script_host_dispatch_tick(1.0f / 60.0f, 1);
+    auto tb_items = script_host_list_toolbar_items();
+    if (tb_items.size() != 2 || tb_items[0].label != "ANCH" || tb_items[1].label != "PING") return 155;
+
+    // Clicking ANCH opens panel + enables auto_cursor; clicking PING runs callback and self-removes PING.
+    if (!script_host_click_toolbar_item(tb_items[0].key)) return 156;
+    if (!g_ui_cursor_mode.load(std::memory_order_acquire)) return 157;
+    if (!script_host_click_toolbar_item(tb_items[1].key)) return 158;
+    tb_items = script_host_list_toolbar_items();
+    if (tb_items.size() != 1 || !tb_items[0].active) return 159;
+
+    // Verify anchor & offset passed to begin_panel.
+    struct AnchorProbe { uint8_t anchor = 0; float x = 0; float y = 0; std::string text; } anchor_probe;
+    UiDrawBridge anchor_bridge = mock_bridge;
+    anchor_bridge.user = &anchor_probe;
+    anchor_bridge.begin_panel = [](void* u, const char*, const char*, float x, float y,
+                                   float, bool, uint8_t anchor, bool*) -> bool {
+        auto* p = static_cast<AnchorProbe*>(u);
+        p->anchor = anchor; p->x = x; p->y = y;
+        return true;
+    };
+    anchor_bridge.end_panel = [](void*) {};
+    anchor_bridge.text = [](void* u, const char* txt, uint32_t) {
+        if (txt) static_cast<AnchorProbe*>(u)->text = txt;
+    };
+    script_host_render_ui_panels(anchor_bridge);
+    if (anchor_probe.anchor != static_cast<uint8_t>(UiAnchor::TopRight) ||
+        anchor_probe.x != -20.0f || anchor_probe.y != 24.0f ||
+        anchor_probe.text != "clicks=1") return 160;
+
+    // Clean up test storage file & folder.
+    script_host_shutdown();
+    const std::wstring storage_dir = test_dir + L"\\mod-data";
+    DeleteFileW((storage_dir + L"\\store-mod.json").c_str());
+    RemoveDirectoryW(storage_dir.c_str());
+    g_runtime_directory.clear();
+
     g_cursor_hook_active.store(false, std::memory_order_release);
     g_ui_cursor_mode.store(false, std::memory_order_release);
     g_tick_hook_active.store(false, std::memory_order_release);
     g_input_api_active.store(false, std::memory_order_release);
     g_frame_hook_active.store(false, std::memory_order_release);
     g_in_game_ui_active.store(false, std::memory_order_release);
-    script_host_shutdown();
     RemoveDirectoryW(runtime_dir.c_str());
     return 0;
 }

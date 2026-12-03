@@ -44,11 +44,11 @@ Copy [`../templates/mod.toml`](../templates/mod.toml) and [`../templates/init.lu
 
 ### Metadata & Capabilities
 
-- `dt.api_version` (`string`) — ModLoader script API version (e.g. `"0.8.5"`).
+- `dt.api_version` (`string`) — ModLoader script API version (e.g. `"0.8.7-dev1"`).
 - `dt.overlay_mode` (`"DYNAMIC" | "ARCHIVE"`) — Active launch mode.
 - `dt.mod` (`{ id: string, name: string }`) — Metadata of the currently executing mod.
 - `dt.has(capability) -> boolean` — Probe optional SDK capabilities before calling them.
-  - Available in `v0.8.5`: `"logging"`, `"resource_patch"`, `"toml_patch"`, `"frame_events"`, `"in_game_ui"`.
+  - Available in `v0.8.7`: `"logging"`, `"resource_patch"`, `"toml_patch"`, `"storage"`, `"frame_events"`, `"in_game_ui"`, `"hud_api"`, `"tick_events"`, `"input_api"`.
 
 ### Logging
 

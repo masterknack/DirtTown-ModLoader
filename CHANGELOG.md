@@ -4,6 +4,13 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+### Added (`0.8.7-dev1`)
+
+- Added sandboxed per-mod persistent storage (`storage` capability, `dt.storage.get`, `dt.storage.set`, `dt.storage.delete`, `dt.storage.clear`, `dt.storage.save`) writing isolated atomic JSON files under `modloader/mod-data/<mod_id>.json` with strict schema/size limits (64 KiB cap, max depth 8, debounced 0.5s auto-save + clean shutdown flush).
+- Added custom cross-mod Event Bus (`dt.events.emit(name, payload)` + custom event subscriptions on `dt.events.on(name, fn)`) with deep-copied JSON-safe payload isolation per listener, reserved lifecycle-event protection, and recursion depth cap (8).
+- Added Simple HUD API (`hud_api` capability): resolution-adaptive panel/HUD screen anchoring (`anchor = "top_left"|"top_center"|"top_right"|"bottom_left"|"bottom_center"|"bottom_right"`, `offset_x`, `offset_y`) and native warm-paper toast notifications (`dt.notify(msg, kind, duration)` / `dt.ui.notify(...)`) with per-mod rate limiting and fade-out.
+- Added Opt-in Mod Toolbar anchored at bottom-center (completely hidden when empty): panels can opt in with `toolbar = true | "LABEL" | { label = "LABEL" }`, and headless mods can register standalone action buttons via `dt.ui.toolbar_button(id, label, fn, opts)` and `dt.ui.remove_toolbar_button(id)`.
+
 ## [0.8.6] - 2026-12-03
 
 ### Added

@@ -14,6 +14,8 @@
 
 ---@alias DtGameState "loading"|"menu"|"gameplay"|"pause"
 ---@alias DtUiScope "gameplay"|"menu"|"loading"|"all"
+---@alias DtUiAnchor "top_left"|"top_center"|"top_right"|"bottom_left"|"bottom_center"|"bottom_right"|"tl"|"tc"|"tr"|"bl"|"bc"|"br"
+---@alias DtNotifyKind "info"|"ok"|"warn"|"error"
 ---@alias DtLifecycleEvent "loading_enter"|"loading_exit"|"menu_enter"|"game_enter"|"pause_enter"|"pause_exit"|"state_change"|"focus_lost"|"focus_gained"
 
 ---@class DtFrameContext
@@ -23,17 +25,24 @@
 ---@field height number Viewport height in pixels
 ---@field in_menu boolean True when the main menu rendered during this frame
 ---@field focused boolean True while Dirt Town's window is in the foreground
----@field state DtGameState Current lifecycle state ("menu" | "gameplay" | "pause")
+---@field state DtGameState Current lifecycle state ("loading" | "menu" | "gameplay" | "pause")
+
+---@class DtUiPanelToolbarOptions
+---@field label? string Short button label shown in the opt-in Mod Toolbar
 
 ---@class DtUiPanelOptions
----@field x? number Initial X screen position in pixels (default auto-staggered)
----@field y? number Initial Y screen position in pixels (default auto-staggered)
+---@field x? number Initial X screen position in pixels (default auto-staggered; ignored when `anchor` is set)
+---@field y? number Initial Y screen position in pixels (default auto-staggered; ignored when `anchor` is set)
+---@field anchor? DtUiAnchor Screen-edge/corner anchor that adapts automatically to resolution ("top_left", "top_center", "top_right", "bottom_left", "bottom_center", "bottom_right")
+---@field offset_x? number Horizontal pixel offset from `anchor` (defaults to 16px inward for left/right anchors, 0 for center)
+---@field offset_y? number Vertical pixel offset from `anchor` (defaults to 16px inward for top/bottom anchors)
 ---@field width? number Panel content width in pixels (180..900, default 320)
 ---@field open? boolean Whether the panel starts open (default true)
 ---@field hud? boolean When true, renders as a fixed translucent HUD overlay without a close button
----@field show_in? DtUiScope Where this panel renders and accepts its hotkey ("gameplay" by default, "menu", or "all")
+---@field show_in? DtUiScope Where this panel renders and accepts its hotkey ("gameplay" by default, "menu", "loading", or "all")
 ---@field hotkey? string Optional per-panel toggle shortcut (e.g. "F9", "Ctrl+F9", "Alt+Shift+M"). Reserved: Ctrl+F11, Ctrl+F12.
 ---@field auto_cursor? boolean When true (non-HUD), opening this panel in gameplay automatically unlocks the cursor and closing it (via hotkey or X) locks the cursor back when no other auto_cursor panel remains open.
+---@field toolbar? boolean|string|DtUiPanelToolbarOptions Opt-in Mod Toolbar button: pass `true` (uses panel title), a short label string, or `{ label = "..." }`. Toolbar stays completely hidden when no mod registers an item.
 
 ---@class DtTimerOptions
 ---@field sim? boolean When true, counts simulation time (pauses in menus and gameplay pause); defaults to false (real session time)
@@ -147,16 +156,24 @@ function dt_events.on_frame(callback) end
 ---@return integer handle
 function dt_events.on_tick(callback) end
 
----Subscribe to a game lifecycle event:
----`"menu_enter"`, `"game_enter"`, `"pause_enter"`, `"pause_exit"`, `"state_change"` (`fn(new_state, prev_state)`),
----`"focus_lost"`, or `"focus_gained"`.
+---Subscribe to a game lifecycle event or custom mod event:
+---Built-in lifecycle events: `"loading_enter"`, `"loading_exit"`, `"menu_enter"`, `"game_enter"`, `"pause_enter"`, `"pause_exit"`, `"state_change"` (`fn(new_state, prev_state)`), `"focus_lost"`, `"focus_gained"`.
+---Custom events: any 1..64 char name matching `[A-Za-z0-9_.:-]` (e.g. `"economy:payout"`), emitted via `dt.events.emit(name, payload)`.
 ---Returns a handle ID that can be passed to `dt.events.off(id)`.
----@param event DtLifecycleEvent
+---@param event DtLifecycleEvent|string
 ---@param callback fun(...: any)
 ---@return integer handle
 function dt_events.on(event, callback) end
 
----Unsubscribe a callback, timer, or hotkey registered by this mod (`on_frame`, `on_tick`, `on`, `after`, `every`, `on_hotkey`).
+---Emit a custom mod event to all subscribed `dt.events.on(name, fn)` listeners across mods.
+---Reserved lifecycle event names cannot be emitted. `payload` (optional) must be JSON-serializable and is deep-copied per listener for isolation.
+---Returns the number of listeners notified.
+---@param name string
+---@param payload? any
+---@return integer notified_count
+function dt_events.emit(name, payload) end
+
+---Unsubscribe a callback, timer, hotkey, or standalone toolbar button registered by this mod (`on_frame`, `on_tick`, `on`, `after`, `every`, `on_hotkey`, `toolbar_button`).
 ---Returns true if the handle existed and belonged to this mod.
 ---@param handle integer
 ---@return boolean removed
@@ -277,21 +294,82 @@ function dt_ui.is_cursor_mode() end
 ---@param enabled boolean
 function dt_ui.set_cursor_mode(enabled) end
 
+---Show a non-intrusive toast notification at the top-center of the screen (alias for `dt.notify`).
+---Rate-limited per mod (burst 6, 2/sec refill) with up to 6 active toasts.
+---@param message string
+---@param kind? DtNotifyKind Notification style (`"info"` default, `"ok"`, `"warn"`, `"error"`)
+---@param duration? number Display duration in seconds (default 3.0, clamped 0.5..15.0)
+---@return boolean queued
+function dt_ui.notify(message, kind, duration) end
+
+---Register a standalone button in the opt-in Mod Toolbar (which stays completely hidden when no mod adds an item).
+---Returns a handle ID removable via `dt.ui.remove_toolbar_button(id)` or `dt.events.off(id)`.
+---@param id string Unique button identifier within this mod
+---@param label string Short button label
+---@param callback fun() Invoked when clicked in-game
+---@param options? { show_in?: DtUiScope }
+---@return integer handle
+function dt_ui.toolbar_button(id, label, callback, options) end
+
+---Remove a standalone toolbar button previously registered by this mod via `dt.ui.toolbar_button`.
+---@param id_or_handle string|integer Button ID string or numeric handle
+---@return boolean removed
+function dt_ui.remove_toolbar_button(id_or_handle) end
+
+---@class DtStorageApi
+local dt_storage = {}
+
+---Read a saved value from this mod's sandboxed JSON store (`modloader/mod-data/<mod_id>.json`).
+---Returns `default` (or `nil`) if `key` is not stored.
+---@param key string
+---@param default? any
+---@return any
+function dt_storage.get(key, default) end
+
+---Store a JSON-serializable value (boolean, number, string, or nested table) under `key` for this mod.
+---Passing `nil` deletes the key. Changes auto-save atomically (debounced 0.5s and flushed on shutdown).
+---Rejects functions, userdata, NaN/Inf, depth > 8, and total store size > 64 KiB.
+---@param key string
+---@param value any
+---@return boolean ok
+function dt_storage.set(key, value) end
+
+---Delete a single key from this mod's sandboxed storage.
+---@param key string
+---@return boolean removed
+function dt_storage.delete(key) end
+
+---Clear all stored keys for this mod.
+function dt_storage.clear() end
+
+---Immediately flush pending storage changes to disk (`modloader/mod-data/<mod_id>.json`).
+---@return boolean ok
+function dt_storage.save() end
+
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.6")
+---@field api_version string ModLoader script API version (e.g. "0.8.7-dev1")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers
----@field events DtEventsApi Frame, simulation tick, lifecycle event, and timer hooks
+---@field storage DtStorageApi Sandboxed per-mod persistent JSON storage
+---@field events DtEventsApi Frame, simulation tick, lifecycle/custom event bus, and timer hooks
 ---@field time DtTimeApi Session and simulation elapsed clocks
 ---@field input DtInputApi Safe gameplay action/axis queries and standalone hotkeys
----@field ui DtUiApi Native in-game Dear ImGui panel & HUD API
+---@field ui DtUiApi Native in-game Dear ImGui panel, HUD, toast, and toolbar API
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"in_game_ui"|"frame_events"|"tick_events"|"input_api"|"vehicle_api"|"world_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"vehicle_api"|"world_api"|string
 ---@return boolean
 function dt.has(capability) end
+
+---Show a non-intrusive toast notification at the top-center of the screen.
+---Requires capability `"hud_api"` (same hook as `"in_game_ui"`).
+---@param message string
+---@param kind? DtNotifyKind Notification style (`"info"` default, `"ok"`, `"warn"`, `"error"`)
+---@param duration? number Display duration in seconds (default 3.0, clamped 0.5..15.0)
+---@return boolean queued
+function dt.notify(message, kind, duration) end
 
 ---Write an informational message to the ModLoader log attributed to this mod.
 ---@param message string
