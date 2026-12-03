@@ -4,7 +4,7 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 
 ## Design Principles
 
-1. **Modder-friendly ergonomics**: mods express intent through small, readable Lua 5.4 scripts (`dt.on_resource`, `dt.toml.*`, and later `dt.ui.*`, `dt.events.*`, `dt.vehicle.*`) instead of raw memory patches.
+1. **Simple by default, powerful when needed (Progressive Disclosure)**: common mods should take 5–15 lines of clean, readable Lua with sensible defaults (e.g. `dt.toml.mul`, `dt.notify("Turbo ON!")`, `dt.storage.get/set`, anchored HUDs, `show_in = "gameplay"`), while optional tables and low-level hooks (`on_tick`, `dt.events.emit`, custom coordinates, vehicle/world APIs) unlock advanced mods without complicating basic scripts.
 2. **Conflict-free composition**: multiple mods can patch different fields of the same game TOML file without replacing the whole file. Load order is deterministic: lower-priority mods run first and `#1` (highest priority) runs last so it always wins conflicts.
 3. **Fail-closed safety & capability gating**: every game-engine hook checks either the exact executable hash or validated AOB byte signatures. Scripts query `dt.has("<capability>")` before using optional engine features so mods degrade cleanly across game updates.
 4. **Error isolation & sandboxing**: Lua runs inside a restricted VM with no OS/filesystem/dynamic-library access, bounded memory (8 MiB), and per-call VM instruction limits. One broken mod cannot crash Dirt Town or prevent other mods from running.
@@ -60,20 +60,45 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
   - `dt.ui.is_cursor_mode()`, `dt.ui.set_cursor_mode(enabled)` — read/toggle in-game UI cursor mode.
   - `dt.ui.panel(..., { show_in = "gameplay"|"menu"|"all", hotkey = "F9", auto_cursor = true })` — context-scoped panels (default `"gameplay"` so Main Menu stays clean), per-panel toggle shortcuts, and automatic cursor lock/unlock lifecycle.
 
-### Phase 4 — v0.9.0: Gameplay, Vehicles & World SDK
-- **Planned capabilities**: `vehicle_api`, `world_api`, `camera_api`.
-- **Planned UI & Scripting enhancements (tracked in Trello *Ideas*)**:
-  - **Opt-in Mod Toolbar**: a compact ModLoader toolbar that stays **completely hidden when empty**, allowing mods to explicitly register an icon/button entry (e.g. `dt.ui.toolbar_button(...)`) to open or toggle their panel/tool without forcing every panel to appear in it.
-  - **Sandboxed Per-Mod Persistence (`dt.storage`)**: safe key/value persistence scoped strictly to `modloader/mod-data/<mod_id>.json` with size limits so mod settings survive restarts.
-  - **Inter-Mod Custom Event Bus (`dt.events.emit`)**: decoupled mod-to-mod messaging (`dt.events.emit("mymod:...", payload)`) separating headless logic mods from optional UI panels/toolbars.
+### Phase 4 — v0.8.7: Mod Ecosystem, Persistence, Simple HUD & Preflight Validation
+- **Planned capabilities**: `storage`, `hud_api`.
+- **Goal**: give both beginner and advanced mod authors a rock-solid application layer with zero risky new engine hooks:
+  - **Sandboxed per-mod persistence (`dt.storage`)**: `dt.storage.get(key, default)`, `dt.storage.set(key, value)` (auto-saved with debounce to `modloader/mod-data/<mod_id>.json`, 64 KiB cap, safe primitive/array types only) so settings survive restarts.
+  - **Inter-mod Custom Event Bus (`dt.events.emit`)**: decoupled messaging (`dt.events.emit("mymod:event", payload)` + `dt.events.on("mymod:event", fn)`) separating headless logic mods from optional UI panels/toolbars.
+  - **Simple HUD API & Notifications (`dt.notify`, `anchor`)**:
+    - Screen-edge anchoring (`anchor = "top_left" | "top_center" | "top_right" | "bottom_left" | "bottom_center" | "bottom_right"` with optional `offset_x`/`offset_y`) so HUD widgets work cleanly on every resolution and UI scale without pixel math.
+    - One-line native-styled toast notifications: `dt.notify(text [, kind, seconds])` with queue and rate limiting (usable by headless mods too).
+  - **Opt-in Mod Toolbar**: a compact in-game toolbar that stays **completely hidden when empty**, allowing mods to explicitly register an icon/button entry (e.g. `dt.ui.toolbar_button(...)` or `toolbar` option on `dt.ui.panel`) to open/toggle their panel.
+  - **Data-driven preflight validator**: catches invalid `machines/*.toml` and `[[mission.task]]` fields in `--check-mods`, `--install-mod`, and the in-game **MODS** panel before launch (informed by game validators `0x000173F0`, `0x007CFDC0`, `0x000FACA0`).
+  - **Direct `.zip` mod loading**: players can drop mod `.zip` archives straight into `mods/` alongside folders, with Zip-Slip/zip-bomb validation and a hashed runtime cache under `modloader/.runtime/zip-cache/` for Dynamic Overlay + SHA-256 verification.
+
+### Phase 5 — v0.8.8: World, Camera & Map / Minimap API
+- **Planned capabilities**: `world_api`, `camera_api`, `map_api`.
 - **Reverse engineering targets**:
-  - Machine class registry & safe spawn pipeline (validating lifecycle and rollback).
-  - Read/write wrappers for active Jolt `VehicleController` / engine / transmission state.
-  - Editor / mission / world command dispatcher contracts.
-- **Planned API**:
-  - `dt.vehicle.list()`, `dt.vehicle.active()`, `dt.vehicle.spawn(class_name, pos)`
-  - `dt.world.time()`, `dt.world.camera()`, `dt.world.notify(text)`
-  - Full versioned SDK release (`DirtTown-ModLoader-SDK-v0.9.0.zip`) with LuaLS type stubs and multi-mod examples.
+  - World/session time, camera transform/FOV/mode (`0x00C61690`, `0x002C3270`), and retail availability of editor command dispatch (`0x0030BD30`).
+  - Map & minimap state (`player.map`, `player.minimap`, `player.grid`), terrain bounds/height query, and safe marker/waypoint rendering.
+- **Planned simple Lua API**:
+  - `dt.world.time()`, `dt.world.height_at(x, z)`
+  - `dt.camera.get()` (returns `{ pos, dir, fov, mode }`)
+  - `dt.map.is_open()`, `dt.map.minimap_visible()`, `dt.map.bounds()`, `dt.map.set_marker(id, { x, z, label, color })`, `dt.map.remove_marker(id)`
+
+### Phase 6 — v0.8.9: Vehicles & Jolt Physics SDK
+- **Planned capabilities**: `vehicle_api`.
+- **Reverse engineering targets**:
+  - Machine class registry (`0x00A3AC50`) and safe `spawn` pipeline (`0x00A77150`) with lifecycle validation and rollback.
+  - Safe read/write wrappers for active Jolt `VehicleController`, `Engine`, `Transmission`, speed, position, and attachments.
+- **Planned simple Lua API**:
+  - `dt.vehicle.list()` — active machines (`{ id, class, pos, speed, ... }`)
+  - `dt.vehicle.active()` — player's current vehicle telemetry and safe runtime parameter tuning
+  - `dt.vehicle.spawn(class_name, pos)` — validated spawn on the safe simulation thread point
+
+### Phase 7 — v0.9.0: Contract Freeze & Full Modding SDK Release
+- Freeze versioned API contract across all capabilities (`logging` through `vehicle_api`).
+- Ship beginner-friendly "5-minute quickstart" docs, 10-line starter recipes, multi-mod examples (headless logic + HUD/Toolbar via `dt.storage` and `dt.events.emit`), complete LuaLS stubs, and E2E verification across `DirtTown-ModLoader-v0.9.0-win64.zip`, `DirtTown-ModLoader-SDK-v0.9.0.zip`, and `DirtTown-ModLoader-SDK-Examples-v0.9.0.zip`.
+
+### Post-0.9.0 (`v0.9.x` / `v1.0+`): Native Plugin SDK & Long-Term Extensions
+- **Native C/C++ Plugin DLLs (`v0.9.x`, opt-in)**: once the `v0.9.0` API surface stabilizes, expose a versioned C ABI header (`dt_plugin_api.h` — `dt_plugin_init(const DtPluginApiV1*)` / `dt_plugin_shutdown()`) so advanced mods can load external `.dll` plugins (`mods/<ModName>/plugins/*.dll`) for CPU-heavy work or hardware/network integrations. Disabled by default (`allow_native_plugins = false` in `modloader/config.toml`), flagged clearly as `[NATIVE DLL]` in CLI and **MODS**, SHA-256 verified, and wrapped in SEH fault isolation.
+- **Long-term ideas (tracked in Trello *Ideas*)**: additive content addons beyond file overrides, offline `.save` inspection CLI, and ongoing AOB/IAT maintenance for future game patches and full release.
 
 ---
 
@@ -84,9 +109,13 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 | `logging` | `v0.8.4` | `dt.log`, `dt.warn`, `dt.error` attributed to the calling mod |
 | `resource_patch` | `v0.8.4` | `dt.on_resource(pattern, fn)` byte/text patching in Dynamic Overlay |
 | `toml_patch` | `v0.8.4` | `dt.toml.get / set / mul / add` comment-preserving TOML patching |
-| `in_game_ui` | `v0.8.5` | Native Dear ImGui panels and HUD widgets in menus and gameplay |
-| `frame_events` | `v0.8.5` | `dt.events.on_frame(frame)` on the render thread |
+| `in_game_ui` | `v0.8.5` | Native Dear ImGui panels, HUD widgets, hotkeys, `show_in`, and cursor mode |
+| `frame_events` | `v0.8.5` | `dt.events.on_frame(frame)`, lifecycle events, timers, and `dt.time.*` |
 | `tick_events` | `v0.8.6` | `dt.events.on_tick(dt, tick)` on live fixed-timestep gameplay ticks |
-| `input_api` | `v0.8.6` | `dt.input.is_down / just_pressed / axis / is_captured` across all bound devices |
-| `vehicle_api` | `v0.9.0` (planned) | Runtime vehicle inspection, tuning, and spawning |
-| `world_api` | `v0.9.0` (planned) | World state, camera, and notifications |
+| `input_api` | `v0.8.6` | `dt.input.is_down / just_pressed / axis / is_captured` and standalone `on_hotkey` |
+| `storage` | `v0.8.7` (planned) | Sandboxed per-mod JSON persistence (`dt.storage.get / set`) |
+| `hud_api` | `v0.8.7` (planned) | Anchored HUD helpers, `dt.notify(...)` toasts, and opt-in Mod Toolbar |
+| `world_api` | `v0.8.8` (planned) | World time and terrain queries (`dt.world.*`) |
+| `camera_api` | `v0.8.8` (planned) | Camera transform, FOV, and mode queries (`dt.camera.*`) |
+| `map_api` | `v0.8.8` (planned) | Map/minimap state, bounds, and custom mod markers (`dt.map.*`) |
+| `vehicle_api` | `v0.8.9` (planned) | Runtime vehicle inspection, tuning, and safe spawning (`dt.vehicle.*`) |
