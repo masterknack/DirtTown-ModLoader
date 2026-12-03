@@ -9,7 +9,7 @@ build/
 dist/
 
 # Reverse-engineering notes, experiments, databases, and temporary files
-docs/
+/docs/
 experimental/
 tools/
 *.i64
