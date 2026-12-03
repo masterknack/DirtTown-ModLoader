@@ -40,6 +40,8 @@ bool g_mod_data_valid = false;
 bool g_panel_open = false;
 bool g_native_menu_requested = false;
 std::atomic<bool> g_native_menu_active{false};
+std::atomic<bool> g_frame_hook_active{false};
+std::atomic<bool> g_in_game_ui_active{false};
 std::atomic<unsigned long long> g_mod_list_presses{0};
 int g_panel_tab = 0;
 int g_status_filter = 0;
@@ -63,6 +65,9 @@ std::atomic<unsigned long long> g_mod_resource_open_calls{0};
 std::atomic<bool> g_resource_status_dirty{false};
 HANDLE g_resource_status_event = nullptr;
 ResourceOpenFunction g_original_resource_open = nullptr;
+GameMalloc g_resolved_game_malloc = nullptr;
+GameFree g_resolved_game_free = nullptr;
+std::string g_resource_resolve_method = "none";
 UcrtCommonVfprintfFunction g_original_common_vfprintf = nullptr;
 
 void log_line(const char* level, const char* format, ...) {
@@ -82,7 +87,16 @@ void log_line(const char* level, const char* format, ...) {
     if (line_length < 0) return;
     OutputDebugStringA(line);
 
-    if (!g_log_path.empty()) {
+    bool wrote_stream = false;
+    if (!g_runtime_directory.empty() && !g_session_id.empty()) {
+        const char* stream_level = "DEBUG";
+        if (level && std::strcmp(level, "ERROR") == 0) stream_level = "ERROR";
+        else if (level && std::strcmp(level, "WARN") == 0) stream_level = "WARN";
+        emit_lua_log(stream_level, "dt_hook", message);
+        wrote_stream = true;
+    }
+
+    if (!wrote_stream && !g_log_path.empty()) {
         HANDLE file = CreateFileW(g_log_path.c_str(), FILE_APPEND_DATA,
             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
             FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -90,6 +104,194 @@ void log_line(const char* level, const char* format, ...) {
             DWORD written = 0;
             WriteFile(file, line, static_cast<DWORD>(line_length), &written, nullptr);
             CloseHandle(file);
+        }
+    }
+}
+
+namespace {
+
+struct LuaLogBucket {
+    double tokens = 32.0;
+    ULONGLONG last_refill_ms = 0;
+    ULONGLONG last_warn_ms = 0;
+    unsigned int suppressed = 0;
+};
+
+constexpr double kLuaLogBurst = 32.0;
+constexpr double kLuaLogRatePerSec = 10.0;
+constexpr ULONGLONG kLuaLogWarnCooldownMs = 5000;
+constexpr size_t kLuaLogMaxSessionBytes = 512 * 1024;
+constexpr size_t kLuaLogMaxModIdChars = 64;
+constexpr size_t kLuaLogMaxMessageChars = 1024;
+
+std::mutex g_lua_log_mutex;
+std::unordered_map<std::string, LuaLogBucket> g_lua_log_buckets;
+size_t g_lua_log_bytes_written = 0;
+bool g_lua_log_cap_warned = false;
+
+std::string sanitize_lua_log_text(const std::string& input, size_t max_chars) {
+    std::string out;
+    out.reserve(std::min(input.size(), max_chars));
+    for (unsigned char ch : input) {
+        if (out.size() >= max_chars) break;
+        if (ch == '\r' || ch == '\n' || ch == '\t') {
+            out.push_back(' ');
+        } else if (ch >= 0x20) {
+            out.push_back(static_cast<char>(ch));
+        }
+    }
+    return out;
+}
+
+bool append_lua_log_row_locked(const char* level, const std::string& mod_id, const std::string& message) {
+    if (g_runtime_directory.empty() || g_session_id.empty()) return false;
+    const std::string row = g_session_id + "\t" + level + "\t" +
+        encode_hex(mod_id) + "\t" + encode_hex(message) + "\n";
+    if (g_lua_log_bytes_written + row.size() > kLuaLogMaxSessionBytes) {
+        if (!g_lua_log_cap_warned) {
+            g_lua_log_cap_warned = true;
+            const std::string cap_row = g_session_id + "\tWARN\t" +
+                encode_hex("lua") + "\t" +
+                encode_hex("Lua CLI log session size limit reached (512 KiB); further entries suppressed") + "\n";
+            const std::wstring path = lua_log_path();
+            HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file != INVALID_HANDLE_VALUE) {
+                DWORD written = 0;
+                WriteFile(file, cap_row.data(), static_cast<DWORD>(cap_row.size()), &written, nullptr);
+                CloseHandle(file);
+            }
+        }
+        return true;
+    }
+
+    const std::wstring path = lua_log_path();
+    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const BOOL ok = WriteFile(file, row.data(), static_cast<DWORD>(row.size()), &written, nullptr);
+    CloseHandle(file);
+    if (!ok || written != row.size()) return false;
+    g_lua_log_bytes_written += written;
+    return true;
+}
+
+} // namespace
+
+std::wstring lua_log_path() {
+    if (g_runtime_directory.empty()) return {};
+    return g_runtime_directory + L"\\lua-log." + std::to_wstring(GetCurrentProcessId()) + L".tsv";
+}
+
+void reset_lua_log_state() {
+    std::lock_guard<std::mutex> guard(g_lua_log_mutex);
+    g_lua_log_buckets.clear();
+    g_lua_log_bytes_written = 0;
+    g_lua_log_cap_warned = false;
+}
+
+void emit_lua_log(const char* level, const std::string& mod_id, const std::string& message) {
+    const char* safe_level = "INFO";
+    if (level && std::strcmp(level, "DEBUG") == 0) safe_level = "DEBUG";
+    else if (level && std::strcmp(level, "WARN") == 0) safe_level = "WARN";
+    else if (level && std::strcmp(level, "ERROR") == 0) safe_level = "ERROR";
+
+    std::string clean_mod = sanitize_lua_log_text(mod_id, kLuaLogMaxModIdChars);
+    if (clean_mod.empty()) clean_mod = "lua";
+    const std::string clean_msg = sanitize_lua_log_text(message, kLuaLogMaxMessageChars);
+
+    const bool bypass_throttle = (clean_mod == "dt_hook");
+    bool emit_now = true;
+    bool emit_throttle_warning = false;
+    bool wrote_stream = false;
+    {
+        std::lock_guard<std::mutex> guard(g_lua_log_mutex);
+        if (!bypass_throttle) {
+            const ULONGLONG now_ms = GetTickCount64();
+            LuaLogBucket& bucket = g_lua_log_buckets[clean_mod];
+            if (bucket.last_refill_ms == 0) {
+                bucket.last_refill_ms = now_ms;
+                bucket.tokens = kLuaLogBurst;
+            } else if (now_ms > bucket.last_refill_ms) {
+                const double elapsed_sec = static_cast<double>(now_ms - bucket.last_refill_ms) / 1000.0;
+                bucket.tokens = std::min(kLuaLogBurst, bucket.tokens + elapsed_sec * kLuaLogRatePerSec);
+                bucket.last_refill_ms = now_ms;
+            }
+
+            if (bucket.tokens >= 1.0) {
+                bucket.tokens -= 1.0;
+            } else {
+                emit_now = false;
+                ++bucket.suppressed;
+                if (bucket.last_warn_ms == 0 || (now_ms - bucket.last_warn_ms) >= kLuaLogWarnCooldownMs) {
+                    bucket.last_warn_ms = now_ms;
+                    emit_throttle_warning = true;
+                }
+            }
+        }
+
+        if (emit_now) {
+            wrote_stream = append_lua_log_row_locked(safe_level, clean_mod, clean_msg);
+        } else if (emit_throttle_warning) {
+            wrote_stream = append_lua_log_row_locked(
+                "WARN", clean_mod,
+                "Log rate-limited for this mod (further rapid messages suppressed)");
+        }
+    }
+
+    if (emit_now) {
+        if (!bypass_throttle) {
+            char dbg[700]{};
+            if (_snprintf_s(dbg, sizeof(dbg), _TRUNCATE, "[%s] [%s] %s\r\n",
+                            safe_level, clean_mod.c_str(), clean_msg.c_str()) > 0) {
+                OutputDebugStringA(dbg);
+            }
+        }
+        if (!wrote_stream && !g_log_path.empty()) {
+            SYSTEMTIME now{};
+            GetLocalTime(&now);
+            char fallback[700]{};
+            const int n = _snprintf_s(fallback, sizeof(fallback), _TRUNCATE,
+                "%02u:%02u:%02u [%s] [%s] %s\r\n",
+                now.wHour, now.wMinute, now.wSecond, safe_level, clean_mod.c_str(), clean_msg.c_str());
+            if (n > 0) {
+                HANDLE file = CreateFileW(g_log_path.c_str(), FILE_APPEND_DATA,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (file != INVALID_HANDLE_VALUE) {
+                    DWORD written = 0;
+                    WriteFile(file, fallback, static_cast<DWORD>(n), &written, nullptr);
+                    CloseHandle(file);
+                }
+            }
+        }
+    } else if (emit_throttle_warning) {
+        char dbg[256]{};
+        if (_snprintf_s(dbg, sizeof(dbg), _TRUNCATE,
+                        "[WARN] [lua:%s] Log rate-limited for this mod\r\n",
+                        clean_mod.c_str()) > 0) {
+            OutputDebugStringA(dbg);
+        }
+        if (!wrote_stream && !g_log_path.empty()) {
+            SYSTEMTIME now{};
+            GetLocalTime(&now);
+            char fallback[300]{};
+            const int n = _snprintf_s(fallback, sizeof(fallback), _TRUNCATE,
+                "%02u:%02u:%02u [WARN] [lua:%s] Log rate-limited for this mod (further rapid messages suppressed)\r\n",
+                now.wHour, now.wMinute, now.wSecond, clean_mod.c_str());
+            if (n > 0) {
+                HANDLE file = CreateFileW(g_log_path.c_str(), FILE_APPEND_DATA,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (file != INVALID_HANDLE_VALUE) {
+                    DWORD written = 0;
+                    WriteFile(file, fallback, static_cast<DWORD>(n), &written, nullptr);
+                    CloseHandle(file);
+                }
+            }
         }
     }
 }

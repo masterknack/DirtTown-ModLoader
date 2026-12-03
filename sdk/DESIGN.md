@@ -14,7 +14,7 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 
 ## Roadmap by Milestone
 
-### Phase 1 — v0.8.4 (Current): Lua 5.4 Runtime & Resource Patching
+### Phase 1 — v0.8.4: Lua 5.4 Runtime & Resource Patching
 - **Capabilities**: `resource_patch`, `toml_patch`, `logging`.
 - **Execution point**: DIGP resource open hook (`dt_hook.dll`, Dynamic Overlay mode).
 - **Mod layout**:
@@ -34,14 +34,17 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
   - Active scripts are hashed (`SHA-256`) by the launcher before Steam starts, written to `modloader/.runtime/active-mods.tsv` (`SCRIPT` rows), and re-verified inside `dt_hook.dll` before loading.
   - Blocked globals: `io`, `os`, `package`, `debug`, `dofile`, `loadfile`, `load`.
 
-### Phase 2 — v0.8.5: Pattern Scanning & In-Game UI / Frame Hooks
-- **Planned capabilities**: `in_game_ui`, `frame_events`, `mod_config_ui`.
-- **Reverse engineering targets**:
-  - Replace static UI RVAs with AOB byte-pattern scanning + prologue validation.
-  - Locate the in-game HUD / Dear ImGui frame hook (currently only the main menu row is hooked).
-- **Planned API**:
-  - `dt.ui.panel(id, title, draw_fn)` — declarative mod panels/settings widgets using Dirt Town's native Dear ImGui style.
-  - `dt.events.on_frame(fn)` — per-frame UI callback on the render thread.
+### Phase 2 — v0.8.5 (Current): Pattern Scanning & In-Game UI / Frame Hooks
+- **Capabilities**: `in_game_ui`, `frame_events`.
+- **Resilience across game builds**:
+  - PE64 `.text` AOB byte-pattern scanning (fail-closed unless exactly 1 unique match) + PE64 Import Address Table (IAT) resolution for `malloc`/`free`, in both `dt_hook.dll` and the Python pre-launch probe (`src/loader/pe_scan.py`).
+  - Independent degradation: Dynamic Overlay + Lua 5.4 remain active on compatible AOB builds even if custom UI signatures change.
+- **Render loop hook**:
+  - Hooks `ImGui::Render()` (located via unique AOB signature) so Lua callbacks and panels execute once per frame in both menus and gameplay across D3D12/Vulkan/OpenGL.
+- **API**:
+  - `dt.ui.panel(id, title, draw_fn, opts)` — declarative native-styled panels & HUD widgets (`ui.header`, `ui.text`, `ui.button`, `ui.checkbox`, `ui.slider`, `ui.progress`, `ui.separator`, `ui.same_line`, `ui.spacer`), toggled globally via `Ctrl+F11` or **MODS → Diagnostics**.
+  - `dt.ui.set_open(id, open)`, `dt.ui.is_open(id)`, `dt.ui.is_visible()`, `dt.ui.set_visible(bool)`.
+  - `dt.events.on_frame(fn)` — per-frame callback receiving `{ dt, frame, width, height, in_menu }` with a 250k instruction cap and 3-error automatic circuit breaker.
 
 ### Phase 3 — v0.8.6: Simulation Tick & Input Layer
 - **Planned capabilities**: `tick_events`, `input_api`.
@@ -72,7 +75,8 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 | `logging` | `v0.8.4` | `dt.log`, `dt.warn`, `dt.error` attributed to the calling mod |
 | `resource_patch` | `v0.8.4` | `dt.on_resource(pattern, fn)` byte/text patching in Dynamic Overlay |
 | `toml_patch` | `v0.8.4` | `dt.toml.get / set / mul / add` comment-preserving TOML patching |
-| `in_game_ui` | `v0.8.5` (planned) | Native Dear ImGui panels and HUD widgets during gameplay |
+| `in_game_ui` | `v0.8.5` | Native Dear ImGui panels and HUD widgets in menus and gameplay |
+| `frame_events` | `v0.8.5` | `dt.events.on_frame(frame)` on the render thread |
 | `tick_events` | `v0.8.6` (planned) | `dt.events.on_tick(dt)` on simulation thread |
 | `input_api` | `v0.8.6` (planned) | Safe action/hotkey queries |
 | `vehicle_api` | `v0.9.0` (planned) | Runtime vehicle inspection, tuning, and spawning |

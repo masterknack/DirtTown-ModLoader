@@ -23,22 +23,22 @@ function Invoke-Native {
 
 $versionMatch = [regex]::Match(
     (Get-Content -Raw (Join-Path $repoRoot 'src\loader\config.py')),
-    "(?m)^VERSION\s*=\s*'(?<version>\d+\.\d+\.\d+)'"
+    "(?m)^VERSION\s*=\s*'(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)'"
 )
 if (-not $versionMatch.Success) { throw 'Could not read VERSION from src/loader/config.py.' }
 $version = $versionMatch.Groups['version'].Value
 
 $hookVersionMatch = [regex]::Match(
     (Get-Content -Raw (Join-Path $repoRoot 'src\hook\state.hpp')),
-    '(?m)^#define\s+MODLOADER_VERSION\s+"(?<version>\d+\.\d+\.\d+)"'
+    '(?m)^#define\s+MODLOADER_VERSION\s+"(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)"'
 )
 if (-not $hookVersionMatch.Success -or $hookVersionMatch.Groups['version'].Value -ne $version) {
     throw "VERSION in src/loader/config.py ($version) and MODLOADER_VERSION in src/hook/state.hpp must match."
 }
 
 if ($Tag) {
-    if ($Tag -notmatch '^v(?<version>\d+\.\d+\.\d+)$') {
-        throw "Invalid release tag '$Tag'; expected vX.Y.Z."
+    if ($Tag -notmatch '^v(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+        throw "Invalid release tag '$Tag'; expected vX.Y.Z or vX.Y.Z-prerelease."
     }
     if ($Matches.version -ne $version) {
         throw "Tag $Tag does not match source version $version."
@@ -160,6 +160,7 @@ try {
 
     $hookLibSources = @(
         (Join-Path $hookSrcRoot 'metadata.cpp'),
+        (Join-Path $hookSrcRoot 'scanner.cpp'),
         (Join-Path $hookSrcRoot 'script_host.cpp'),
         (Join-Path $hookSrcRoot 'resource_hook.cpp'),
         (Join-Path $hookSrcRoot 'parser_hook.cpp'),

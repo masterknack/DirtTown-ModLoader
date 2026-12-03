@@ -1,0 +1,210 @@
+"""Offline PE64 AOB signature and IAT compatibility probe for dirttown.exe."""
+from __future__ import annotations
+
+import hashlib
+import struct
+from pathlib import Path
+
+from .config import SUPPORTED_HOOK_GAME_SHA256
+
+# Must stay synchronized with kResourceOpenAobPattern in src/hook/scanner.cpp.
+RESOURCE_OPEN_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 '
+    '48 81 EC 28 04 00 00 '
+    '48 89 D6 48 8D 54 24 70 49 89 CD '
+    'C6 84 24 80 00 00 00 00 '
+    '48 8D AC 24 80 00 00 00 '
+    '48 C7 44 24 78 00 00 00 00 '
+    '48 89 6C 24 70 '
+    'E8 ?? ?? ?? ?? '
+    '89 C3 84 C0 74 ?? '
+    'E8 ?? ?? ?? ?? '
+    '49 89 F0 48 8D 54 24 70 48 89 C1 '
+    'E8 ?? ?? ?? ??'
+)
+
+VERIFIED_RESOURCE_OPEN_RVA = 0x00D1B030
+
+
+def parse_aob_pattern(pattern_text: str) -> list[int | None]:
+    tokens = pattern_text.split()
+    if not tokens:
+        raise ValueError('Empty AOB pattern')
+    parsed: list[int | None] = []
+    for token in tokens:
+        if token in {'?', '??'}:
+            parsed.append(None)
+        elif len(token) == 2:
+            parsed.append(int(token, 16))
+        else:
+            raise ValueError(f'Invalid AOB token: {token!r}')
+    if all(item is None for item in parsed):
+        raise ValueError('AOB pattern must contain at least one concrete byte')
+    return parsed
+
+
+def scan_unique_aob(data: bytes, pattern: list[int | None]) -> tuple[int | None, int]:
+    """Return (offset, match_count). Offset is populated only when match_count == 1."""
+    pat_len = len(pattern)
+    if pat_len == 0 or len(data) < pat_len:
+        return None, 0
+
+    best_start = best_len = 0
+    cur_start = cur_len = 0
+    for idx, val in enumerate(pattern):
+        if val is not None:
+            if cur_len == 0:
+                cur_start = idx
+            cur_len += 1
+            if cur_len > best_len:
+                best_start, best_len = cur_start, cur_len
+        else:
+            cur_len = 0
+    needle = bytes(pattern[best_start:best_start + best_len])
+
+    matches = 0
+    first_offset = None
+    pos = 0
+    limit = len(data) - pat_len
+    while True:
+        hit = data.find(needle, pos)
+        if hit == -1:
+            break
+        base = hit - best_start
+        if 0 <= base <= limit:
+            if all(p is None or data[base + k] == p for k, p in enumerate(pattern)):
+                if matches == 0:
+                    first_offset = base
+                matches += 1
+                if matches > 1:
+                    return None, matches
+        pos = hit + 1
+    return (first_offset if matches == 1 else None), matches
+
+
+def _parse_pe64(data: bytes):
+    if len(data) < 0x40 or data[:2] != b'MZ':
+        return None
+    pe_off = struct.unpack_from('<I', data, 0x3C)[0]
+    if pe_off + 24 > len(data) or data[pe_off:pe_off + 4] != b'PE\x00\x00':
+        return None
+    num_sections = struct.unpack_from('<H', data, pe_off + 6)[0]
+    opt_size = struct.unpack_from('<H', data, pe_off + 20)[0]
+    opt_off = pe_off + 24
+    if opt_off + opt_size > len(data) or opt_size < 128:
+        return None
+    magic = struct.unpack_from('<H', data, opt_off)[0]
+    if magic != 0x20B:  # PE32+
+        return None
+    num_rva = struct.unpack_from('<I', data, opt_off + 108)[0]
+    import_rva, import_size = (0, 0)
+    if num_rva >= 2 and opt_off + 128 <= len(data):
+        import_rva, import_size = struct.unpack_from('<II', data, opt_off + 120)
+
+    sec_table = opt_off + opt_size
+    if sec_table + num_sections * 40 > len(data):
+        return None
+    sections = []
+    for i in range(num_sections):
+        off = sec_table + i * 40
+        name = data[off:off + 8].split(b'\x00', 1)[0].decode('ascii', 'replace')
+        vsize, vaddr, rsize, rptr = struct.unpack_from('<IIII', data, off + 8)
+        sections.append((name, vaddr, vsize, rptr, rsize))
+    return sections, import_rva, import_size
+
+
+def _rva_to_file_offset(sections, rva: int, total_size: int) -> int | None:
+    for _name, vaddr, vsize, rptr, rsize in sections:
+        span = max(vsize, rsize)
+        if vaddr <= rva < vaddr + span:
+            file_off = rptr + (rva - vaddr)
+            if 0 <= file_off < total_size:
+                return file_off
+    return None
+
+
+def _pe64_imported_names(data: bytes, sections, import_rva: int) -> set[str]:
+    names: set[str] = set()
+    if import_rva == 0:
+        return names
+    desc_off = _rva_to_file_offset(sections, import_rva, len(data))
+    if desc_off is None:
+        return names
+    while desc_off + 20 <= len(data):
+        orig_first, _ts, _fwd, name_rva, first_thunk = struct.unpack_from('<IIIII', data, desc_off)
+        if orig_first == 0 and name_rva == 0 and first_thunk == 0:
+            break
+        ilt_rva = orig_first or first_thunk
+        ilt_off = _rva_to_file_offset(sections, ilt_rva, len(data))
+        if ilt_off is not None:
+            idx = 0
+            while ilt_off + (idx + 1) * 8 <= len(data):
+                entry = struct.unpack_from('<Q', data, ilt_off + idx * 8)[0]
+                if entry == 0:
+                    break
+                if (entry & (1 << 63)) == 0:
+                    hint_off = _rva_to_file_offset(sections, (entry & 0x7FFFFFFF) + 2, len(data))
+                    if hint_off is not None:
+                        end = data.find(b'\x00', hint_off, min(len(data), hint_off + 256))
+                        if end != -1:
+                            names.add(data[hint_off:end].decode('ascii', 'replace'))
+                idx += 1
+        desc_off += 20
+    return names
+
+
+def probe_game_executable(exe_path: Path | str) -> dict:
+    """Check whether dirttown.exe supports Dynamic Overlay (known hash or unique AOB + IAT)."""
+    exe_path = Path(exe_path)
+    result = {
+        'overlay_supported': False,
+        'native_menu_supported': False,
+        'method': 'unsupported',
+        'sha256': '',
+        'resource_open_rva': None,
+        'has_iat_allocator': False,
+    }
+    if exe_path.is_symlink() or not exe_path.is_file():
+        return result
+    try:
+        size = exe_path.stat().st_size
+        if size <= 0 or size > 256 * 1024 * 1024:
+            return result
+        data = exe_path.read_bytes()
+    except OSError:
+        return result
+    exe_hash = hashlib.sha256(data).hexdigest()
+    result['sha256'] = exe_hash
+    if exe_hash == SUPPORTED_HOOK_GAME_SHA256:
+        result['overlay_supported'] = True
+        result['native_menu_supported'] = True
+        result['method'] = 'verified-hash'
+        result['resource_open_rva'] = VERIFIED_RESOURCE_OPEN_RVA
+        result['has_iat_allocator'] = True
+        return result
+
+    parsed = _parse_pe64(data)
+    if parsed is None:
+        return result
+    sections, import_rva, _import_size = parsed
+    imports = _pe64_imported_names(data, sections, import_rva)
+    has_allocator = 'malloc' in imports and 'free' in imports
+    result['has_iat_allocator'] = has_allocator
+    if not has_allocator:
+        return result
+
+    text_section = next((sec for sec in sections if sec[0] == '.text'), None)
+    if text_section is None:
+        return result
+    _name, text_va, _text_vs, text_raw, text_rs = text_section
+    if text_raw + text_rs > len(data):
+        return result
+
+    pattern = parse_aob_pattern(RESOURCE_OPEN_AOB)
+    offset, count = scan_unique_aob(data[text_raw:text_raw + text_rs], pattern)
+    if count == 1 and offset is not None:
+        result['overlay_supported'] = True
+        result['native_menu_supported'] = False
+        result['method'] = 'aob-scan'
+        result['resource_open_rva'] = text_va + offset
+    return result

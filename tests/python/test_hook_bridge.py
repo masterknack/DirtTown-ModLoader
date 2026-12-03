@@ -744,6 +744,69 @@ class CatalogAndPendingConfigTests(unittest.TestCase):
             self.assertEqual(parsed_v6['catalog'][0]['scripts'], ['scripts/init.lua'])
             self.assertEqual(parsed_v6['scripts'], scripts)
 
+    def test_lua_log_stream_reads_incrementally_filters_session_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime_dir = Path(directory) / 'modloader' / '.runtime'
+            runtime_dir.mkdir(parents=True)
+            manifest = runtime_dir / hook_bridge.MANIFEST_NAME
+            manifest.write_text('placeholder', encoding='ascii')
+            status_path = runtime_dir / 'resource-api.4242.tsv'
+            session_id = '0123456789abcdef0123456789abcdef'
+            other_session = 'fedcba9876543210fedcba9876543210'
+            hex_text = lambda s: s.encode('utf-8').hex().upper()
+
+            log_stream = hook_bridge.lua_log_path(status_path, 4242)
+            self.assertEqual(log_stream, runtime_dir / 'lua-log.4242.tsv')
+
+            # Write valid rows, a wrong-session row, and an incomplete trailing row without newline.
+            log_stream.write_text(
+                f'{session_id}\tINFO\t{hex_text("lua-turbo-test")}\t{hex_text("LuaTurboTest initialized")}\n'
+                f'{other_session}\tERROR\t{hex_text("stale")}\t{hex_text("should be ignored")}\n'
+                f'{session_id}\tWARN\t{hex_text("lua-turbo-test")}\t{hex_text("Watch out")}',
+                encoding='ascii',
+            )
+            entries, offset = hook_bridge.read_lua_log_entries(log_stream, 0, session_id=session_id)
+            self.assertEqual(entries, [('INFO', 'lua-turbo-test', 'LuaTurboTest initialized')])
+            self.assertGreater(offset, 0)
+
+            # Complete the partial line and append ERROR, [lua] summary, and [dt_hook] DEBUG rows.
+            with log_stream.open('ab') as handle:
+                handle.write(
+                    f'\n{session_id}\tERROR\t{hex_text("ui-mod")}\t{hex_text("Panel failed")}\n'
+                    f'{session_id}\tINFO\t{hex_text("lua")}\t{hex_text("Lua 5.4 host ready")}\n'
+                    f'{session_id}\tDEBUG\t{hex_text("dt_hook")}\t{hex_text("parser hook active")}\n'.encode('ascii')
+                )
+            entries2, offset2 = hook_bridge.read_lua_log_entries(log_stream, offset, session_id=session_id)
+            self.assertEqual(entries2, [
+                ('WARN', 'lua-turbo-test', 'Watch out'),
+                ('ERROR', 'ui-mod', 'Panel failed'),
+                ('INFO', 'lua', 'Lua 5.4 host ready'),
+                ('DEBUG', 'dt_hook', 'parser hook active'),
+            ])
+            self.assertGreater(offset2, offset)
+
+            # ResourceApiWatcher forwards Lua and dt_hook entries with clean prefixes and tracks issues.
+            watcher = hook_bridge.ResourceApiWatcher(
+                status_path, 4242, session_id, 'a' * 64, {}, {},
+                expected_overlay_mode='DYNAMIC', expected_native_menu=True,
+            )
+            self.assertFalse(watcher.had_runtime_issues)
+            with self.assertLogs('modloader', level='DEBUG') as captured:
+                watcher._drain_lua_log()
+            joined = '\n'.join(captured.output)
+            self.assertIn('INFO:modloader:[lua:lua-turbo-test] LuaTurboTest initialized', joined)
+            self.assertIn('WARNING:modloader:[lua:lua-turbo-test] Watch out', joined)
+            self.assertIn('ERROR:modloader:[lua:ui-mod] Panel failed', joined)
+            self.assertIn('INFO:modloader:[lua] Lua 5.4 host ready', joined)
+            self.assertNotIn('[lua:lua]', joined)
+            self.assertIn('DEBUG:modloader:[dt_hook] parser hook active', joined)
+            self.assertNotIn('should be ignored', joined)
+            self.assertTrue(watcher.had_runtime_issues)
+
+            # remove_active_mods cleans up lua-log.<PID>.tsv.
+            hook_bridge.remove_active_mods(manifest)
+            self.assertFalse(log_stream.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

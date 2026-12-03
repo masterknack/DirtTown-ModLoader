@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "scanner.hpp"
 #include "script_host.hpp"
 
 using namespace dt_hook;
@@ -427,6 +428,182 @@ int main() {
         summary.registered_hooks != 3 || summary.patches_applied != 2 ||
         summary.runtime_errors < 4) return 79;
 
+    // --- v0.8.5 AOB scanner & PE section/IAT tests ---
+    std::vector<PatternByte> aob;
+    if (!parse_aob_pattern("41 57 ?? 89 ?? C3", aob) || aob.size() != 6 || !aob[2].wildcard) return 80;
+    const uint8_t sample_code[] = {0x90, 0x90, 0x41, 0x57, 0x12, 0x89, 0x34, 0xC3, 0x90};
+    size_t match_off = 0, match_cnt = 0;
+    if (!scan_unique_aob(sample_code, sizeof(sample_code), aob, match_off, &match_cnt) ||
+        match_off != 2 || match_cnt != 1) return 81;
+    const uint8_t dup_code[] = {0x41,0x57,0x01,0x89,0x02,0xC3, 0x41,0x57,0x03,0x89,0x04,0xC3};
+    if (scan_unique_aob(dup_code, sizeof(dup_code), aob, match_off, &match_cnt) || match_cnt != 2) return 82;
+    const uint8_t* self_text = nullptr;
+    size_t self_text_size = 0;
+    if (!find_pe_section(GetModuleHandleW(nullptr), ".text", self_text, self_text_size) ||
+        !self_text || self_text_size == 0) return 83;
+    if (!resolve_pe_iat_function(GetModuleHandleW(nullptr), "malloc") ||
+        !resolve_pe_iat_function(GetModuleHandleW(nullptr), "free")) return 84;
+
+    // --- v0.8.5 Lua dt.events.on_frame & dt.ui.* tests (mock draw bridge + circuit breaker) ---
+    script_host_shutdown();
+    g_frame_hook_active.store(true, std::memory_order_release);
+    g_in_game_ui_active.store(true, std::memory_order_release);
+
+    const std::string ui_mod_lua = R"LUA(
+        assert(dt.has("in_game_ui") and dt.has("frame_events"))
+        local frames = 0
+        local turbo = false
+        local boost = 1.0
+        local clicks = 0
+        local saved_ui = nil
+        dt.events.on_frame(function(f)
+            frames = frames + 1
+            assert(f.frame == frames and f.width == 1920 and f.height == 1080)
+        end)
+        dt.ui.panel("status", "Turbo HUD", function(ui)
+            saved_ui = ui
+            ui.header("Vehicle")
+            ui.text("Frames: " .. tostring(frames), "ok")
+            ui.separator()
+            local changed
+            turbo, changed = ui.checkbox("Turbo", turbo)
+            boost = ui.slider("Boost", boost, 1.0, 2.0, 0.25)
+            ui.progress(0.5, "Half")
+            if ui.button("Reset") then clicks = clicks + 1 end
+            ui.same_line(4)
+            ui.spacer(6)
+        end, { x = 30, y = 40, width = 300, open = true })
+        -- Crashing on_frame callback must be auto-disabled after 3 errors.
+        local bad_calls = 0
+        dt.events.on_frame(function()
+            bad_calls = bad_calls + 1
+            error("frame boom")
+        end)
+        -- Verify scoped UI helper cannot be called outside draw callback.
+        dt.events.on_frame(function()
+            if saved_ui then
+                local ok = pcall(function() saved_ui.text("illegal") end)
+                assert(not ok)
+                saved_ui = nil
+            end
+        end)
+    )LUA";
+    if (!script_host_load_source(L"ui-mod", L"UiMod", L"UiMod/scripts/ui.lua", ui_mod_lua, lua_err)) return 85;
+    if (script_host_panel_count() != 1) return 86;
+
+    struct MockUiState {
+        int begins = 0, ends = 0, texts = 0, headers = 0, buttons = 0, progress = 0, seps = 0, same_lines = 0, spacers = 0;
+        std::string last_title;
+        std::string last_text;
+    } mock_ui;
+    UiDrawBridge mock_bridge{};
+    mock_bridge.user = &mock_ui;
+    mock_bridge.begin_panel = [](void* u, const char*, const char* title, float, float, float, bool, bool*) -> bool {
+        auto* s = static_cast<MockUiState*>(u); ++s->begins; s->last_title = title; return true;
+    };
+    mock_bridge.end_panel = [](void* u) { ++static_cast<MockUiState*>(u)->ends; };
+    mock_bridge.text = [](void* u, const char* txt, uint32_t) {
+        auto* s = static_cast<MockUiState*>(u); ++s->texts; s->last_text = txt;
+    };
+    mock_bridge.header = [](void* u, const char*) { ++static_cast<MockUiState*>(u)->headers; };
+    mock_bridge.button = [](void* u, const char* lbl, bool) -> bool {
+        auto* s = static_cast<MockUiState*>(u); ++s->buttons;
+        return std::strstr(lbl, "+##") != nullptr || std::strstr(lbl, "[ ] Turbo") != nullptr;
+    };
+    mock_bridge.progress = [](void* u, float, const char*) { ++static_cast<MockUiState*>(u)->progress; };
+    mock_bridge.separator = [](void* u) { ++static_cast<MockUiState*>(u)->seps; };
+    mock_bridge.same_line = [](void* u, float) { ++static_cast<MockUiState*>(u)->same_lines; };
+    mock_bridge.spacer = [](void* u, float) { ++static_cast<MockUiState*>(u)->spacers; };
+
+    for (unsigned long long f = 1; f <= 5; ++f) {
+        script_host_dispatch_frame({0.016f, f, 1920.0f, 1080.0f, false});
+        script_host_render_ui_panels(mock_bridge);
+    }
+    const ScriptHostSummary ui_sum = script_host_summary();
+    if (mock_ui.begins != 5 || mock_ui.ends != 5 || mock_ui.headers != 5 ||
+        mock_ui.texts != 5 || mock_ui.last_title != "Turbo HUD" ||
+        mock_ui.last_text != "Frames: 5" || mock_ui.progress != 10 ||
+        mock_ui.seps != 5 || mock_ui.same_lines != 10 || mock_ui.spacers != 5 ||
+        mock_ui.buttons != 20) return 87;
+    // Crashing on_frame ran 3 times then auto-disabled (so exactly 3 errors across 5 frames!).
+    if (ui_sum.registered_panels != 1 || ui_sum.registered_frame_hooks != 3 ||
+        ui_sum.runtime_errors != 3) return 88;
+    const std::vector<LuaPanelStatus> panel_list = script_host_list_panels();
+    if (panel_list.size() != 1 || panel_list[0].title != "Turbo HUD" || !panel_list[0].open) return 89;
+    if (!script_host_set_panel_open_by_key(panel_list[0].key, false) ||
+        script_host_list_panels()[0].open) return 90;
+    if (!script_host_set_panel_open_by_key(panel_list[0].key, true) ||
+        !script_host_list_panels()[0].open) return 91;
+
+    // Live Lua CLI log stream + per-mod rate limiting test.
+    g_runtime_directory = runtime_dir;
+    g_session_id = "0123456789abcdef0123456789abcdef";
+    reset_lua_log_state();
+    const std::wstring test_lua_log = lua_log_path();
+    DeleteFileW(test_lua_log.c_str());
+
+    const char* log_mod_lua = R"LUA(
+        dt.log("hello\tfrom\nlua")
+        dt.warn("careful")
+        dt.error("boom")
+        for i = 1, 40 do
+            dt.log("spam " .. tostring(i))
+        end
+    )LUA";
+    if (!script_host_load_source(L"log-mod", L"LogMod", L"LogMod/scripts/log.lua", log_mod_lua, lua_err)) return 92;
+    std::string lua_log_raw;
+    if (!read_file(test_lua_log, lua_log_raw) || lua_log_raw.empty()) return 93;
+    std::vector<std::string> log_lines;
+    size_t pos = 0;
+    while (pos < lua_log_raw.size()) {
+        const size_t nl = lua_log_raw.find('\n', pos);
+        if (nl == std::string::npos) break;
+        log_lines.push_back(lua_log_raw.substr(pos, nl - pos));
+        pos = nl + 1;
+    }
+    // 32 burst messages + 1 rate-limit WARN = 33 lines (not 43).
+    if (log_lines.size() != 33) return 94;
+    const std::vector<std::string> first_fields = split_fields(log_lines[0]);
+    std::string decoded_mod;
+    std::string decoded_msg;
+    if (first_fields.size() != 4 || first_fields[0] != g_session_id || first_fields[1] != "INFO" ||
+        !decode_hex(first_fields[2], decoded_mod) || !decode_hex(first_fields[3], decoded_msg) ||
+        decoded_mod != "log-mod" || decoded_msg != "hello from lua") return 95;
+    const std::vector<std::string> last_fields = split_fields(log_lines.back());
+    std::string decoded_last;
+    if (last_fields.size() != 4 || last_fields[1] != "WARN" ||
+        !decode_hex(last_fields[3], decoded_last) ||
+        decoded_last.find("rate-limited") == std::string::npos) return 96;
+
+    // dt_hook log_line routes INFO->DEBUG and WARN->WARN through the live stream without throttling.
+    log_line("INFO", "hook ready check");
+    log_line("WARN", "hook warn check");
+    std::string hook_log_raw;
+    if (!read_file(test_lua_log, hook_log_raw)) return 97;
+    std::vector<std::string> all_lines;
+    pos = 0;
+    while (pos < hook_log_raw.size()) {
+        const size_t nl = hook_log_raw.find('\n', pos);
+        if (nl == std::string::npos) break;
+        all_lines.push_back(hook_log_raw.substr(pos, nl - pos));
+        pos = nl + 1;
+    }
+    if (all_lines.size() != 35) return 98;
+    const std::vector<std::string> hook_info = split_fields(all_lines[33]);
+    const std::vector<std::string> hook_warn = split_fields(all_lines[34]);
+    std::string h_mod1, h_msg1, h_mod2, h_msg2;
+    if (hook_info.size() != 4 || hook_info[1] != "DEBUG" ||
+        !decode_hex(hook_info[2], h_mod1) || !decode_hex(hook_info[3], h_msg1) ||
+        h_mod1 != "dt_hook" || h_msg1 != "hook ready check") return 99;
+    if (hook_warn.size() != 4 || hook_warn[1] != "WARN" ||
+        !decode_hex(hook_warn[2], h_mod2) || !decode_hex(hook_warn[3], h_msg2) ||
+        h_mod2 != "dt_hook" || h_msg2 != "hook warn check") return 100;
+
+    DeleteFileW(test_lua_log.c_str());
+    g_runtime_directory.clear();
+
+    g_frame_hook_active.store(false, std::memory_order_release);
+    g_in_game_ui_active.store(false, std::memory_order_release);
     script_host_shutdown();
     RemoveDirectoryW(runtime_dir.c_str());
     return 0;

@@ -1,0 +1,8 @@
+[mod]
+id = "example-lua-ui"
+name = "Example Lua UI Panel"
+version = "1.0.0"
+author = "John Doe"
+description = "Demonstrates dt.events.on_frame and native dt.ui.panel widgets in menus and gameplay."
+enabled = true
+priority = 0

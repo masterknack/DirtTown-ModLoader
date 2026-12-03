@@ -44,6 +44,7 @@ from .config import (
 )
 from .mods import mods
 from .monitor import DEFAULT_STARTUP_TIMEOUT, matching_process_state, snapshot, stamp, supervise
+from .pe_scan import probe_game_executable
 from .report import _save_final_mod_report
 
 LOG = logging.getLogger('modloader')
@@ -189,10 +190,11 @@ def _can_use_dynamic_overlay(root):
     dll = root / MOD_DIR / HOOK_DLL
     if exe.is_symlink() or not exe.is_file() or dll.is_symlink() or not dll.is_file():
         return False
-    try:
-        return digest(exe) == SUPPORTED_HOOK_GAME_SHA256
-    except OSError:
-        return False
+    probe = probe_game_executable(exe)
+    if probe['overlay_supported'] and probe['method'] == 'aob-scan':
+        LOG.info('Detected compatible dirttown.exe via AOB+IAT scan (resource_open=0x%08X)',
+                 probe['resource_open_rva'])
+    return bool(probe['overlay_supported'])
 
 
 def _resolve_default_overlay_mode(root, explicit_mode=None):
@@ -293,7 +295,8 @@ def _dynamic_overlay_hashes(root, overlay):
 
 
 def _launch_archive_once(root, interval, heartbeat, startup_timeout,
-                         app_id, profile, log_path, native_menu, debug_mode=False):
+                         app_id, profile, log_path, native_menu, debug_mode=False,
+                         shutdown_event=None):
     root = Path(root)
     original, backup, staged, state = recovery_paths(root)
     exe = root / 'dirttown.exe'
@@ -331,14 +334,17 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
             launch_attempted = True
             start_steam(app_id)
             result = supervise(None, root, initial, interval, heartbeat,
-                               game_executable=exe, startup_timeout=startup_timeout)
+                               game_executable=exe, startup_timeout=startup_timeout,
+                               shutdown_event=shutdown_event)
             supervision_completed = True
         finally:
             if hook_watcher:
                 hook_watcher.stop()
             if not launch_attempted or supervision_completed:
                 if supervision_completed:
-                    _save_final_mod_report(root, manifest, debug=debug_mode, had_issues=(result != 0))
+                    watcher_issues = bool(hook_watcher and hook_watcher.had_runtime_issues)
+                    _save_final_mod_report(root, manifest, debug=debug_mode,
+                                           had_issues=(result != 0 or watcher_issues))
                     try:
                         transition = _consume_pending_mod_config(root, manifest, session_id)
                     except Exception as error:
@@ -386,14 +392,17 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
         launch_attempted = True
         start_steam(app_id)
         result = supervise(None, root, initial, interval, heartbeat,
-                           game_executable=exe, startup_timeout=startup_timeout)
+                           game_executable=exe, startup_timeout=startup_timeout,
+                           shutdown_event=shutdown_event)
         supervision_completed = True
     finally:
         if hook_watcher:
             hook_watcher.stop()
         if not launch_attempted or supervision_completed:
             if supervision_completed:
-                _save_final_mod_report(root, manifest, debug=debug_mode, had_issues=(result != 0))
+                watcher_issues = bool(hook_watcher and hook_watcher.had_runtime_issues)
+                _save_final_mod_report(root, manifest, debug=debug_mode,
+                                       had_issues=(result != 0 or watcher_issues))
             recover(root)
             if supervision_completed:
                 try:
@@ -410,7 +419,8 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
 
 def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
                          app_id, profile, log_path, native_menu,
-                         verified_archive=None, debug_mode=False):
+                         verified_archive=None, debug_mode=False,
+                         shutdown_event=None):
     root = Path(root)
     exe = root / 'dirttown.exe'
     archive = root / 'data.pack'
@@ -476,13 +486,16 @@ def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
         launch_attempted = True
         start_steam(app_id)
         result = supervise(None, root, initial, interval, heartbeat,
-                           game_executable=exe, startup_timeout=startup_timeout)
+                           game_executable=exe, startup_timeout=startup_timeout,
+                           shutdown_event=shutdown_event)
         supervision_completed = True
     finally:
         if hook_watcher:
             hook_watcher.stop()
         if supervision_completed:
-            _save_final_mod_report(root, manifest, debug=debug_mode, had_issues=(result != 0))
+            watcher_issues = bool(hook_watcher and hook_watcher.had_runtime_issues)
+            _save_final_mod_report(root, manifest, debug=debug_mode,
+                                   had_issues=(result != 0 or watcher_issues))
             try:
                 transition = _consume_pending_mod_config(root, manifest, session_id)
             except Exception as error:
@@ -508,7 +521,7 @@ def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
 
 def _run_session_loop(root, initial_mode, interval, heartbeat, startup_timeout,
                       app_id, profile, log_path, native_menu, restart_delay,
-                      debug_mode=False):
+                      debug_mode=False, shutdown_event=None, on_debug_change=None):
     root = Path(root)
     exe = root / 'dirttown.exe'
     if not exe.is_file():
@@ -525,13 +538,14 @@ def _run_session_loop(root, initial_mode, interval, heartbeat, startup_timeout,
                 result, transition = _launch_dynamic_once(
                     root, interval, heartbeat, startup_timeout, app_id, current_profile,
                     log_path, native_menu, verified_archive=verified_archive_cache,
-                    debug_mode=current_debug)
+                    debug_mode=current_debug, shutdown_event=shutdown_event)
                 if transition.get('verified_archive') is not None:
                     verified_archive_cache = transition['verified_archive']
             else:
                 result, transition = _launch_archive_once(
                     root, interval, heartbeat, startup_timeout, app_id, current_profile,
-                    log_path, native_menu, debug_mode=current_debug)
+                    log_path, native_menu, debug_mode=current_debug,
+                    shutdown_event=shutdown_event)
                 verified_archive_cache = None
         except Exception as error:
             if rollback_state is not None:
@@ -547,7 +561,11 @@ def _run_session_loop(root, initial_mode, interval, heartbeat, startup_timeout,
                 return 1
             raise
         rollback_state = None
+        if shutdown_event is not None and shutdown_event.is_set():
+            return result
         if not transition.get('restart'):
+            if transition.get('debug') is not None and on_debug_change is not None:
+                on_debug_change(bool(transition['debug']), restarting=False)
             return result
         next_mode = transition.get('overlay_mode') or current_mode
         if next_mode == 'DYNAMIC' and not (root / MOD_DIR / HOOK_DLL).is_file():
@@ -558,27 +576,39 @@ def _run_session_loop(root, initial_mode, interval, heartbeat, startup_timeout,
             next_profile = transition['profile'] or None
         next_debug = current_debug if transition.get('debug') is None else bool(transition['debug'])
         rollback_state = (transition.get('previous_bytes'), current_mode, current_profile, current_debug)
+        if next_debug != current_debug and on_debug_change is not None:
+            updated_log_path = on_debug_change(next_debug, restarting=True)
+            if updated_log_path:
+                log_path = updated_log_path
         current_mode = next_mode
         current_profile = next_profile
         current_debug = next_debug
-        LOG.info('Applying updated config (mode=%s, profile=%s) and restarting Dirt Town...',
-                 current_mode, current_profile or 'all')
+        LOG.info('Applying updated config (mode=%s, profile=%s, debug=%s) and restarting Dirt Town...',
+                 current_mode, current_profile or 'all', 'on' if current_debug else 'off')
         if restart_delay > 0:
-            time.sleep(restart_delay)
+            if shutdown_event is not None:
+                if shutdown_event.wait(restart_delay):
+                    return 130
+            else:
+                time.sleep(restart_delay)
 
 
 def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
            app_id=None, profile=None, log_path=None, native_menu=True,
-           restart_delay=DEFAULT_RESTART_DELAY, debug_mode=False):
+           restart_delay=DEFAULT_RESTART_DELAY, debug_mode=False,
+           shutdown_event=None, on_debug_change=None):
     return _run_session_loop(
         root, 'ARCHIVE', interval, heartbeat, startup_timeout,
-        app_id, profile, log_path, native_menu, restart_delay, debug_mode=debug_mode)
+        app_id, profile, log_path, native_menu, restart_delay, debug_mode=debug_mode,
+        shutdown_event=shutdown_event, on_debug_change=on_debug_change)
 
 
 def launch_dynamic(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
                    app_id=None, profile=None, log_path=None, native_menu=True,
-                   restart_delay=DEFAULT_RESTART_DELAY, debug_mode=False):
+                   restart_delay=DEFAULT_RESTART_DELAY, debug_mode=False,
+                   shutdown_event=None, on_debug_change=None):
     """Run mods through the resource hook while leaving data.pack untouched."""
     return _run_session_loop(
         root, 'DYNAMIC', interval, heartbeat, startup_timeout,
-        app_id, profile, log_path, native_menu, restart_delay, debug_mode=debug_mode)
+        app_id, profile, log_path, native_menu, restart_delay, debug_mode=debug_mode,
+        shutdown_event=shutdown_event, on_debug_change=on_debug_change)

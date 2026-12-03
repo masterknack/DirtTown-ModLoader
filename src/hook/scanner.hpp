@@ -1,0 +1,41 @@
+#pragma once
+
+#include <windows.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace dt_hook {
+
+struct PatternByte {
+    uint8_t value = 0;
+    bool wildcard = false;
+};
+
+// Parse an IDA-style AOB string (e.g. "41 57 ?? 89") into PatternBytes.
+bool parse_aob_pattern(const char* pattern_text, std::vector<PatternByte>& out);
+
+// Scan a byte region for an AOB pattern. Returns true ONLY when exactly ONE match exists (fail-closed).
+bool scan_unique_aob(const uint8_t* region, size_t region_size,
+                     const std::vector<PatternByte>& pattern, size_t& match_offset_out,
+                     size_t* match_count_out = nullptr);
+
+// Locate a named PE64 section (e.g. ".text") inside a loaded module.
+bool find_pe_section(HMODULE module, const char* section_name,
+                     const uint8_t*& start_out, size_t& size_out);
+
+// Resolve an imported function pointer directly from the module's PE64 Import Address Table (IAT).
+void* resolve_pe_iat_function(HMODULE module, const char* function_name);
+
+// High-level pattern scan over a loaded module's ".text" section.
+bool scan_module_text_unique(HMODULE module, const char* pattern_text,
+                             uintptr_t& rva_out, size_t* match_count_out = nullptr);
+
+// Shared AOB patterns verified on Dirt Town Demo x64.
+extern const char* const kResourceOpenAobPattern;
+extern const char* const kImGuiRenderAobPattern;
+extern const char* const kImGuiGetIOAobPattern;
+
+} // namespace dt_hook

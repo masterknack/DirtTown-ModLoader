@@ -1,5 +1,8 @@
 #include "state.hpp"
+#include "scanner.hpp"
 #include "script_host.hpp"
+
+#include <cmath>
 
 namespace dt_hook {
 
@@ -41,6 +44,10 @@ std::string count_label(unsigned int count, const char* singular, const char* pl
 using MenuButton = bool(*)(const char*, int, bool, float, const char*);
 using MenuSameLine = void(*)(float, float);
 using SettingsWindowSetup = uint32_t(*)();
+using ImGuiRenderFn = void(*)();
+using ImGuiGetIOFn = void*(*)();
+using ImGuiSetNextWindowPosFn = void(*)(const ImVec2*, int, const ImVec2*);
+using ImGuiSetNextWindowSizeFn = void(*)(const ImVec2*, int);
 using ImGuiBeginFn = bool(*)(const char*, bool*, int);
 using ImGuiEndFn = void(*)();
 using ImGuiBeginChildFn = bool(*)(const char*, const ImVec2*, int, int);
@@ -62,7 +69,12 @@ using ImGuiDummyFn = void(*)(const ImVec2*);
 using AddRectFilledFn = void(*)(void*, const ImVec2*, const ImVec2*, uint32_t, float, int);
 
 struct NativeUiApi {
+    bool resolved = false;
+    MenuButton raw_menu_button = nullptr;
     SettingsWindowSetup settings_setup = nullptr;
+    ImGuiGetIOFn get_io = nullptr;
+    ImGuiSetNextWindowPosFn set_next_window_pos = nullptr;
+    ImGuiSetNextWindowSizeFn set_next_window_size = nullptr;
     ImGuiBeginFn imgui_begin = nullptr;
     ImGuiEndFn imgui_end = nullptr;
     ImGuiBeginChildFn begin_child = nullptr;
@@ -86,10 +98,19 @@ struct NativeUiApi {
 
 MenuButton g_game_menu_button = nullptr;
 MenuSameLine g_menu_same_line = nullptr;
+ImGuiRenderFn g_original_imgui_render = nullptr;
 const void* g_main_menu_quit_return = nullptr;
 NativeUiApi g_ui{};
 bool g_prev_escape_down = false;
 bool g_prev_hotkey_down = false;
+bool g_prev_lua_ui_hotkey = false;
+unsigned long long g_frame_counter = 0;
+unsigned long long g_last_main_menu_frame = 0;
+const void* g_primary_imgui_io = nullptr;
+float g_primary_viewport_area = 0.0f;
+LARGE_INTEGER g_qpc_freq{};
+LARGE_INTEGER g_qpc_last{};
+bool g_qpc_initialized = false;
 
 void render_native_mods_panel();
 
@@ -109,6 +130,10 @@ bool draw_menu_button(const char* label, int style, bool flag, float scale, cons
     }
     bool trigger_quit = pressed;
     if (quit_slot && !pressed && g_native_menu_active.load(std::memory_order_acquire)) {
+        g_last_main_menu_frame = g_frame_counter + 1;
+        if (g_ui.get_io) {
+            if (const void* io = g_ui.get_io()) g_primary_imgui_io = io;
+        }
         g_menu_same_line(0.0f, -1.0f);
         const char* mods_label = has_unsaved_manage_changes()
             ? "mods*##modloader.mod_list"
@@ -602,15 +627,19 @@ void render_diagnostics_tab(const LiveUiSnapshot& snapshot, float avail_w, float
             std::to_string(snapshot.parser_errors_total);
         if (lua_info.loaded_scripts > 0 || lua_info.failed_scripts > 0) {
             subtitle += " | lua " + std::to_string(lua_info.loaded_scripts) +
-                " (" + std::to_string(lua_info.patches_applied) + " patched)";
+                " (" + std::to_string(lua_info.patches_applied) + " patched";
+            if (lua_info.registered_panels > 0) {
+                subtitle += ", " + std::to_string(lua_info.registered_panels) + " ui";
+            }
+            subtitle += ")";
         }
         if (snapshot.counts.errors > 0 || snapshot.parser_errors_total > 0 ||
             lua_info.failed_scripts > 0 || lua_info.runtime_errors > 0)
-            subtitle_color = im_col32(255, 126, 126);
+            subtitle_color = im_col32(186, 36, 44);
         else if (snapshot.counts.pending > 0)
-            subtitle_color = im_col32(235, 190, 111);
+            subtitle_color = im_col32(158, 92, 14);
         else
-            subtitle_color = im_col32(119, 220, 165);
+            subtitle_color = im_col32(18, 122, 64);
     }
     draw_wrapped_line(4, subtitle, avail_w, subtitle_color, font_sz * 0.40f);
 
@@ -632,6 +661,14 @@ void render_diagnostics_tab(const LiveUiSnapshot& snapshot, float avail_w, float
         if (g_game_menu_button(dbg_label, theme_kind, g_draft_debug_mode, 0.88f, nullptr)) {
             g_draft_debug_mode = !g_draft_debug_mode;
             save_draft_action("SAVE");
+        }
+    }
+    if (script_host_panel_count() > 0) {
+        g_menu_same_line(0.0f, font_sz * 0.35f);
+        const bool lua_vis = script_host_is_ui_visible();
+        const char* ui_label = lua_vis ? "lua ui: on##modloader.lua_ui_tog" : "lua ui: off##modloader.lua_ui_tog";
+        if (g_game_menu_button(ui_label, theme_kind, lua_vis, 0.88f, nullptr)) {
+            script_host_set_ui_visible(!lua_vis);
         }
     }
 
@@ -758,6 +795,68 @@ void render_diagnostics_tab(const LiveUiSnapshot& snapshot, float avail_w, float
                 }
             }
         }
+
+        // Show registered Lua UI panels with one-click reopen/toggle buttons.
+        const std::vector<LuaPanelStatus> lua_panels = script_host_list_panels();
+        if (!lua_panels.empty()) {
+            const ImVec2 card_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+            const std::string header = "Lua UI Panels (Ctrl+F11)";
+            const float h1 = std::max(14.0f, unpack_vec2(g_ui.measure_text(2, header.c_str(), text_w)).y);
+            const float btn_h = std::max(font_sz * 1.45f, g_cached_button_row_h > 6.0f ? g_cached_button_row_h : font_sz * 1.5f);
+            const float card_h = pad_y * 2.0f + h1 + line_gap + btn_h + font_sz * 0.20f;
+            const ImVec2 rect_min{card_pos.x, card_pos.y};
+            const ImVec2 rect_max{card_pos.x + card_w, card_pos.y + card_h};
+            // Warm light paper card so native MenuButton inactive (dark text) and active (light text) are both crisp.
+            g_ui.add_rect_filled(draw_list, &rect_min, &rect_max, im_col32(224, 216, 192, 230), 6.0f, 0);
+            g_ui.draw_text(2, pack_vec2({card_pos.x + pad_x, card_pos.y + pad_y}),
+                           header.c_str(), text_w, im_col32(28, 33, 41));
+            const ImVec2 btn_start{card_pos.x + pad_x, card_pos.y + pad_y + h1 + line_gap};
+            g_ui.set_cursor_screen_pos(&btn_start);
+            for (size_t i = 0; i < lua_panels.size(); ++i) {
+                const LuaPanelStatus& p = lua_panels[i];
+                if (i > 0) g_menu_same_line(0.0f, font_sz * 0.30f);
+                const std::string state_tag = p.disabled ? " [err]" : (p.open ? " [on]" : " [off]");
+                const std::string lbl = p.title + state_tag + "##ml.luapanel." + encode_hex(p.key);
+                if (g_game_menu_button(lbl.c_str(), theme_kind, p.open && !p.disabled, 0.82f, nullptr)) {
+                    script_host_set_panel_open_by_key(p.key, !p.open || p.disabled);
+                    if (!script_host_is_ui_visible()) script_host_set_ui_visible(true);
+                }
+            }
+            const ImVec2 after_card{card_pos.x, card_pos.y + card_h + font_sz * 0.22f};
+            g_ui.set_cursor_screen_pos(&after_card);
+            const ImVec2 boundary_fix{0.0f, 0.0f};
+            g_ui.dummy(&boundary_fix);
+        }
+
+        // Surface recent Lua runtime errors directly inside Diagnostics for fast mod debugging.
+        const ScriptHostSummary lua_err_summary = script_host_summary();
+        if (!lua_err_summary.recent_errors.empty()) {
+            const ImVec2 card_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+            const std::string err_header = "Lua Errors (" + std::to_string(lua_err_summary.runtime_errors) + ")";
+            const float h1 = std::max(14.0f, unpack_vec2(g_ui.measure_text(2, err_header.c_str(), text_w)).y);
+            const size_t show_count = std::min<size_t>(3, lua_err_summary.recent_errors.size());
+            const size_t first_idx = lua_err_summary.recent_errors.size() - show_count;
+            float body_h = 0.0f;
+            for (size_t i = first_idx; i < lua_err_summary.recent_errors.size(); ++i) {
+                body_h += std::max(12.0f, unpack_vec2(g_ui.measure_text(
+                    4, lua_err_summary.recent_errors[i].c_str(), text_w)).y) + line_gap;
+            }
+            const float card_h = pad_y * 2.0f + h1 + line_gap + body_h;
+            const ImVec2 rect_min{card_pos.x, card_pos.y};
+            const ImVec2 rect_max{card_pos.x + card_w, card_pos.y + card_h};
+            g_ui.add_rect_filled(draw_list, &rect_min, &rect_max, im_col32(58, 28, 34, 195), 6.0f, 0);
+            g_ui.draw_text(2, pack_vec2({card_pos.x + pad_x, card_pos.y + pad_y}),
+                           err_header.c_str(), text_w, im_col32(255, 146, 146));
+            float ey = card_pos.y + pad_y + h1 + line_gap;
+            for (size_t i = first_idx; i < lua_err_summary.recent_errors.size(); ++i) {
+                const std::string& msg = lua_err_summary.recent_errors[i];
+                const float eh = std::max(12.0f, unpack_vec2(g_ui.measure_text(4, msg.c_str(), text_w)).y);
+                g_ui.draw_text(4, pack_vec2({card_pos.x + pad_x, ey}), msg.c_str(), text_w, im_col32(255, 196, 196));
+                ey += eh + line_gap;
+            }
+            const ImVec2 step{card_w, card_h + font_sz * 0.22f};
+            g_ui.dummy(&step);
+        }
     }
     g_ui.end_child();
 }
@@ -838,6 +937,250 @@ void render_native_mods_panel() {
     } catch (...) {
         g_panel_open = false;
     }
+}
+
+struct LuaUiRenderContext {
+    alignas(16) unsigned char frame_state[256]{};
+    bool frame_begun = false;
+    bool window_begun = false;
+    bool is_hud = false;
+    int theme_kind = 0;
+    float font_sz = 16.0f;
+    float content_w = 280.0f;
+};
+
+MenuButton active_menu_button_fn() {
+    return g_game_menu_button ? g_game_menu_button : g_ui.raw_menu_button;
+}
+
+bool lua_ui_begin_panel(void* user, const char* id, const char* title,
+                        float x, float y, float width, bool hud, bool* open_inout) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    ctx->frame_begun = false;
+    ctx->window_begun = false;
+    ctx->is_hud = hud;
+    ctx->font_sz = std::max(12.0f, g_ui.get_font_size());
+    ctx->theme_kind = g_ui.panel_theme_kind();
+    // Always respect the panel's configured width instead of get_content_region_avail(),
+    // which expands to the full viewport width when AlwaysAutoResize is active.
+    ctx->content_w = std::clamp(width, 180.0f, 900.0f);
+
+    const ImVec2 pos{x, y};
+    const ImVec2 pivot{0.0f, 0.0f};
+    const int cond = hud ? 1 : 4;  // ImGuiCond_Always : ImGuiCond_FirstUseEver
+    if (g_ui.set_next_window_pos) g_ui.set_next_window_pos(&pos, cond, &pivot);
+
+    // 0xE7 = NoTitleBar | NoResize | NoMove | NoCollapse | AlwaysAutoResize | NoBackground
+    const int flags = hud ? 0xE7 : (0xE7 & ~4);
+    const std::string win_name = std::string("##dtmod.") + (id ? id : "panel");
+    ctx->window_begun = true;
+    if (!g_ui.imgui_begin(win_name.c_str(), nullptr, flags)) {
+        return false;
+    }
+
+    std::memset(ctx->frame_state, 0, sizeof(ctx->frame_state));
+    g_ui.panel_frame_begin(ctx->frame_state, ctx->theme_kind, hud ? 0.85f : 1.0f, false, false);
+    ctx->frame_begun = true;
+
+    const ImVec2 header_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    g_ui.panel_header(title ? title : "MOD", ctx->content_w, hud ? "HUD" : "LUA", 0, ctx->font_sz * 1.15f, 4);
+    const ImVec2 after_header = unpack_vec2(g_ui.get_cursor_screen_pos());
+    if (!hud && open_inout && g_ui.close_button) {
+        const ImVec2 close_pos{header_pos.x + ctx->content_w - ctx->font_sz * 1.35f, header_pos.y};
+        g_ui.set_cursor_screen_pos(&close_pos);
+        const std::string close_id = std::string("close##dtui.close.") + (id ? id : "panel");
+        if (g_ui.close_button(close_id.c_str())) {
+            *open_inout = false;
+        }
+        g_ui.set_cursor_screen_pos(&after_header);
+        const ImVec2 zero_item{0.0f, 0.0f};
+        g_ui.dummy(&zero_item);
+    }
+    return true;
+}
+
+void lua_ui_end_panel(void* user) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (ctx->frame_begun) {
+        g_ui.panel_frame_end(ctx->frame_state);
+        ctx->frame_begun = false;
+    }
+    if (ctx->window_begun) {
+        g_ui.imgui_end();
+        ctx->window_begun = false;
+    }
+}
+
+void lua_ui_text(void* user, const char* text, uint32_t rgba) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!text) return;
+    draw_wrapped_line(4, text, ctx->content_w, rgba, ctx->font_sz * 0.22f);
+}
+
+void lua_ui_header(void* user, const char* text) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!text) return;
+    draw_wrapped_line(2, text, ctx->content_w, im_col32(22, 26, 33), ctx->font_sz * 0.28f);
+}
+
+bool lua_ui_button(void* user, const char* id_label, bool active) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    MenuButton fn = active_menu_button_fn();
+    if (!fn || !id_label) return false;
+    return fn(id_label, ctx->theme_kind, active, 0.86f, nullptr);
+}
+
+void lua_ui_progress(void* user, float fraction, const char* label) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (label && *label) {
+        draw_wrapped_line(4, label, ctx->content_w, im_col32(28, 33, 41), ctx->font_sz * 0.14f);
+    }
+    void* const draw_list = g_ui.get_window_draw_list();
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const float bar_h = std::max(8.0f, ctx->font_sz * 0.55f);
+    const ImVec2 bg_min{pos.x, pos.y};
+    const ImVec2 bg_max{pos.x + ctx->content_w, pos.y + bar_h};
+    g_ui.add_rect_filled(draw_list, &bg_min, &bg_max, im_col32(42, 48, 58, 200), 4.0f, 0);
+    const float clamped = std::clamp(fraction, 0.0f, 1.0f);
+    if (clamped > 0.001f) {
+        const ImVec2 fill_max{pos.x + ctx->content_w * clamped, pos.y + bar_h};
+        g_ui.add_rect_filled(draw_list, &bg_min, &fill_max, im_col32(34, 148, 86, 240), 4.0f, 0);
+    }
+    const ImVec2 step{ctx->content_w, bar_h + ctx->font_sz * 0.30f};
+    g_ui.dummy(&step);
+}
+
+void lua_ui_separator(void* user) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    void* const draw_list = g_ui.get_window_draw_list();
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const ImVec2 min_p{pos.x, pos.y + 3.0f};
+    const ImVec2 max_p{pos.x + ctx->content_w, pos.y + 4.5f};
+    g_ui.add_rect_filled(draw_list, &min_p, &max_p, im_col32(105, 126, 155, 140), 0.0f, 0);
+    const ImVec2 step{ctx->content_w, 8.0f};
+    g_ui.dummy(&step);
+}
+
+void lua_ui_same_line(void* user, float spacing) {
+    (void)user;
+    if (g_menu_same_line) g_menu_same_line(0.0f, spacing);
+}
+
+void lua_ui_spacer(void* user, float height) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    const ImVec2 step{ctx->content_w, std::max(0.0f, height)};
+    g_ui.dummy(&step);
+}
+
+void imgui_render_detour() {
+    static thread_local bool in_detour = false;
+    if (in_detour || !g_original_imgui_render) {
+        if (g_original_imgui_render) g_original_imgui_render();
+        return;
+    }
+    in_detour = true;
+    try {
+        float view_w = 0.0f;
+        float view_h = 0.0f;
+        const void* current_io = nullptr;
+        if (g_ui.get_io) {
+            current_io = g_ui.get_io();
+            if (current_io) {
+                const auto* io_bytes = static_cast<const unsigned char*>(current_io);
+                float raw_w = 0.0f, raw_h = 0.0f;
+                std::memcpy(&raw_w, io_bytes + 0x08, sizeof(float));
+                std::memcpy(&raw_h, io_bytes + 0x0C, sizeof(float));
+                if (std::isfinite(raw_w)) view_w = std::clamp(raw_w, 0.0f, 16384.0f);
+                if (std::isfinite(raw_h)) view_h = std::clamp(raw_h, 0.0f, 16384.0f);
+            }
+        }
+
+        // Skip secondary / offscreen ImGui contexts (e.g. paper textures) so Lua UI and dt
+        // only run on the primary game viewport context.
+        if (current_io) {
+            const float area = view_w * view_h;
+            if (!g_primary_imgui_io) {
+                if (area >= 640.0f * 360.0f) {
+                    g_primary_imgui_io = current_io;
+                    g_primary_viewport_area = area;
+                }
+            } else if (current_io != g_primary_imgui_io) {
+                in_detour = false;
+                g_original_imgui_render();
+                return;
+            } else if (area > g_primary_viewport_area) {
+                g_primary_viewport_area = area;
+            }
+        }
+
+        // Compute build-independent frame delta via QueryPerformanceCounter.
+        // Skip duplicate sub-millisecond render passes within the same visual frame.
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        float frame_dt = 1.0f / 60.0f;
+        if (!g_qpc_initialized) {
+            QueryPerformanceFrequency(&g_qpc_freq);
+            g_qpc_last = now;
+            g_qpc_initialized = true;
+        } else if (g_qpc_freq.QuadPart > 0) {
+            const double delta = static_cast<double>(now.QuadPart - g_qpc_last.QuadPart) /
+                                 static_cast<double>(g_qpc_freq.QuadPart);
+            if (delta < 0.001) {
+                in_detour = false;
+                g_original_imgui_render();
+                return;
+            }
+            g_qpc_last = now;
+            if (std::isfinite(delta)) {
+                frame_dt = std::clamp(static_cast<float>(delta), 0.001f, 1.0f);
+            }
+        }
+
+        ++g_frame_counter;
+        FrameContext frame{};
+        frame.frame = g_frame_counter;
+        frame.in_menu = (g_last_main_menu_frame == g_frame_counter);
+        frame.dt = frame_dt;
+        frame.width = view_w;
+        frame.height = view_h;
+
+        const unsigned int panel_count = script_host_panel_count();
+        if (panel_count > 0) {
+            const bool game_fg = is_game_foreground();
+            const bool lua_hotkey = game_fg &&
+                (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 &&
+                (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
+            if (lua_hotkey && !g_prev_lua_ui_hotkey) {
+                script_host_toggle_ui_visible();
+            }
+            g_prev_lua_ui_hotkey = lua_hotkey;
+        } else {
+            g_prev_lua_ui_hotkey = false;
+        }
+
+        script_host_dispatch_frame(frame);
+
+        if (panel_count > 0 && g_in_game_ui_active.load(std::memory_order_acquire) &&
+            script_host_is_ui_visible()) {
+            LuaUiRenderContext render_ctx{};
+            UiDrawBridge bridge{};
+            bridge.user = &render_ctx;
+            bridge.begin_panel = &lua_ui_begin_panel;
+            bridge.end_panel = &lua_ui_end_panel;
+            bridge.text = &lua_ui_text;
+            bridge.header = &lua_ui_header;
+            bridge.button = &lua_ui_button;
+            bridge.progress = &lua_ui_progress;
+            bridge.separator = &lua_ui_separator;
+            bridge.same_line = &lua_ui_same_line;
+            bridge.spacer = &lua_ui_spacer;
+            script_host_render_ui_panels(bridge);
+        }
+    } catch (...) {
+        // Keep the game's render pass resilient to any unexpected failure.
+    }
+    in_detour = false;
+    g_original_imgui_render();
 }
 
 } // namespace
@@ -966,15 +1309,18 @@ std::vector<int> filtered_snapshot_rows(const LiveUiSnapshot& snapshot, int filt
     return rows;
 }
 
-bool install_native_menu() {
+bool resolve_core_imgui_api() {
+    if (g_ui.resolved) return true;
     if (g_game_executable_hash != kSupportedGameSha256) return false;
     auto* base = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
     if (!base) return false;
 
     constexpr unsigned char sig_menu_button[] = {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54};
     constexpr unsigned char sig_same_line[] = {0x48,0x8B,0x15,0xE1,0x9E,0xCB,0x00,0x48};
-    constexpr unsigned char sig_quit_branch[] = {0xE8,0xCA,0xDF,0x04,0x00,0x84,0xC0,0x74,0x0E};
     constexpr unsigned char sig_settings_setup[] = {0x56,0x53,0x48,0x83,0xEC,0x48,0xC5,0xF8};
+    constexpr unsigned char sig_get_io[] = {0x48,0x8B,0x05,0xC1,0x2E,0xCC,0x00,0x48,0x83,0xC0,0x30,0xC3};
+    constexpr unsigned char sig_set_next_pos[] = {0x48,0x8B,0x05,0x51,0xF4,0xCB,0x00,0x48,0x8B,0x09};
+    constexpr unsigned char sig_set_next_size[] = {0x48,0x8B,0x05,0x11,0xF4,0xCB,0x00,0x48,0x8B,0x09};
     constexpr unsigned char sig_imgui_begin[] = {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54};
     constexpr unsigned char sig_imgui_end[] = {0x57,0x56,0x53,0x48,0x83,0xEC,0x30,0x48};
     constexpr unsigned char sig_begin_child[] = {0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83};
@@ -998,8 +1344,10 @@ bool install_native_menu() {
     const bool signatures_ok =
         verify_signature(base, 0x00CDAD80, sig_menu_button) &&
         verify_signature(base, 0x0114E600, sig_same_line) &&
-        verify_signature(base, 0x00C8CDB1, sig_quit_branch) &&
         verify_signature(base, 0x00CB7A00, sig_settings_setup) &&
+        verify_signature(base, 0x01145620, sig_get_io) &&
+        verify_signature(base, 0x01149090, sig_set_next_pos) &&
+        verify_signature(base, 0x011490D0, sig_set_next_size) &&
         verify_signature(base, 0x01170050, sig_imgui_begin) &&
         verify_signature(base, 0x0117C970, sig_imgui_end) &&
         verify_signature(base, 0x0117FB90, sig_begin_child) &&
@@ -1019,14 +1367,14 @@ bool install_native_menu() {
         verify_signature(base, 0x0114F230, sig_get_avail) &&
         verify_signature(base, 0x011DE9D0, sig_dummy) &&
         verify_signature(base, 0x011A8720, sig_add_rect_filled);
-    if (!signatures_ok) {
-        log_line("WARN", "native menu disabled: UI signature mismatch");
-        return false;
-    }
+    if (!signatures_ok) return false;
 
+    g_ui.raw_menu_button = reinterpret_cast<MenuButton>(base + 0x00CDAD80);
     g_menu_same_line = reinterpret_cast<MenuSameLine>(base + 0x0114E600);
-    g_main_menu_quit_return = base + 0x00C8CDB1 + 5;
     g_ui.settings_setup = reinterpret_cast<SettingsWindowSetup>(base + 0x00CB7A00);
+    g_ui.get_io = reinterpret_cast<ImGuiGetIOFn>(base + 0x01145620);
+    g_ui.set_next_window_pos = reinterpret_cast<ImGuiSetNextWindowPosFn>(base + 0x01149090);
+    g_ui.set_next_window_size = reinterpret_cast<ImGuiSetNextWindowSizeFn>(base + 0x011490D0);
     g_ui.imgui_begin = reinterpret_cast<ImGuiBeginFn>(base + 0x01170050);
     g_ui.imgui_end = reinterpret_cast<ImGuiEndFn>(base + 0x0117C970);
     g_ui.begin_child = reinterpret_cast<ImGuiBeginChildFn>(base + 0x0117FB90);
@@ -1046,6 +1394,23 @@ bool install_native_menu() {
     g_ui.get_content_region_avail = reinterpret_cast<GetContentRegionAvailFn>(base + 0x0114F230);
     g_ui.dummy = reinterpret_cast<ImGuiDummyFn>(base + 0x011DE9D0);
     g_ui.add_rect_filled = reinterpret_cast<AddRectFilledFn>(base + 0x011A8720);
+    g_ui.resolved = true;
+    return true;
+}
+
+bool install_native_menu() {
+    auto* base = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
+    if (!base || !resolve_core_imgui_api()) {
+        log_line("WARN", "native menu disabled: UI signature mismatch");
+        return false;
+    }
+
+    constexpr unsigned char sig_quit_branch[] = {0xE8,0xCA,0xDF,0x04,0x00,0x84,0xC0,0x74,0x0E};
+    if (!verify_signature(base, 0x00C8CDB1, sig_quit_branch)) {
+        log_line("WARN", "native menu disabled: quit-branch signature mismatch");
+        return false;
+    }
+    g_main_menu_quit_return = base + 0x00C8CDB1 + 5;
 
     void* const button = base + 0x00CDAD80;
     MH_STATUS status = MH_CreateHook(button, reinterpret_cast<void*>(&draw_menu_button),
@@ -1059,6 +1424,45 @@ bool install_native_menu() {
         return false;
     }
     log_line("INFO", "native menu active");
+    return true;
+}
+
+bool install_frame_ui_hook() {
+    HMODULE module = GetModuleHandleW(nullptr);
+    if (!module) return false;
+
+    uintptr_t render_rva = 0;
+    size_t match_count = 0;
+    if (!scan_module_text_unique(module, kImGuiRenderAobPattern, render_rva, &match_count)) {
+        log_line("WARN", "in-game frame hook unavailable (ImGui::Render AOB matches=%zu)", match_count);
+        return false;
+    }
+
+    void* const render_target = reinterpret_cast<unsigned char*>(module) + render_rva;
+    MH_STATUS status = MH_CreateHook(render_target, reinterpret_cast<void*>(&imgui_render_detour),
+                                     reinterpret_cast<void**>(&g_original_imgui_render));
+    if (status == MH_OK) {
+        status = MH_EnableHook(render_target);
+        if (status != MH_OK) MH_RemoveHook(render_target);
+    }
+    if (status != MH_OK) {
+        log_line("WARN", "in-game frame hook failed (%d)", static_cast<int>(status));
+        return false;
+    }
+
+    g_frame_hook_active.store(true, std::memory_order_release);
+    const bool ui_ok = resolve_core_imgui_api();
+    if (!g_ui.get_io) {
+        uintptr_t get_io_rva = 0;
+        if (scan_module_text_unique(module, kImGuiGetIOAobPattern, get_io_rva)) {
+            g_ui.get_io = reinterpret_cast<ImGuiGetIOFn>(reinterpret_cast<unsigned char*>(module) + get_io_rva);
+            log_line("INFO", "resolved ImGui::GetIO via AOB (RVA=0x%08llX)",
+                     static_cast<unsigned long long>(get_io_rva));
+        }
+    }
+    g_in_game_ui_active.store(ui_ok, std::memory_order_release);
+    log_line("INFO", "in-game frame hook active (ImGui::Render RVA=0x%08llX, in_game_ui=%s)",
+             static_cast<unsigned long long>(render_rva), ui_ok ? "ACTIVE" : "INACTIVE");
     return true;
 }
 

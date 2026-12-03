@@ -38,8 +38,8 @@ def main() -> int:
     parser.add_argument("--output", type=Path, help="Write notes to this file")
     args = parser.parse_args()
 
-    if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
-        parser.error("version must use the X.Y.Z format")
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", args.version):
+        parser.error("version must use the X.Y.Z or X.Y.Z-prerelease format")
 
     try:
         notes = release_notes(args.changelog.read_text(encoding="utf-8"), args.version)

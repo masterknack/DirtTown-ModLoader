@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -14,10 +15,43 @@ struct ScriptTransformResult {
     std::string error;
 };
 
+struct FrameContext {
+    float dt = 0.0f;
+    unsigned long long frame = 0;
+    float width = 0.0f;
+    float height = 0.0f;
+    bool in_menu = false;
+};
+
+struct UiDrawBridge {
+    void* user = nullptr;
+    bool (*begin_panel)(void* user, const char* id, const char* title,
+                        float x, float y, float width, bool hud, bool* open_inout) = nullptr;
+    void (*end_panel)(void* user) = nullptr;
+    void (*text)(void* user, const char* text, uint32_t rgba) = nullptr;
+    void (*header)(void* user, const char* text) = nullptr;
+    bool (*button)(void* user, const char* id_label, bool active) = nullptr;
+    void (*progress)(void* user, float fraction, const char* label) = nullptr;
+    void (*separator)(void* user) = nullptr;
+    void (*same_line)(void* user, float spacing) = nullptr;
+    void (*spacer)(void* user, float height) = nullptr;
+};
+
+struct LuaPanelStatus {
+    std::string key;
+    std::string title;
+    std::string mod_name;
+    bool open = false;
+    bool hud = false;
+    bool disabled = false;
+};
+
 struct ScriptHostSummary {
     unsigned int loaded_scripts = 0;
     unsigned int failed_scripts = 0;
     unsigned int registered_hooks = 0;
+    unsigned int registered_panels = 0;
+    unsigned int registered_frame_hooks = 0;
     unsigned int patches_applied = 0;
     unsigned int runtime_errors = 0;
     std::vector<std::string> recent_errors;
@@ -31,6 +65,14 @@ bool script_host_initialize_from_session();
 bool script_host_has_matching_hooks(const std::wstring& resource_path);
 ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
                                              std::vector<char>& bytes);
+void script_host_dispatch_frame(const FrameContext& frame);
+void script_host_render_ui_panels(const UiDrawBridge& bridge);
+bool script_host_is_ui_visible();
+void script_host_set_ui_visible(bool visible);
+void script_host_toggle_ui_visible();
+unsigned int script_host_panel_count();
+std::vector<LuaPanelStatus> script_host_list_panels();
+bool script_host_set_panel_open_by_key(const std::string& key, bool open);
 ScriptHostSummary script_host_summary();
 
 } // namespace dt_hook

@@ -25,11 +25,23 @@ LOG = logging.getLogger('modloader')
 MAX_ZIP_INSTALL_FILES = 5000
 MAX_ZIP_INSTALL_BYTES = 512 * 1024 * 1024
 MAX_SCRIPT_FILE_BYTES = 1024 * 1024
+MOD_ROOT_DOC_FILES = frozenset({
+    'readme.md',
+    'readme.txt',
+    'license',
+    'license.txt',
+    'license.md',
+    'changelog.md',
+})
 
 
 def _is_mod_script_path(rel):
     lower = rel.casefold()
     return lower.startswith('scripts/') and lower.endswith('.lua') and not lower.endswith('/.lua')
+
+
+def _is_mod_doc_file(rel):
+    return '/' not in rel and '\\' not in rel and rel.casefold() in MOD_ROOT_DOC_FILES
 
 
 def _safe_mod_folder(root, name):
@@ -127,6 +139,8 @@ def _inspect_inactive_mod(mod, names):
                 scripts.append(rel)
                 continue
             if rel not in names:
+                if _is_mod_doc_file(rel):
+                    continue
                 if not first_error:
                     first_error = f'Unknown resource: {rel}'
                 continue
@@ -260,6 +274,8 @@ def analyze_mods(root, names, profile=None):
                 mod_scripts.append(rel)
                 continue
             if rel not in names:
+                if _is_mod_doc_file(rel):
+                    continue
                 raise ValueError(f'Unknown resource: {name}/{rel}')
             if rel.lower().endswith('.toml'):
                 tomllib.loads(p.read_text(encoding='utf-8-sig'))
@@ -570,7 +586,8 @@ def install_mod_zip(root, archive_path):
                     raise ValueError(f'Duplicate file path in mod ZIP: {rel}')
                 seen_rel.add(rel_key)
                 is_script = _is_mod_script_path(rel)
-                if rel_key != 'mod.toml' and not is_script and rel not in valid_resources:
+                is_doc = rel not in valid_resources and _is_mod_doc_file(rel)
+                if rel_key != 'mod.toml' and not is_script and not is_doc and rel not in valid_resources:
                     raise ValueError(f'Mod ZIP contains unknown resource not in data.pack: {rel}')
                 target = staging.joinpath(*rel.split('/'))
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -601,6 +618,8 @@ def install_mod_zip(root, archive_path):
                         raise ValueError(f'Lua script exceeds 1 MiB limit: {rel}')
                     target.read_text(encoding='utf-8-sig')
                     script_count += 1
+                elif is_doc:
+                    pass
                 else:
                     if rel.lower().endswith('.toml'):
                         tomllib.loads(target.read_text(encoding='utf-8-sig'))

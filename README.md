@@ -2,12 +2,12 @@
 
 Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** manager, and Steam session launcher for **Dirt Town Demo** on Windows.
 
-- **Latest release:** [`v0.8.4`](https://github.com/masterknack/DirtTown-ModLoader/releases/tag/v0.8.4) — [Download latest release](https://github.com/masterknack/DirtTown-ModLoader/releases/latest)
+- **Latest release:** [`v0.8.5`](https://github.com/masterknack/DirtTown-ModLoader/releases/tag/v0.8.5) — [Download latest release](https://github.com/masterknack/DirtTown-ModLoader/releases/latest)
 - **Release packages:**
-  - **Players (Windows x64):** `DirtTown-ModLoader-v0.8.4-win64.zip`
-  - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.4.zip`
-  - **Mod creators (SDK, with examples):** `DirtTown-ModLoader-SDK-Examples-v0.8.4.zip`
-- **Supported game & build:** Dirt Town Demo on Steam (Windows). Dynamic Overlay, Lua 5.4 script patching, live resource diagnostics, and the native in-game **MODS** panel require 64-bit Windows and the verified `dirttown.exe` build (`SHA-256: d8fddd701778b9c4e19ffeedc68243d49bac983c87e6900cc6d14f6997c0e898`). On other builds, default launch falls back automatically to Archive Mode.
+  - **Players (Windows x64):** `DirtTown-ModLoader-v0.8.5-win64.zip`
+  - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.5.zip`
+  - **Mod creators (SDK, with examples):** `DirtTown-ModLoader-SDK-Examples-v0.8.5.zip`
+- **Supported game & build:** Dirt Town Demo on Steam (Windows). Dynamic Overlay and Lua 5.4 script patching work on the verified `dirttown.exe` build (`SHA-256: d8fddd701778b9c4e19ffeedc68243d49bac983c87e6900cc6d14f6997c0e898`) as well as compatible builds matched via fail-closed AOB + PE IAT scanning; the native in-game **MODS** panel and `dt.ui.*` require verified UI signatures. On unsupported builds, default launch falls back automatically to Archive Mode.
 - **Documentation:** [Changelog](CHANGELOG.md) | [Hook details](src/hook/README.md) | [Modding SDK](sdk/README.md) | [SDK Design](sdk/DESIGN.md) | [Release process](RELEASING.md)
 
 ## Screenshots
@@ -21,11 +21,11 @@ Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** m
 ### CLI launcher output
 ![DirtTown ModLoader console](assets/images/console.png)
 
-## Quick Start (`v0.8.4` Release ZIP)
+## Quick Start (`v0.8.5` Release ZIP)
 
 No Python installation is required to use the packaged executable.
 
-1. Download **`DirtTown-ModLoader-v0.8.4-win64.zip`** from [Releases](https://github.com/masterknack/DirtTown-ModLoader/releases/latest) (you can verify the download against `DirtTown-ModLoader-v0.8.4-win64.zip.sha256`).
+1. Download **`DirtTown-ModLoader-v0.8.5-win64.zip`** from [Releases](https://github.com/masterknack/DirtTown-ModLoader/releases/latest) (you can verify the download against `DirtTown-ModLoader-v0.8.5-win64.zip.sha256`).
 2. Extract **`modloader_dt.exe`** and the **`modloader/`** folder (which includes `modloader/dt_hook.dll`) into your Dirt Town Demo installation folder, next to `dirttown.exe` and `data.pack`.
    - *Upgrading from `v0.8.2`?* Remove the old `modloader/dirt_town_mod_overlay.dll`. Existing `modloader/load-order.toml` and `modloader/game-archive.json` files are migrated automatically to `modloader/config.toml` and hidden `modloader/.state.json`.
 3. Close Dirt Town Demo if it is running (Steam itself can stay open).
@@ -49,9 +49,9 @@ ModLoader supports two launch modes. Both apply exact-path replacements for file
 
 | Aspect | Dynamic Overlay | Archive Mode |
 | :--- | :--- | :--- |
-| **When selected** | Selected automatically on default launch when `modloader/dt_hook.dll` is present, `dirttown.exe` matches the verified SHA-256, and `modloader/config.toml` does not save `overlay_mode = "ARCHIVE"`. Force with `--dynamic-overlay`. | Selected automatically on default launch if the hook DLL is missing, `dirttown.exe` is an unsupported build, or `overlay_mode = "ARCHIVE"` is saved. Force with `--archive-mode`. |
+| **When selected** | Selected automatically on default launch when `modloader/dt_hook.dll` is present, `dirttown.exe` matches the verified SHA-256 (or passes fail-closed AOB + IAT scanning), and `modloader/config.toml` does not save `overlay_mode = "ARCHIVE"`. Force with `--dynamic-overlay`. | Selected automatically on default launch if the hook DLL is missing, `dirttown.exe` is an unsupported build, or `overlay_mode = "ARCHIVE"` is saved. Force with `--archive-mode`. |
 | **Writes to `data.pack` on disk?** | **No.** `data.pack` is validated and hashed, never copied or modified. Mod bytes (and Lua patches) are supplied at resource-open time by the hook. | **Yes (temporary).** With 1+ active file overrides, builds `modloader/data.pack.staged`, backs up `data.pack` to `modloader/data.pack.original`, replaces `data.pack`, verifies hashes before Steam launches, and restores `data.pack` after a normal session. With 0 active overrides, starts vanilla without modifying `data.pack`. |
-| **Lua 5.4 script mods** | **Supported.** Sandboxed Lua 5.4.7 scripts patch resources from `data.pack` or `mods/` in load-order sequence (lowest priority first, `#1` last). | **Not supported** (logs a warning if active Lua scripts are present). |
+| **Lua 5.4 script mods** | **Supported.** Sandboxed Lua 5.4.7 scripts patch resources from `data.pack` or `mods/` in load-order sequence (lowest priority first, `#1` last) and can draw native-styled in-game UI panels (`dt.ui.panel`, toggle with `Ctrl+F11`). | **Not supported** (logs a warning if active Lua scripts are present). |
 | **Disk writes under `modloader/`** | Keeps transient IPC/session files in hidden `modloader/.runtime/` (removed on clean exit) and `modloader/last.log` (removed on clean non-debug exit). | Also writes temporary staged/backup archive and `recovery-state.json` under `modloader/` while active, removing them after normal restore. |
 | **Restart required? (No live reload)** | **Yes.** Replacement and Lua patching happen when the game opens a resource; already loaded/cached objects are not refreshed. Editing a mod file while the game runs triggers a SHA-256 mismatch fallback (`FALLBACK/PACK_FALLBACK`) to `data.pack` on the next read. Restart via ModLoader (or **Apply & Restart**) to apply edits. | **Yes.** `data.pack` is built before launch; edits to `mods/` require restarting through ModLoader (or **Apply & Restart**). |
 | **Unsupported build / missing DLL** | On default launch, falls back to Archive Mode. With explicit `--dynamic-overlay`, refuses to launch if the hook DLL is missing; if the DLL exists on an unsupported `dirttown.exe`, the hook fails closed (`UNSUPPORTED_BUILD`) and the game runs vanilla without dynamic overrides. | Requires a compatible `data.pack`; other builds are not guaranteed. Live resource diagnostics and the native **MODS** panel are unavailable if the DLL is missing or the build is unsupported. |
@@ -205,7 +205,7 @@ Run `.\modloader_dt.exe --help` for the full list of CLI flags.
 | **`v0.8.2`** | Published | Dynamic Overlay default, native Dear ImGui **MODS** panel, `load-order.toml`, `--install-mod`, `--set-order`, colored CLI, expanded `--mod-report`. |
 | **`v0.8.3`** | Published | Clean `modloader/` layout (`dt_hook.dll`, `config.toml`, hidden `.runtime/` & `.state.json`, lock/log cleanup, `debug` toggle), modular `src/` refactor, `win64` + `sdk` + `sdk-examples` release packages. |
 | **`v0.8.4`** | Published | Embedded sandboxed **Lua 5.4.7** runtime in `dt_hook.dll`, conflict-free `dt.on_resource` and comment-preserving `dt.toml.*` patching (scalars + flat arrays), `dt.has` capability probing, LuaLS stubs, and `lua_patch` SDK example. |
-| **`v0.8.5`** | Planned | Byte-pattern (AOB) signature scanning and IAT allocator resolution for resilience across game updates; in-game Dear ImGui frame hook (`dt.ui.*` mod config panels and HUD widgets during gameplay). |
+| **`v0.8.5`** | Published | Fail-closed PE64 AOB signature scanning + IAT allocator resolution (`dt_hook.dll` + Python pre-check), `ImGui::Render()` frame hook, `dt.events.on_frame(frame)`, and native-styled `dt.ui.panel(...)` widgets (`Ctrl+F11` toggle) + `lua_ui_panel` SDK example. |
 | **`v0.8.6`** | Planned | Simulation tick hook (`dt.events.on_tick(dt)`) and safe input action queries (`dt.input.*`) after mapping game thread boundaries. |
 | **`v0.9.0`** | Planned | First full Modding SDK (`DirtTown-ModLoader-SDK-v0.9.0.zip`): runtime vehicle/world/camera wrappers (`dt.vehicle.*`, `dt.world.*`), versioned Lua API docs, and multi-mod SDK examples. |
 
@@ -224,9 +224,9 @@ python -m unittest discover -s tests/python -v
 .\scripts\build.ps1 -Profile dev -InstallToGame
 
 # Package Windows x64 + SDK (without examples) + SDK (with examples)
-.\scripts\build.ps1 -Profile release-win64 -Package -Tag v0.8.4
-.\scripts\build.ps1 -Profile sdk -Package -Tag v0.8.4
-.\scripts\build.ps1 -Profile sdk-examples -Package -Tag v0.8.4
+.\scripts\build.ps1 -Profile release-win64 -Package -Tag v0.8.5
+.\scripts\build.ps1 -Profile sdk -Package -Tag v0.8.5
+.\scripts\build.ps1 -Profile sdk-examples -Package -Tag v0.8.5
 ```
 
 For hook internals, build/packaging profiles, and release procedures, see [src/hook/README.md](src/hook/README.md), [RELEASING.md](RELEASING.md), and [sdk/README.md](sdk/README.md).

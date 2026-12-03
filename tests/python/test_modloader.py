@@ -7,6 +7,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+import zipfile
 import zlib
 from pathlib import Path
 from unittest.mock import patch
@@ -1447,6 +1448,130 @@ class ProcessUncertaintyTests(unittest.TestCase):
             self.assertEqual(result, 1)
             self.assertEqual(report['status'], 'nonzero_exit')
             self.assertFalse(report['exit_code_observed'])
+
+    def test_root_mod_docs_are_ignored_in_folders_and_zip_installs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Create a tiny valid data.pack containing machines/truck.toml
+            data_dir = root / 'data' / 'machines'
+            data_dir.mkdir(parents=True)
+            (data_dir / 'truck.toml').write_text('[drive]\nmax_speed = 28\n', encoding='utf-8')
+            loader_archive.pack_directory(root / 'data', root / 'data.pack')
+            names = {'machines/truck.toml'}
+
+            # Active + disabled mods with root README.md and LICENSE should pass cleanly.
+            mod_a = root / 'mods' / 'DocActive'
+            (mod_a / 'scripts').mkdir(parents=True)
+            (mod_a / 'mod.toml').write_text('[mod]\nenabled = true\n', encoding='utf-8')
+            (mod_a / 'README.md').write_text('# Docs\n', encoding='utf-8')
+            (mod_a / 'LICENSE').write_text('MIT\n', encoding='utf-8')
+            (mod_a / 'scripts' / 'init.lua').write_text('dt.log("hi")\n', encoding='utf-8')
+
+            mod_b = root / 'mods' / 'DocDisabled'
+            (mod_b / 'scripts').mkdir(parents=True)
+            (mod_b / 'mod.toml').write_text('[mod]\nenabled = false\n', encoding='utf-8')
+            (mod_b / 'README.md').write_text('# Disabled Docs\n', encoding='utf-8')
+            (mod_b / 'scripts' / 'init.lua').write_text('dt.log("off")\n', encoding='utf-8')
+
+            _overlay, rows, _conflicts, *_ = modloader.analyze_mods(root, names)
+            by_name = {row['name']: row for row in rows}
+            self.assertEqual(by_name['DocActive']['validation_error'], '')
+            self.assertEqual(by_name['DocActive']['scripts'], ['scripts/init.lua'])
+            self.assertEqual(by_name['DocDisabled']['validation_error'], '')
+
+            # ZIP install with root README.md + LICENSE must succeed and preserve them.
+            zip_path = root / 'ZipDocMod.zip'
+            with zipfile.ZipFile(zip_path, 'w') as zf:
+                zf.writestr('ZipDocMod/mod.toml', '[mod]\nid = "zip-doc"\nenabled = true\n')
+                zf.writestr('ZipDocMod/README.md', '# Hello\n')
+                zf.writestr('ZipDocMod/LICENSE.txt', 'MIT\n')
+                zf.writestr('ZipDocMod/scripts/init.lua', 'dt.log("zip")\n')
+            installed = modloader.install_mod_zip(root, zip_path)
+            self.assertTrue((installed / 'README.md').is_file())
+            self.assertTrue((installed / 'scripts' / 'init.lua').is_file())
+
+            # Nested README.md (not at mod root) must still be rejected as an unknown resource.
+            bad_zip = root / 'BadNested.zip'
+            with zipfile.ZipFile(bad_zip, 'w') as zf:
+                zf.writestr('BadNested/mod.toml', '[mod]\nenabled = true\n')
+                zf.writestr('BadNested/sub/README.md', 'nope\n')
+                zf.writestr('BadNested/scripts/init.lua', 'dt.log("x")\n')
+            with self.assertRaisesRegex(ValueError, 'unknown resource'):
+                modloader.install_mod_zip(root, bad_zip)
+
+    def test_v085_cli_highlight_semver_and_hook_tags(self):
+        colored = modloader.highlight_cli_text('DirtTown ModLoader v0.8.5-dev6 [lua:turbo] [lua] [dt_hook]')
+        self.assertIn('\x1b[96mv0.8.5-dev6\x1b[0m', colored)
+        self.assertIn('\x1b[96m[lua:turbo]\x1b[0m', colored)
+        self.assertIn('\x1b[96m[lua]\x1b[0m', colored)
+        self.assertIn('\x1b[96m[dt_hook]\x1b[0m', colored)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Job Object and console guard are Windows-only')
+    def test_v085_job_object_and_console_close_shutdown(self):
+        import subprocess
+        import sys
+        import threading
+        from loader import monitor as loader_monitor
+
+        # 1. Closing GameJobObject terminates an assigned process automatically.
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        job = loader_monitor.GameJobObject()
+        try:
+            self.assertIsNotNone(job.handle)
+            kernel32 = loader_monitor._win32_kernel32()
+            access = (loader_monitor.PROCESS_SET_QUOTA | loader_monitor.PROCESS_TERMINATE |
+                      loader_monitor.SYNCHRONIZE | loader_monitor.PROCESS_QUERY_LIMITED_INFORMATION)
+            proc_handle = kernel32.OpenProcess(access, False, child.pid)
+            self.assertTrue(proc_handle)
+            try:
+                self.assertTrue(job.assign(child.pid, proc_handle))
+            finally:
+                kernel32.CloseHandle(proc_handle)
+            job.close()
+            child.wait(timeout=3.0)
+            self.assertIsNotNone(child.poll())
+        finally:
+            job.close()
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=2.0)
+
+        # 2. supervise() shuts down the tracked process promptly when shutdown_event fires.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'data.pack').write_bytes(b'pack')
+            child2 = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+            shutdown_event = threading.Event()
+            timer = threading.Timer(0.25, shutdown_event.set)
+            timer.start()
+            try:
+                rc = loader_monitor.supervise(
+                    child2, root, {}, interval=2.0, heartbeat=30.0,
+                    shutdown_event=shutdown_event)
+            finally:
+                timer.cancel()
+                if child2.poll() is None:
+                    child2.kill()
+                    child2.wait(timeout=2.0)
+            self.assertEqual(rc, 130)
+            self.assertIsNotNone(child2.poll())
+            session_json = json.loads((modloader.runtime_dir(root) / modloader.SESSION_FILE).read_text(encoding='utf-8'))
+            self.assertEqual(session_json['status'], 'console_closed')
+
+        # 3. ConsoleCloseGuard holds CTRL_CLOSE_EVENT until mark_cleanup_done() is called.
+        guard = loader_monitor.ConsoleCloseGuard(cleanup_wait_timeout=2.0)
+        released = threading.Event()
+
+        def trigger_close():
+            guard._on_ctrl(loader_monitor.CTRL_CLOSE_EVENT)
+            released.set()
+
+        t = threading.Thread(target=trigger_close, daemon=True)
+        t.start()
+        self.assertTrue(guard.shutdown_event.wait(timeout=1.0))
+        self.assertFalse(released.is_set())
+        guard.mark_cleanup_done()
+        self.assertTrue(released.wait(timeout=1.0))
 
 
 if __name__ == '__main__':

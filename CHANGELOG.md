@@ -4,6 +4,26 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-03
+
+### Added
+
+- Added PE64 `.text` AOB byte-pattern scanning (fail-closed unless exactly 1 unique match) for `resource_open`, `ImGui::Render()`, and `ImGui::GetIO()`, plus PE64 Import Address Table (IAT) `malloc`/`free` resolution in `dt_hook.dll` (`src/hook/scanner.cpp`) and in the single-pass Python pre-launch probe (`src/loader/pe_scan.py`).
+- Added an in-game Dear ImGui frame hook on `ImGui::Render()` so Lua mods can run once per rendered frame in both menus and gameplay.
+- Added Lua 5.4 `dt.events.on_frame(fn)` (`frame_events` capability) and native-styled `dt.ui.panel(id, title, draw_fn, opts)` (`in_game_ui` capability) with `ui.header`, `ui.text`, `ui.button`, `ui.checkbox`, `ui.slider`, `ui.progress`, `ui.separator`, `ui.same_line`, `ui.spacer`, per-frame instruction limits (250k), and a 3-error automatic circuit breaker.
+- Added **`Ctrl+F11`** hotkey, a **lua ui: on / off** toggle, per-panel reopen/toggle buttons, and live **Lua Errors** cards inside **MODS → Diagnostics**.
+- Added live unified hook & Lua CLI log streaming (`modloader/.runtime/lua-log.<PID>.tsv`) so `dt.log`, `dt.warn`, `dt.error`, Lua runtime errors, vanilla `data.pack` Lua patches, and `dt_hook` warnings/errors appear in real time in the ModLoader console (`[lua:<mod_id>]`, `[lua]`, `[dt_hook]`) with per-mod rate limiting (32-message burst, 10/s refill, 512 KiB session cap), single-writer log files, and automatic preservation of `last.log` / `mod-report-latest.json` on warnings or errors.
+- Added Windows Job Object process binding (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and a `SetConsoleCtrlHandler` console-close guard so closing the ModLoader CLI window (`X`, `Ctrl+C`, logoff/shutdown, or process kill) automatically shuts down Dirt Town (`WM_CLOSE` with `TerminateProcess` fallback) and completes archive/runtime cleanup before exiting.
+- Added build compatibility reporting (`verified-hash`, `aob-scan`, or `unsupported`) to `--status`.
+- Added in-game UI guide (`sdk/docs/IN_GAME_UI.md`), updated LuaLS type stubs (`sdk/lua/dt.lua`), and added a runnable telemetry/UI panel example (`sdk/examples/lua_ui_panel/`).
+
+### Changed
+
+- Optimized the per-frame Lua render bridge (`src/hook/script_host.cpp`, `src/hook/ui_panel.cpp`): pre-allocated reusable `dt.mod`, `frame`, and `ui` Lua tables (zero per-frame table allocations), replaced hot-path mutex checks with lock-free atomics, and skipped `Ctrl+F11` polling when no Lua panels exist.
+- Switched `frame.dt` measurement to high-resolution `QueryPerformanceCounter` while filtering secondary/offscreen ImGui contexts and duplicate sub-millisecond render passes for accurate in-gameplay FPS and timers.
+- Tuned Lua panel layout and contrast for Dirt Town's light paper theme: fixed panel width clamping (respecting configured `width`), switched default/status text to high-contrast dark ink, matched the **Lua UI Panels** Diagnostics card to warm paper for legible button contrast, and added missing boundary `Dummy()` after `SetCursorScreenPos`.
+- Ignored standard root-level documentation and license files (`README.md`, `README.txt`, `LICENSE`, `LICENSE.txt`, `LICENSE.md`, `CHANGELOG.md`) inside mod folders and `--install-mod` ZIP archives so SDK examples and community mod packages work without deleting their README/LICENSE files.
+
 ## [0.8.4] - 2026-12-02
 
 ### Added

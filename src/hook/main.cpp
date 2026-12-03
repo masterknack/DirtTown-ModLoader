@@ -16,12 +16,13 @@ DWORD WINAPI hook_thread(void*) {
         install_resource_api();
     }
     if (g_resource_api_state == "ACTIVE") {
-        if (g_overlay_mode == "DYNAMIC" && !g_scripts.empty()) {
-            script_host_initialize_from_session();
-        }
         install_parser_diagnostic_hook();
         if (g_native_menu_requested && install_native_menu()) {
             g_native_menu_active.store(true, std::memory_order_release);
+        }
+        install_frame_ui_hook();
+        if (g_overlay_mode == "DYNAMIC" && !g_scripts.empty()) {
+            script_host_initialize_from_session();
         }
     } else {
         g_parser_hook_state = g_resource_api_state == "UNSUPPORTED_BUILD" ? "UNSUPPORTED_BUILD" : "HOOK_FAILED";
@@ -36,9 +37,10 @@ DWORD WINAPI hook_thread(void*) {
         if (g_resource_status_event) SetEvent(g_resource_status_event);
     }
     if (write_hook_ready(g_runtime_directory)) {
-        log_line("INFO", "ready (session=%s, pid=%lu, api=%s, menu=%s)",
+        log_line("INFO", "ready (session=%s, pid=%lu, api=%s, menu=%s, frame_ui=%s)",
                  g_session_id.c_str(), GetCurrentProcessId(), g_resource_api_state.c_str(),
-                 g_native_menu_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE");
+                 g_native_menu_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE",
+                 g_in_game_ui_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE");
     } else {
         log_line("WARN", "failed to write hook handshake (session=%s)", g_session_id.c_str());
     }

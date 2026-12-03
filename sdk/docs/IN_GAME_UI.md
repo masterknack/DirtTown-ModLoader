@@ -1,0 +1,84 @@
+# In-Game UI & Frame Events Guide (`v0.8.5+`)
+
+Starting with **v0.8.5**, `dt_hook.dll` hooks Dirt Town's `ImGui::Render()` pass (located via unique AOB signature scanning) so Lua 5.4 mods can run per-frame logic and draw native-styled panels and HUD widgets **both in the main menu and during gameplay**.
+
+## 1. Checking Capabilities Safely
+
+Always gate UI and frame hooks with `dt.has(...)` so your mod degrades cleanly on future or unsupported builds:
+
+```lua
+if dt.has("frame_events") then
+    dt.events.on_frame(function(frame)
+        -- frame.dt, frame.frame, frame.width, frame.height, frame.in_menu
+    end)
+end
+
+if dt.has("in_game_ui") then
+    dt.ui.panel("my_panel", "My Mod", function(ui)
+        ui.text("Hello from Lua 5.4!", "ok")
+    end)
+end
+```
+
+Players can show/hide all Lua UI panels at any time by pressing **`Ctrl+F11`** or clicking **`lua ui: on / off`** in **MODS → Diagnostics**.
+
+## 2. Registering Panels & HUD Overlays (`dt.ui.panel`)
+
+```lua
+dt.ui.panel(id, title, draw_fn, {
+    x = 24,        -- Initial X position in pixels
+    y = 24,        -- Initial Y position in pixels
+    width = 300,   -- Content width in pixels (180..900)
+    open = true,   -- Starts visible (can be toggled with dt.ui.set_open)
+    hud = false,   -- true = fixed HUD overlay without close button; false = draggable panel
+})
+```
+
+Helper methods:
+- `dt.ui.set_open(id, true|false)` — programmatically show or hide one of your mod's panels.
+- `dt.ui.is_open(id)` — check if your panel is currently open.
+- `dt.ui.is_visible()` / `dt.ui.set_visible(bool)` — read/set global Lua UI visibility (`Ctrl+F11`).
+
+## 3. Widget Reference (Inside `draw_fn(ui)`)
+
+The `ui` table passed to `draw_fn(ui)` is strictly scoped to that draw pass (calling `ui.*` outside `draw_fn` throws an error). Every widget uses Dirt Town's own native ImGui style:
+
+| Function | Return | Description |
+| :--- | :--- | :--- |
+| `ui.header(text)` | — | Bold section header |
+| `ui.text(msg [, color])` | — | Wrapped text; `color` can be `"default"`, `"muted"`, `"ok"`, `"warn"`, `"error"`, or `{ r, g, b [, a] }` (`0..1`) |
+| `ui.button(label [, active])` | `boolean` | Native button; returns `true` on the frame clicked |
+| `ui.checkbox(label, value)` | `new_val, changed` | Native toggle (`[x]` / `[ ]`) |
+| `ui.slider(label, val, min, max [, step])` | `new_val, changed` | Progress bar + `-` / `+` stepper buttons |
+| `ui.progress(fraction [, label])` | — | Native filled bar (`0.0..1.0`) with optional label |
+| `ui.separator()` | — | Horizontal divider line |
+| `ui.same_line([spacing])` | — | Place the next widget on the same row |
+| `ui.spacer([height])` | — | Vertical empty spacing (default `6` px) |
+
+## 4. Per-Frame Callbacks (`dt.events.on_frame`)
+
+```lua
+local elapsed = 0
+local fps_smooth = 60
+
+dt.events.on_frame(function(frame)
+    elapsed = elapsed + frame.dt
+    if frame.dt > 0.0001 then
+        fps_smooth = fps_smooth * 0.92 + (1.0 / frame.dt) * 0.08
+    end
+end)
+```
+
+Fields on `frame`:
+- `frame.dt` (`number`) — seconds since the previous frame.
+- `frame.frame` (`integer`) — monotonic frame counter.
+- `frame.width`, `frame.height` (`number`) — current viewport resolution in pixels.
+- `frame.in_menu` (`boolean`) — `true` while the main menu is active.
+
+## 5. Safety & Performance Guardrails
+
+- **Per-frame instruction limit:** each `on_frame` or `dt.ui.panel` callback is capped at **250,000 Lua VM instructions** per frame so a runaway loop cannot freeze rendering.
+- **Automatic circuit breaker:** if a frame callback or UI panel throws **3 consecutive runtime errors**, ModLoader automatically disables that callback/panel and logs the error once instead of spamming every frame.
+- **Keep `draw_fn` lightweight:** avoid allocating large strings or tables every frame; compute heavy values lazily or at a lower cadence.
+
+See [`../examples/lua_ui_panel/`](../examples/lua_ui_panel/) for a complete runnable mod combining a live FPS HUD with an interactive settings panel.

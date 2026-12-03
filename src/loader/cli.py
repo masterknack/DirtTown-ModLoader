@@ -38,7 +38,7 @@ from .mods import (
     set_load_order_cli,
     set_mod_enabled,
 )
-from .monitor import DEFAULT_STARTUP_TIMEOUT
+from .monitor import ConsoleCloseGuard, DEFAULT_STARTUP_TIMEOUT
 from .report import show_mod_report, show_runtime_status, show_status
 from .session import _resolve_default_overlay_mode, launch, launch_dynamic
 
@@ -57,7 +57,7 @@ _CLI_TOKEN_PATTERN = re.compile(
     r'(?P<err>\b(?:READ_ERROR|ERROR_REPORTED|HOOK_FAILED|UNSUPPORTED_BUILD|INVALID)\b|fatal:)'
     r'|(?P<ok>\b(?:READ_OK|OVERRIDDEN|ACTIVE|READY|VERIFIED_PRESENT|enabled|active)\b)'
     r'|(?P<warn>\b(?:READ_OK_WITH_ERRORS|NOT_ACCESSED|FALLBACK|disabled|not in profile|Conflict winner|Conflict)\b)'
-    r'|(?P<accent>#\d+\b|\bv\d+\.\d+\.\d+\b|\b(?:DYNAMIC|ARCHIVE)\b|\b(?:config\.toml|load-order\.toml|mod\.toml|data\.pack)\b|\bsha256=[0-9a-f]{8,64}\b)'
+    r'|(?P<accent>\[(?:lua(?::[^\]]+)?|dt_hook)\]|#\d+\b|\bv\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\b|\b(?:DYNAMIC|ARCHIVE)\b|\b(?:config\.toml|load-order\.toml|mod\.toml|data\.pack)\b|\bsha256=[0-9a-f]{8,64}\b)'
 )
 
 
@@ -246,11 +246,13 @@ def main(argv=None):
 
     file_handler = None
     keep_log = False
+    console_guard = None
     try:
         with lock(root):
             migrate_legacy_session(root)
             migrate_legacy_config(root)
             debug_mode = _resolve_debug_mode(root, explicit_debug=a.debug)
+            logging.getLogger().setLevel(logging.DEBUG if debug_mode else logging.INFO)
             file_handler = setup_log_file(root, debug=debug_mode)
             LOG.addHandler(file_handler)
             LOG.info('DirtTown ModLoader v%s | %s%s', VERSION, root, ' [debug]' if debug_mode else '')
@@ -308,12 +310,30 @@ def main(argv=None):
                 effective_profile = _resolve_default_profile(root, a.profile)
                 launcher = launch_dynamic if selected_mode == 'DYNAMIC' else launch
                 use_native_menu = True if a.native_menu is None else a.native_menu
+
+                def _on_debug_change(new_debug, restarting=False):
+                    nonlocal file_handler, keep_log, debug_mode
+                    debug_mode = bool(new_debug)
+                    if debug_mode:
+                        keep_log = True
+                    logging.getLogger().setLevel(logging.DEBUG if debug_mode else logging.INFO)
+                    if not restarting:
+                        return file_handler.baseFilename if file_handler else None
+                    old_had_issues = bool(file_handler and getattr(file_handler, 'had_issues', False))
+                    finalize_log_file(file_handler, keep=(keep_log or old_had_issues))
+                    file_handler = setup_log_file(root, debug=debug_mode)
+                    LOG.addHandler(file_handler)
+                    return file_handler.baseFilename
+
+                console_guard = ConsoleCloseGuard().install()
                 rc = launcher(root, a.monitor_interval, a.heartbeat, a.startup_timeout,
                               a.steam_appid, effective_profile,
                               file_handler.baseFilename if file_handler else None,
                               native_menu=use_native_menu,
-                              debug_mode=debug_mode)
-                keep_log = rc != 0
+                              debug_mode=debug_mode,
+                              shutdown_event=console_guard.shutdown_event,
+                              on_debug_change=_on_debug_change)
+                keep_log = keep_log or rc != 0
                 return rc
         return 0
     except KeyboardInterrupt:
@@ -326,3 +346,5 @@ def main(argv=None):
         return 1
     finally:
         finalize_log_file(file_handler, keep=keep_log)
+        if console_guard is not None:
+            console_guard.uninstall()

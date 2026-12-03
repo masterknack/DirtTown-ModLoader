@@ -29,6 +29,7 @@ from .config import (
     recovery_paths,
 )
 from .monitor import matching_process_state
+from .pe_scan import probe_game_executable
 
 LOG = logging.getLogger('modloader')
 
@@ -65,6 +66,17 @@ def show_status(root):
         except Exception as e:
             unknown = ['unavailable']
             LOG.warning('Could not check the game process: %s', e)
+        try:
+            probe = probe_game_executable(exe)
+            if probe['method'] == 'verified-hash':
+                LOG.info('Build compatibility: verified-hash (Dynamic Overlay + Lua + Native MODS)')
+            elif probe['method'] == 'aob-scan':
+                LOG.info('Build compatibility: aob-scan (Dynamic Overlay + Lua; native MODS unavailable; resource_open=0x%08X)',
+                         probe['resource_open_rva'])
+            else:
+                LOG.warning('Build compatibility: unsupported build (default launch falls back to Archive Mode)')
+        except Exception as e:
+            LOG.warning('Could not probe game executable compatibility: %s', e)
     else:
         LOG.warning('Game executable not found: %s', exe)
 

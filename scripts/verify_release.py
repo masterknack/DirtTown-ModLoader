@@ -28,6 +28,7 @@ REQUIRED_ENTRIES_BY_PROFILE = {
         "sdk/DESIGN.md",
         "sdk/docs/RESOURCE_MODS.md",
         "sdk/docs/LUA_SCRIPTING.md",
+        "sdk/docs/IN_GAME_UI.md",
         "sdk/lua/dt.lua",
         "sdk/templates/mod.toml",
         "sdk/templates/init.lua",
@@ -39,6 +40,7 @@ REQUIRED_ENTRIES_BY_PROFILE = {
         "sdk/DESIGN.md",
         "sdk/docs/RESOURCE_MODS.md",
         "sdk/docs/LUA_SCRIPTING.md",
+        "sdk/docs/IN_GAME_UI.md",
         "sdk/lua/dt.lua",
         "sdk/templates/mod.toml",
         "sdk/templates/init.lua",
@@ -47,6 +49,9 @@ REQUIRED_ENTRIES_BY_PROFILE = {
         "sdk/examples/lua_patch/mod.toml",
         "sdk/examples/lua_patch/scripts/init.lua",
         "sdk/examples/lua_patch/README.md",
+        "sdk/examples/lua_ui_panel/mod.toml",
+        "sdk/examples/lua_ui_panel/scripts/init.lua",
+        "sdk/examples/lua_ui_panel/README.md",
     },
 }
 

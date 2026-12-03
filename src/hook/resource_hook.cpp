@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "scanner.hpp"
 #include "script_host.hpp"
 
 namespace dt_hook {
@@ -135,13 +136,21 @@ bool replace_game_bytes_with_allocator(void** output, const std::vector<char>& b
 }
 
 static bool replace_game_bytes(void** output, const std::vector<char>& bytes, std::string& failure) {
-    HMODULE executable = GetModuleHandleW(nullptr);
-    if (!executable) {
-        failure = "game module base unavailable";
-        return false;
+    GameMalloc game_malloc = g_resolved_game_malloc;
+    GameFree game_free = g_resolved_game_free;
+    if (!game_malloc || !game_free) {
+        HMODULE executable = GetModuleHandleW(nullptr);
+        if (!executable) {
+            failure = "game module base unavailable";
+            return false;
+        }
+        game_malloc = reinterpret_cast<GameMalloc>(resolve_pe_iat_function(executable, "malloc"));
+        game_free = reinterpret_cast<GameFree>(resolve_pe_iat_function(executable, "free"));
+        if ((!game_malloc || !game_free) && g_game_executable_hash == kSupportedGameSha256) {
+            game_malloc = reinterpret_cast<GameMalloc>(reinterpret_cast<uintptr_t>(executable) + kGameMallocRva);
+            game_free = reinterpret_cast<GameFree>(reinterpret_cast<uintptr_t>(executable) + kGameFreeRva);
+        }
     }
-    auto game_malloc = reinterpret_cast<GameMalloc>(reinterpret_cast<uintptr_t>(executable) + kGameMallocRva);
-    auto game_free = reinterpret_cast<GameFree>(reinterpret_cast<uintptr_t>(executable) + kGameFreeRva);
     return replace_game_bytes_with_allocator(output, bytes, failure, game_malloc, game_free);
 }
 
@@ -278,16 +287,25 @@ static uintptr_t __fastcall resource_open_detour(const void* game_path, void** o
                         std::string replace_failure;
                         if (replace_game_bytes(output, bytes, replace_failure)) {
                             std::string path_utf8;
+                            std::string mod_id_utf8;
                             wide_to_utf8(relative, path_utf8);
-                            log_line("INFO", "Lua patched resource: %s (%u hooks, %zu bytes)",
-                                     path_utf8.c_str(), script_res.hooks_modified, bytes.size());
+                            wide_to_utf8(script_res.last_mod_id, mod_id_utf8);
+                            emit_lua_log("INFO", mod_id_utf8,
+                                         "Patched data.pack resource: " + path_utf8 + " (" +
+                                         std::to_string(script_res.hooks_modified) + " hook(s), " +
+                                         std::to_string(bytes.size()) + " bytes)");
                         } else {
-                            log_line("WARN", "Lua patch rejected by allocator: %s", replace_failure.c_str());
+                            std::string mod_id_utf8;
+                            wide_to_utf8(script_res.last_mod_id, mod_id_utf8);
+                            emit_lua_log("WARN", mod_id_utf8,
+                                         "Lua patch rejected by allocator: " + replace_failure);
                         }
                     }
                 }
             } catch (...) {
-                log_line("ERROR", "exception applying Lua patch");
+                std::string path_utf8;
+                wide_to_utf8(relative, path_utf8);
+                emit_lua_log("ERROR", "lua", "Exception applying Lua patch for " + path_utf8);
             }
         }
         return result;
@@ -360,14 +378,46 @@ bool install_resource_api() {
         log_line("WARN", "failed to hash game executable");
         return false;
     }
-    if (g_game_executable_hash != kSupportedGameSha256) {
-        g_resource_api_state = "UNSUPPORTED_BUILD";
-        log_line("WARN", "unsupported game build (sha256=%s)", g_game_executable_hash.c_str());
+
+    HMODULE module = GetModuleHandleW(nullptr);
+    const uintptr_t base = reinterpret_cast<uintptr_t>(module);
+    if (!module || !base) {
+        g_resource_api_state = "HOOK_FAILED";
+        log_line("ERROR", "failed to resolve main module handle");
         return false;
     }
 
-    const uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    void* target = reinterpret_cast<void*>(base + kResourceOpenRva);
+    // Resolve allocator from PE IAT first (build-independent), with verified-hash thunk fallback.
+    g_resolved_game_malloc = reinterpret_cast<GameMalloc>(resolve_pe_iat_function(module, "malloc"));
+    g_resolved_game_free = reinterpret_cast<GameFree>(resolve_pe_iat_function(module, "free"));
+    if ((!g_resolved_game_malloc || !g_resolved_game_free) &&
+        g_game_executable_hash == kSupportedGameSha256) {
+        g_resolved_game_malloc = reinterpret_cast<GameMalloc>(base + kGameMallocRva);
+        g_resolved_game_free = reinterpret_cast<GameFree>(base + kGameFreeRva);
+    }
+    if (!g_resolved_game_malloc || !g_resolved_game_free) {
+        g_resource_api_state = "UNSUPPORTED_BUILD";
+        log_line("WARN", "unsupported game build: could not resolve malloc/free from PE IAT (sha256=%s)",
+                 g_game_executable_hash.c_str());
+        return false;
+    }
+
+    uintptr_t resolved_rva = 0;
+    if (g_game_executable_hash == kSupportedGameSha256) {
+        resolved_rva = kResourceOpenRva;
+        g_resource_resolve_method = "verified-hash";
+    } else {
+        size_t match_count = 0;
+        if (!scan_module_text_unique(module, kResourceOpenAobPattern, resolved_rva, &match_count)) {
+            g_resource_api_state = "UNSUPPORTED_BUILD";
+            log_line("WARN", "unsupported game build (sha256=%s, aob_matches=%zu)",
+                     g_game_executable_hash.c_str(), match_count);
+            return false;
+        }
+        g_resource_resolve_method = "aob-scan";
+    }
+
+    void* target = reinterpret_cast<void*>(base + resolved_rva);
     MH_STATUS status = MH_Initialize();
     if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED) {
         g_resource_api_state = "HOOK_FAILED";
@@ -389,7 +439,8 @@ bool install_resource_api() {
         return false;
     }
     g_resource_api_state = "ACTIVE";
-    log_line("INFO", "resource hook active (RVA=0x%08llX)", static_cast<unsigned long long>(kResourceOpenRva));
+    log_line("INFO", "resource hook active (RVA=0x%08llX, method=%s, allocator=IAT)",
+             static_cast<unsigned long long>(resolved_rva), g_resource_resolve_method.c_str());
     return true;
 }
 

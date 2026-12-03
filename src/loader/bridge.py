@@ -743,6 +743,65 @@ def resource_api_status_path(path, pid):
     return path.with_name(f'{path.stem}.{pid}{path.suffix}')
 
 
+def lua_log_path(path, pid):
+    """Return the per-process Lua CLI log stream file written by dt_hook.dll."""
+    if path is None:
+        return None
+    if type(pid) is not int or pid <= 0:
+        raise ValueError('Game PID must be a positive integer')
+    return Path(path).parent / f'lua-log.{pid}.tsv'
+
+
+def read_lua_log_entries(path, offset=0, *, session_id=None, max_chunk_bytes=1024 * 1024):
+    """Incrementally read complete session-bound Lua log rows from lua-log.<PID>.tsv."""
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError('Lua log stream must not be a symlink')
+    if not path.exists():
+        return [], offset
+    if not path.is_file():
+        raise ValueError('Lua log stream must be a regular file')
+    file_size = path.stat().st_size
+    if offset < 0 or file_size < offset:
+        offset = 0
+    if file_size == offset:
+        return [], offset
+    with path.open('rb') as handle:
+        handle.seek(offset)
+        data = handle.read(max_chunk_bytes)
+    last_nl = data.rfind(b'\n')
+    if last_nl < 0:
+        return [], offset
+    chunk = data[:last_nl + 1]
+    new_offset = offset + len(chunk)
+    entries = []
+    for raw_line in chunk.split(b'\n')[:-1]:
+        raw_line = raw_line.rstrip(b'\r')
+        if not raw_line:
+            continue
+        try:
+            text_line = raw_line.decode('ascii')
+        except UnicodeDecodeError:
+            continue
+        fields = text_line.split('\t')
+        if len(fields) != 4:
+            continue
+        row_session, level, hex_mod, hex_msg = fields
+        if session_id is not None and row_session != session_id:
+            continue
+        if level not in {'DEBUG', 'INFO', 'WARN', 'ERROR'}:
+            continue
+        try:
+            mod_id = bytes.fromhex(hex_mod).decode('utf-8') if hex_mod else 'lua'
+            message = bytes.fromhex(hex_msg).decode('utf-8') if hex_msg else ''
+        except (ValueError, UnicodeDecodeError):
+            continue
+        mod_id = ''.join(ch if ord(ch) >= 32 else ' ' for ch in mod_id).strip() or 'lua'
+        message = ''.join(ch if ord(ch) >= 32 else ' ' for ch in message)
+        entries.append((level, mod_id, message))
+    return entries, new_offset
+
+
 def read_resource_api_status(path, *, session_id=None, pid=None,
                              expected_archive_hash=None, expected_mods=None,
                              expected_resources=None, expected_overlay_mode=None,
@@ -1067,6 +1126,9 @@ class ResourceApiWatcher:
         self._last = None
         self._last_event_sequence = 0
         self._reported_error = None
+        self._lua_log_path = lua_log_path(self.status_path, self.pid)
+        self._lua_log_offset = 0
+        self.had_runtime_issues = False
         self._thread = threading.Thread(
             target=self._run, name=f'DirtTownResourceAPI-{pid}', daemon=True)
 
@@ -1078,7 +1140,34 @@ class ResourceApiWatcher:
         self._stop.set()
         if self._thread.is_alive() and threading.current_thread() is not self._thread:
             self._thread.join(timeout=3)
+        self._drain_lua_log()
         self._report_final()
+
+    def _drain_lua_log(self):
+        if self._lua_log_path is None:
+            return
+        try:
+            entries, self._lua_log_offset = read_lua_log_entries(
+                self._lua_log_path, self._lua_log_offset, session_id=self.session_id)
+        except (OSError, ValueError):
+            return
+        for level, mod_id, message in entries:
+            if mod_id == 'dt_hook':
+                prefix = '[dt_hook]'
+            elif mod_id == 'lua':
+                prefix = '[lua]'
+            else:
+                prefix = f'[lua:{mod_id}]'
+            if level == 'ERROR':
+                self.had_runtime_issues = True
+                LOG.error('%s %s', prefix, message)
+            elif level == 'WARN':
+                self.had_runtime_issues = True
+                LOG.warning('%s %s', prefix, message)
+            elif level == 'DEBUG':
+                LOG.debug('%s %s', prefix, message)
+            else:
+                LOG.info('%s %s', prefix, message)
 
     def _read(self):
         return read_resource_api_status(
@@ -1167,6 +1256,7 @@ class ResourceApiWatcher:
 
     def _run(self):
         while not self._stop.is_set():
+            self._drain_lua_log()
             try:
                 status = self._read()
                 self._consume(status)
@@ -1196,6 +1286,10 @@ def remove_active_mods(path):
     paths.extend(
         candidate for candidate in path.parent.glob('pending-config.*.tsv')
         if re.fullmatch(r'pending-config\.\d+\.tsv', candidate.name)
+    )
+    paths.extend(
+        candidate for candidate in path.parent.glob('lua-log.*.tsv')
+        if re.fullmatch(r'lua-log\.\d+\.tsv', candidate.name)
     )
     for target in paths:
         if target.is_symlink():
@@ -1440,6 +1534,10 @@ class HookWatcher:
     def start(self):
         self._thread.start()
         return self
+
+    @property
+    def had_runtime_issues(self):
+        return any(watcher.had_runtime_issues for watcher in self._resource_api_watchers.values())
 
     def stop(self):
         self._stop.set()

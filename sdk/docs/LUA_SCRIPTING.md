@@ -44,19 +44,19 @@ Copy [`../templates/mod.toml`](../templates/mod.toml) and [`../templates/init.lu
 
 ### Metadata & Capabilities
 
-- `dt.api_version` (`string`) — ModLoader script API version (e.g. `"0.8.4"`).
+- `dt.api_version` (`string`) — ModLoader script API version (e.g. `"0.8.5"`).
 - `dt.overlay_mode` (`"DYNAMIC" | "ARCHIVE"`) — Active launch mode.
 - `dt.mod` (`{ id: string, name: string }`) — Metadata of the currently executing mod.
 - `dt.has(capability) -> boolean` — Probe optional SDK capabilities before calling them.
-  - Available in `v0.8.4`: `"logging"`, `"resource_patch"`, `"toml_patch"`.
+  - Available in `v0.8.5`: `"logging"`, `"resource_patch"`, `"toml_patch"`, `"frame_events"`, `"in_game_ui"`.
 
 ### Logging
 
-- `dt.log(message)` — Writes `[lua:<mod_id>] <message>` at `INFO` level.
-- `dt.warn(message)` — Writes at `WARN` level.
-- `dt.error(message)` — Writes at `ERROR` level.
+- `dt.log(message)` — Streams `[lua:<mod_id>] <message>` at `INFO` level live to the ModLoader CLI console and session log.
+- `dt.warn(message)` — Streams at `WARN` level (and preserves `modloader/last.log` on exit).
+- `dt.error(message)` — Streams at `ERROR` level (and preserves `modloader/last.log` on exit).
 
-Run `.\modloader_dt.exe --debug` to inspect log messages in `modloader/logs/`.
+Per-mod log output is rate-limited (32-message burst, 10 messages/sec refill, 512 KiB session cap) so accidental logging inside `dt.events.on_frame` cannot flood the console or disk. Run `.\modloader_dt.exe --debug` to keep rotated logs in `modloader/logs/`.
 
 ### Resource Hooks
 

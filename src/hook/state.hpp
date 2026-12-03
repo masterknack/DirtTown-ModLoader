@@ -31,7 +31,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.4"
+#define MODLOADER_VERSION "0.8.5"
 #endif
 
 namespace dt_hook {
@@ -220,6 +220,8 @@ extern bool g_mod_data_valid;
 extern bool g_panel_open;
 extern bool g_native_menu_requested;
 extern std::atomic<bool> g_native_menu_active;
+extern std::atomic<bool> g_frame_hook_active;
+extern std::atomic<bool> g_in_game_ui_active;
 extern std::atomic<unsigned long long> g_mod_list_presses;
 extern int g_panel_tab;
 extern int g_status_filter;
@@ -244,9 +246,15 @@ extern std::atomic<bool> g_resource_status_dirty;
 extern HANDLE g_resource_status_event;
 extern ResourceOpenFunction g_original_resource_open;
 extern UcrtCommonVfprintfFunction g_original_common_vfprintf;
+extern GameMalloc g_resolved_game_malloc;
+extern GameFree g_resolved_game_free;
+extern std::string g_resource_resolve_method;
 
 // Common utilities & metadata (metadata.cpp)
 void log_line(const char* level, const char* format, ...);
+std::wstring lua_log_path();
+void reset_lua_log_state();
+void emit_lua_log(const char* level, const std::string& mod_id, const std::string& message);
 std::wstring module_directory();
 bool read_file(const std::wstring& path, std::string& output);
 bool decode_hex(const std::string& encoded, std::string& decoded);
@@ -315,5 +323,6 @@ COLORREF runtime_event_color(const RuntimeEvent* event);
 LiveUiSnapshot capture_live_ui_snapshot();
 std::vector<int> filtered_snapshot_rows(const LiveUiSnapshot& snapshot, int filter);
 bool install_native_menu();
+bool install_frame_ui_hook();
 
 } // namespace dt_hook
