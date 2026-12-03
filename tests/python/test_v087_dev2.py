@@ -233,7 +233,10 @@ class TestSentryTelemetry(unittest.TestCase):
         self.assertFalse(is_telemetry_active())
 
     def test_mock_transport_captures_exception_and_dedups_hook_errors(self):
-        import sentry_sdk
+        try:
+            import sentry_sdk
+        except ImportError:
+            self.skipTest('sentry-sdk not installed in this Python environment')
         sent = []
 
         class _CaptureTransport(sentry_sdk.Transport):

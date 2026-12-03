@@ -4,6 +4,13 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+### Added (`0.8.7-dev4`)
+
+- Redesigned the in-game native **MODS** panel (`src/hook/ui_panel.cpp`) in Dirt Town's cohesive warm-paper palette with high-contrast dark ink and a new **`[ ] Expert`** mode toggle:
+  - **Default Player Mode:** clean, clutter-free mod list with display names, author/description, clear status badges (`Active`, `Off`, `Pending restart`, `Error`), one-click `[x] Enabled` / `[ ] Disabled` switches, prominent `Apply & Restart`, profile selector (when profiles exist), and `Telemetry: on/off`.
+  - **Expert Mode (`[x] Expert`):** reveals the **Diagnostics** tab, `Save` / `Reset` / `Mode: Dynamic|Archive` / `Enable All` / `Disable All` / `Debug: on|off` controls, priority ranks (`#1`, `Up`/`Down`), internal `[mod-id]` tags, expandable `Files / Scripts` lists, conflict details, and full warm-paper resource/Lua diagnostics.
+- Fixed GitHub Actions CI (`ci-release.yml`) to install `requirements-build.txt` before running Python unit tests, and updated the roadmap table in `README.md`.
+
 ### Added (`0.8.7-dev3`)
 
 - Added native in-game **Welcome / What's New & Opt-In Telemetry** modal inside Dirt Town's Main Menu (`src/hook/ui_panel.cpp`, `src/loader/onboarding.py`) and live **`telemetry: on / off`** toggle in **MODS → Diagnostics**: telemetry starts strictly disabled by default until the player confirms in the dialog (where the optional checkbox is pre-checked and labeled optional), syncing immediately back to ModLoader via `onboarding-choice.<PID>.tsv` (`crash_reporting` + `last_seen_version` persisted in `modloader/config.toml`, zero restart required).

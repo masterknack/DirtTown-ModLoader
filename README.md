@@ -224,8 +224,11 @@ DirtTown ModLoader includes **strictly opt-in** anonymous crash reporting and li
 | **`v0.8.3`** | Published | Clean `modloader/` layout (`dt_hook.dll`, `config.toml`, hidden `.runtime/` & `.state.json`, lock/log cleanup, `debug` toggle), modular `src/` refactor, `win64` + `sdk` + `sdk-examples` release packages. |
 | **`v0.8.4`** | Published | Embedded sandboxed **Lua 5.4.7** runtime in `dt_hook.dll`, conflict-free `dt.on_resource` and comment-preserving `dt.toml.*` patching (scalars + flat arrays), `dt.has` capability probing, LuaLS stubs, and `lua_patch` SDK example. |
 | **`v0.8.5`** | Published | Fail-closed PE64 AOB signature scanning + IAT allocator resolution (`dt_hook.dll` + Python pre-check), `ImGui::Render()` frame hook, `dt.events.on_frame(frame)`, and native-styled `dt.ui.panel(...)` widgets (`Ctrl+F11` toggle) + `lua_ui_panel` SDK example. |
-| **`v0.8.6`** | Planned | Simulation tick hook (`dt.events.on_tick(dt)`) and safe input action queries (`dt.input.*`) after mapping game thread boundaries. |
-| **`v0.9.0`** | Planned | First full Modding SDK (`DirtTown-ModLoader-SDK-v0.9.0.zip`): runtime vehicle/world/camera wrappers (`dt.vehicle.*`, `dt.world.*`), versioned Lua API docs, and multi-mod SDK examples. |
+| **`v0.8.6`** | Published | Simulation tick hook (`dt.events.on_tick`), native 84-action input layer (`dt.input.*`), in-game cursor mode (`Ctrl+F12`), per-panel `hotkey` / `show_in` / `auto_cursor`, lifecycle events (`loading`/`menu`/`gameplay`/`pause`/`focus`), timers (`dt.events.after`/`every`), and standalone hotkeys. |
+| **`v0.8.7`** | In Progress | Sandboxed `dt.storage`, Custom Event Bus (`dt.events.emit`), Simple HUD (`anchor` + `dt.notify()`), Opt-in Mod Toolbar, direct `.zip` mods in `mods/`, data-driven preflight TOML validator, redesigned user-friendly **MODS** panel with **Expert** mode, native Welcome / opt-in Sentry telemetry modal, and `SECURITY.md`. |
+| **`v0.8.8`** | Planned | RE & simple Lua APIs for world/camera/map (`dt.world.*`, `dt.camera.*`, `dt.map.*`) and native game HUD control/editing (`dt.hud.*`). |
+| **`v0.8.9`** | Planned | RE & Lua API for vehicle inspection, tuning, and safe spawning (`dt.vehicle.*`). |
+| **`v0.9.0`** | Planned | First full Modding SDK release (`DirtTown-ModLoader-SDK-v0.9.0.zip`) with frozen API contract, beginner quick-start examples, and multi-mod SDK examples. |
 
 See [sdk/DESIGN.md](sdk/DESIGN.md) for the detailed capability table and safety contracts.
 
