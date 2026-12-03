@@ -6,8 +6,8 @@ import zipfile
 from pathlib import Path
 
 from loader.archive import build, entries, pack_directory
-from loader.bridge import read_active_mods_manifest, write_active_mods
-from loader.config import cleanup_runtime_dir, digest, read_config, save_config
+from loader.bridge import read_active_mods_manifest, read_onboarding_choice, write_active_mods
+from loader.config import VERSION, cleanup_runtime_dir, digest, read_config, save_config
 from loader.mods import (
     analyze_mods,
     create_profile,
@@ -15,11 +15,14 @@ from loader.mods import (
     set_mod_enabled,
     stage_zip_mods_for_dynamic,
 )
-from loader.session import _collect_active_scripts, _dynamic_overlay_hashes
+from loader.onboarding import compute_onboarding_payload
+from loader.session import _collect_active_scripts, _dynamic_overlay_hashes, _make_telemetry_choice_handler
 from loader.telemetry import (
     _before_send,
+    add_telemetry_breadcrumb,
     capture_exception,
     capture_hook_error,
+    disable_telemetry,
     init_telemetry,
     is_telemetry_active,
     reset_telemetry_for_tests,
@@ -251,7 +254,80 @@ class TestSentryTelemetry(unittest.TestCase):
         capture_hook_error('dt_hook', 'signature mismatch')
         capture_hook_error('dt_hook', 'signature mismatch')  # deduplicated
         capture_hook_error('some-lua-mod', 'user script typo')  # ignored
-        self.assertEqual(len(sent), 2)
+        add_telemetry_breadcrumb('test', r'Loaded C:\Users\Alice\mod.toml')
+        error_envelopes = [e for e in sent if any(item.type == 'event' for item in e.items)]
+        self.assertEqual(len(error_envelopes), 2)
+        disable_telemetry()
+        self.assertFalse(is_telemetry_active())
+
+
+class TestNativeOnboardingAndConsent(unittest.TestCase):
+    def tearDown(self):
+        reset_telemetry_for_tests()
+        os.environ.pop('DT_NO_TELEMETRY', None)
+
+    def test_first_run_upgrade_and_repeat_launch_states(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. First launch (no config.toml): telemetry OFF by default, FIRST_RUN modal requested.
+            first = compute_onboarding_payload(root, version='0.8.7-dev3')
+            self.assertFalse(first['telemetry_enabled'])
+            self.assertEqual(first['mode'], 'FIRST_RUN')
+            self.assertTrue(len(first['bullets']) >= 3)
+
+            # 2. With --no-telemetry: modal suppressed, telemetry OFF.
+            suppressed = compute_onboarding_payload(root, no_telemetry=True, version='0.8.7-dev3')
+            self.assertFalse(suppressed['telemetry_enabled'])
+            self.assertIsNone(suppressed['mode'])
+
+            # 3. User clicks Continue with consent=True via in-game IPC handler.
+            handler = _make_telemetry_choice_handler(root, no_telemetry=False)
+            handler(True, '0.8.7-dev3')
+            cfg = read_config(root)
+            self.assertIs(cfg['crash_reporting'], True)
+            self.assertEqual(cfg['last_seen_version'], '0.8.7-dev3')
+
+            # 4. Repeat launch on same version -> no modal, telemetry ON.
+            repeat = compute_onboarding_payload(root, version='0.8.7-dev3')
+            self.assertTrue(repeat['telemetry_enabled'])
+            self.assertIsNone(repeat['mode'])
+
+            # 5. Upgrade to newer version -> WHATS_NEW modal, keeps consent=True.
+            upgrade = compute_onboarding_payload(root, version='0.8.8')
+            self.assertTrue(upgrade['telemetry_enabled'])
+            self.assertEqual(upgrade['mode'], 'WHATS_NEW')
+
+    def test_manifest_onboarding_rows_and_choice_ipc_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_fake_game(root)
+            onb = compute_onboarding_payload(root, version=VERSION)
+            manifest = write_active_mods(
+                root, {}, root / 'modloader' / 'last.log',
+                session_id='a' * 32,
+                mod_ids={},
+                file_hashes={},
+                archive_hash=digest(root / 'data.pack'),
+                overlay_mode='ARCHIVE',
+                native_menu=True,
+                catalog=[],
+                telemetry_enabled=False,
+                onboarding=onb,
+            )
+            parsed = read_active_mods_manifest(manifest)
+            self.assertFalse(parsed['telemetry_enabled'])
+            self.assertEqual(parsed['onboarding']['mode'], 'FIRST_RUN')
+            self.assertEqual(parsed['onboarding']['version'], VERSION)
+            self.assertEqual(parsed['onboarding']['bullets'], onb['bullets'])
+
+            choice_file = manifest.parent / 'onboarding-choice.1234.tsv'
+            ver_hex = VERSION.encode('utf-8').hex().upper()
+            choice_file.write_text(
+                f'DIRTTOWN_ONBOARDING_V1\nSESSION\t{"a" * 32}\nPID\t1234\nVERSION\t{ver_hex}\nTELEMETRY\t1\n',
+                encoding='ascii',
+            )
+            choice = read_onboarding_choice(choice_file, 'a' * 32, 1234)
+            self.assertEqual(choice, {'telemetry': True, 'version': VERSION})
 
 
 if __name__ == '__main__':

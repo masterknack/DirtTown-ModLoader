@@ -45,9 +45,15 @@ from .config import (
 )
 from .mods import _discover_mod_entries, _parse_zip_mod_entries, mods, stage_zip_mods_for_dynamic
 from .monitor import DEFAULT_STARTUP_TIMEOUT, matching_process_state, snapshot, stamp, supervise
+from .onboarding import compute_onboarding_payload
 from .pe_scan import probe_game_executable
 from .report import _save_final_mod_report
-from .telemetry import set_telemetry_context
+from .telemetry import (
+    add_telemetry_breadcrumb,
+    disable_telemetry,
+    init_telemetry,
+    set_telemetry_context,
+)
 
 LOG = logging.getLogger('modloader')
 
@@ -75,11 +81,45 @@ def start_steam(app_id):
     os.startfile(f'steam://run/{app_id}')
 
 
+def _make_telemetry_choice_handler(root, *, no_telemetry=False, telemetry_ctx=None):
+    """Return a callback persisting in-game onboarding/telemetry toggles and updating Sentry live."""
+    root = Path(root)
+
+    def _on_choice(enabled, version):
+        enabled = bool(enabled)
+        try:
+            cfg = read_config(root)
+        except (OSError, ValueError):
+            cfg = None
+        existing_mods = list(cfg['mods']) if cfg is not None else []
+        try:
+            save_config(
+                root,
+                existing_mods,
+                crash_reporting=enabled,
+                last_seen_version=version or None,
+            )
+        except (OSError, ValueError) as exc:
+            LOG.warning('Could not save telemetry preference to config.toml: %s', exc)
+        if enabled and not no_telemetry:
+            if init_telemetry(enabled=True):
+                if isinstance(telemetry_ctx, dict):
+                    set_telemetry_context(**telemetry_ctx)
+                add_telemetry_breadcrumb('telemetry', 'User opted in via in-game UI')
+            LOG.info('Anonymous crash reporting & telemetry enabled (saved in modloader/config.toml)')
+        else:
+            disable_telemetry()
+            LOG.info('Anonymous crash reporting & telemetry disabled (saved in modloader/config.toml)')
+
+    return _on_choice
+
+
 def _prepare_mod_list_hook(root, exe, overlay, startup_timeout, log_path,
                            session_id, mod_ids, file_hashes, archive_hash,
                            overlay_mode='ARCHIVE', required=False, native_menu=True,
                            catalog=None, profile_name=None, available_profiles=None,
-                           debug_mode=False, scripts=None):
+                           debug_mode=False, scripts=None, telemetry_enabled=False,
+                           onboarding=None, on_telemetry_choice=None):
     root = Path(root)
     if required and not log_path:
         raise RuntimeError('The in-game API requires a writable ModLoader log path')
@@ -98,7 +138,9 @@ def _prepare_mod_list_hook(root, exe, overlay, startup_timeout, log_path,
                 profile_name=profile_name if native_menu else None,
                 available_profiles=available_profiles if native_menu else None,
                 debug_mode=debug_mode,
-                scripts=scripts)
+                scripts=scripts,
+                telemetry_enabled=telemetry_enabled,
+                onboarding=onboarding if native_menu else None)
         except (OSError, RuntimeError, ValueError) as error:
             if required:
                 raise
@@ -112,7 +154,8 @@ def _prepare_mod_list_hook(root, exe, overlay, startup_timeout, log_path,
                 root, exe, manifest, startup_timeout, overlay,
                 manifest.parent / RESOURCE_API_NAME, session_id=session_id,
                 mod_ids=mod_ids, file_hashes=file_hashes, archive_hash=archive_hash,
-                overlay_mode=overlay_mode, native_menu=native_menu)
+                overlay_mode=overlay_mode, native_menu=native_menu,
+                on_telemetry_choice=on_telemetry_choice)
         except Exception as error:
             if required:
                 raise
@@ -339,7 +382,7 @@ def _dynamic_overlay_hashes(root, overlay, zip_mods_root=None):
 
 def _launch_archive_once(root, interval, heartbeat, startup_timeout,
                          app_id, profile, log_path, native_menu, debug_mode=False,
-                         shutdown_event=None):
+                         shutdown_event=None, no_telemetry=False):
     root = Path(root)
     original, backup, staged, state = recovery_paths(root)
     exe = root / 'dirttown.exe'
@@ -353,12 +396,18 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
     warn_archive_baseline(root, initialize=True, current=original_fp)
     with original.open('rb') as f:
         overlay, mod_ids, catalog = mods(root, {r[0] for r in entries(f)}, profile, include_catalog=True)
-    set_telemetry_context(
-        overlay_mode='ARCHIVE',
-        active_mods=len(mod_ids),
-        zip_mods=sum(1 for c in catalog if c.get('source_type') == 'zip' and c.get('enabled')),
-        profile=profile or 'all',
-    )
+    telemetry_ctx = {
+        'overlay_mode': 'ARCHIVE',
+        'active_mods': len(mod_ids),
+        'zip_mods': sum(1 for c in catalog if c.get('source_type') == 'zip' and c.get('enabled')),
+        'lua_scripts': 0,
+        'uses_profile': bool(profile),
+    }
+    set_telemetry_context(**telemetry_ctx)
+    add_telemetry_breadcrumb('session', 'Prepared ARCHIVE session', data=telemetry_ctx)
+    onboarding = compute_onboarding_payload(root, no_telemetry=no_telemetry) if native_menu else None
+    telemetry_enabled = bool(onboarding['telemetry_enabled']) if onboarding else False
+    on_tel_choice = _make_telemetry_choice_handler(root, no_telemetry=no_telemetry, telemetry_ctx=telemetry_ctx)
     if any(entry.get('enabled') and entry.get('in_profile', True) and entry.get('scripts') for entry in catalog):
         LOG.warning('One or more active mods include Lua scripts, which only run in Dynamic Overlay mode')
     available_profiles = _load_available_profiles(root) if native_menu else None
@@ -375,7 +424,9 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
         manifest, hook_watcher = _prepare_mod_list_hook(
             root, exe, overlay, startup_timeout, log_path, session_id, mod_ids, {}, vanilla_hash,
             native_menu=native_menu, catalog=catalog, profile_name=profile,
-            available_profiles=available_profiles, debug_mode=debug_mode)
+            available_profiles=available_profiles, debug_mode=debug_mode,
+            telemetry_enabled=telemetry_enabled, onboarding=onboarding,
+            on_telemetry_choice=on_tel_choice)
         launch_attempted = False
         supervision_completed = False
         result = 1
@@ -437,7 +488,8 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
             root, exe, overlay, startup_timeout, log_path, session_id,
             mod_ids, file_hashes, archive_hash, native_menu=native_menu,
             catalog=catalog, profile_name=profile, available_profiles=available_profiles,
-            debug_mode=debug_mode)
+            debug_mode=debug_mode, telemetry_enabled=telemetry_enabled,
+            onboarding=onboarding, on_telemetry_choice=on_tel_choice)
         launch_attempted = True
         start_steam(app_id)
         result = supervise(None, root, initial, interval, heartbeat,
@@ -469,7 +521,7 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
 def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
                          app_id, profile, log_path, native_menu,
                          verified_archive=None, debug_mode=False,
-                         shutdown_event=None):
+                         shutdown_event=None, no_telemetry=False):
     root = Path(root)
     exe = root / 'dirttown.exe'
     archive = root / 'data.pack'
@@ -491,17 +543,29 @@ def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
     with archive.open('rb') as stream:
         overlay, mod_ids, catalog = mods(root, {record[0] for record in entries(stream)}, profile,
                                          include_catalog=True)
-    set_telemetry_context(
-        overlay_mode='DYNAMIC',
-        active_mods=len(mod_ids),
-        zip_mods=sum(1 for c in catalog if c.get('source_type') == 'zip' and c.get('enabled')),
-        profile=profile or 'all',
-    )
     overlay, zip_script_roots = stage_zip_mods_for_dynamic(root, overlay, catalog)
     zip_mods_root = (runtime_dir(root) / 'zip-mods') if zip_script_roots else None
     available_profiles = _load_available_profiles(root) if native_menu else None
     file_hashes = _dynamic_overlay_hashes(root, overlay, zip_mods_root=zip_mods_root)
     active_scripts = _collect_active_scripts(root, catalog, zip_script_roots=zip_script_roots)
+    probe_compat = None
+    try:
+        probe_compat = probe_game_executable(exe).get('method')
+    except Exception:
+        probe_compat = None
+    telemetry_ctx = {
+        'overlay_mode': 'DYNAMIC',
+        'build_compat': probe_compat,
+        'active_mods': len(mod_ids),
+        'zip_mods': sum(1 for c in catalog if c.get('source_type') == 'zip' and c.get('enabled')),
+        'lua_scripts': len(active_scripts),
+        'uses_profile': bool(profile),
+    }
+    set_telemetry_context(**telemetry_ctx)
+    add_telemetry_breadcrumb('session', 'Prepared DYNAMIC session', data=telemetry_ctx)
+    onboarding = compute_onboarding_payload(root, no_telemetry=no_telemetry) if native_menu else None
+    telemetry_enabled = bool(onboarding['telemetry_enabled']) if onboarding else False
+    on_tel_choice = _make_telemetry_choice_handler(root, no_telemetry=no_telemetry, telemetry_ctx=telemetry_ctx)
     archive_hash = archive_before['sha256']
     for relative, file_hash in sorted(file_hashes.items()):
         owner, _source = overlay[relative]
@@ -531,7 +595,8 @@ def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
             mod_ids, file_hashes, archive_hash, overlay_mode='DYNAMIC', required=True,
             native_menu=native_menu, catalog=catalog, profile_name=profile,
             available_profiles=available_profiles, debug_mode=debug_mode,
-            scripts=active_scripts)
+            scripts=active_scripts, telemetry_enabled=telemetry_enabled,
+            onboarding=onboarding, on_telemetry_choice=on_tel_choice)
         if _dynamic_overlay_hashes(root, overlay, zip_mods_root=zip_mods_root) != file_hashes:
             raise RuntimeError('A mod source changed after activation; launch cancelled')
         if _collect_active_scripts(root, catalog, zip_script_roots=zip_script_roots) != active_scripts:
@@ -578,7 +643,8 @@ def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
 
 def _run_session_loop(root, initial_mode, interval, heartbeat, startup_timeout,
                       app_id, profile, log_path, native_menu, restart_delay,
-                      debug_mode=False, shutdown_event=None, on_debug_change=None):
+                      debug_mode=False, shutdown_event=None, on_debug_change=None,
+                      no_telemetry=False):
     root = Path(root)
     exe = root / 'dirttown.exe'
     if not exe.is_file():
@@ -595,14 +661,15 @@ def _run_session_loop(root, initial_mode, interval, heartbeat, startup_timeout,
                 result, transition = _launch_dynamic_once(
                     root, interval, heartbeat, startup_timeout, app_id, current_profile,
                     log_path, native_menu, verified_archive=verified_archive_cache,
-                    debug_mode=current_debug, shutdown_event=shutdown_event)
+                    debug_mode=current_debug, shutdown_event=shutdown_event,
+                    no_telemetry=no_telemetry)
                 if transition.get('verified_archive') is not None:
                     verified_archive_cache = transition['verified_archive']
             else:
                 result, transition = _launch_archive_once(
                     root, interval, heartbeat, startup_timeout, app_id, current_profile,
                     log_path, native_menu, debug_mode=current_debug,
-                    shutdown_event=shutdown_event)
+                    shutdown_event=shutdown_event, no_telemetry=no_telemetry)
                 verified_archive_cache = None
         except Exception as error:
             if rollback_state is not None:
@@ -653,19 +720,21 @@ def _run_session_loop(root, initial_mode, interval, heartbeat, startup_timeout,
 def launch(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
            app_id=None, profile=None, log_path=None, native_menu=True,
            restart_delay=DEFAULT_RESTART_DELAY, debug_mode=False,
-           shutdown_event=None, on_debug_change=None):
+           shutdown_event=None, on_debug_change=None, no_telemetry=False):
     return _run_session_loop(
         root, 'ARCHIVE', interval, heartbeat, startup_timeout,
         app_id, profile, log_path, native_menu, restart_delay, debug_mode=debug_mode,
-        shutdown_event=shutdown_event, on_debug_change=on_debug_change)
+        shutdown_event=shutdown_event, on_debug_change=on_debug_change,
+        no_telemetry=no_telemetry)
 
 
 def launch_dynamic(root, interval=2, heartbeat=30, startup_timeout=DEFAULT_STARTUP_TIMEOUT,
                    app_id=None, profile=None, log_path=None, native_menu=True,
                    restart_delay=DEFAULT_RESTART_DELAY, debug_mode=False,
-                   shutdown_event=None, on_debug_change=None):
+                   shutdown_event=None, on_debug_change=None, no_telemetry=False):
     """Run mods through the resource hook while leaving data.pack untouched."""
     return _run_session_loop(
         root, 'DYNAMIC', interval, heartbeat, startup_timeout,
         app_id, profile, log_path, native_menu, restart_delay, debug_mode=debug_mode,
-        shutdown_event=shutdown_event, on_debug_change=on_debug_change)
+        shutdown_event=shutdown_event, on_debug_change=on_debug_change,
+        no_telemetry=no_telemetry)

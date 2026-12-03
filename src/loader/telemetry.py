@@ -1,6 +1,7 @@
-"""Optional Sentry crash & error reporting with privacy scrubbing for DirtTown ModLoader."""
+"""Opt-in, quota-friendly Sentry crash reporting, Release Health, and privacy-scrubbed telemetry."""
 import logging
 import os
+import platform
 import re
 import sys
 
@@ -8,6 +9,8 @@ from .config import VERSION
 
 LOG = logging.getLogger('modloader')
 
+# Public, write-only Sentry ingest DSN (cannot read issues or modify project settings).
+# Override with DT_SENTRY_DSN for custom builds or forks.
 SENTRY_DSN = 'https://924d7cf035947af43868d2c29e3dd21f@o4512538091847680.ingest.de.sentry.io/4512538101547088'
 _USER_PATH_PATTERN = re.compile(r'([A-Za-z]:\\Users\\)[^\\/\s"\']+', re.IGNORECASE)
 _UNIX_HOME_PATTERN = re.compile(r'(/home/|/Users/)[^/\s"\']+')
@@ -38,7 +41,7 @@ def _scrub_value(value, depth=0):
 
 
 def _before_send(event, _hint):
-    """Strip hostname and local OS usernames from paths before sending to Sentry."""
+    """Strip hostname, user identity, and local OS usernames from paths before sending."""
     if not isinstance(event, dict):
         return event
     event.pop('server_name', None)
@@ -54,10 +57,22 @@ def _is_env_disabled():
     return raw in {'1', 'true', 'yes', 'on'}
 
 
-def init_telemetry(enabled=True, dsn=SENTRY_DSN, *, allow_in_tests=False, transport=None):
-    """Initialize Sentry SDK fail-safely; never raises if offline or unavailable."""
+def _os_tag():
+    try:
+        if os.name == 'nt':
+            ver = sys.getwindowsversion()
+            win_major = '11' if (ver.major == 10 and ver.build >= 22000) else str(ver.major)
+            return f'Windows-{win_major} (build {ver.build})'
+        return f'{platform.system()}-{platform.release()}'
+    except Exception:
+        return platform.system() or 'unknown'
+
+
+def init_telemetry(enabled=True, dsn=None, *, allow_in_tests=False, transport=None):
+    """Initialize Sentry SDK (errors + Release Health, zero transaction quota burn) fail-safely."""
     global _initialized
-    if not enabled or not dsn or _is_env_disabled():
+    effective_dsn = dsn if dsn is not None else os.environ.get('DT_SENTRY_DSN', SENTRY_DSN).strip()
+    if not enabled or not effective_dsn or _is_env_disabled():
         return False
     if not allow_in_tests and ('unittest' in sys.modules or 'pytest' in sys.modules):
         return False
@@ -67,12 +82,13 @@ def init_telemetry(enabled=True, dsn=SENTRY_DSN, *, allow_in_tests=False, transp
         return False
     try:
         kwargs = {
-            'dsn': dsn,
+            'dsn': effective_dsn,
             'release': f'dirttown-modloader@{VERSION}',
             'environment': 'dev' if '-' in VERSION else 'release',
             'data_collection': {'user_info': False},
-            'auto_session_tracking': False,
+            'auto_session_tracking': True,
             'traces_sample_rate': 0.0,
+            'max_breadcrumbs': 30,
             'shutdown_timeout': 0,
             'before_send': _before_send,
         }
@@ -80,6 +96,7 @@ def init_telemetry(enabled=True, dsn=SENTRY_DSN, *, allow_in_tests=False, transp
             kwargs['transport'] = transport
         sentry_sdk.init(**kwargs)
         sentry_sdk.set_tag('modloader_version', VERSION)
+        sentry_sdk.set_tag('os_version', _os_tag())
         sentry_sdk.set_tag('frozen', 'true' if getattr(sys, 'frozen', False) else 'false')
         _initialized = True
         return True
@@ -87,13 +104,28 @@ def init_telemetry(enabled=True, dsn=SENTRY_DSN, *, allow_in_tests=False, transp
         return False
 
 
+def disable_telemetry():
+    """Flushes and disables Sentry telemetry live (e.g. when toggled off in-game)."""
+    global _initialized
+    if not _initialized:
+        return
+    try:
+        import sentry_sdk
+        sentry_sdk.flush(timeout=1.0)
+        sentry_sdk.init(dsn='')
+    except Exception:
+        pass
+    _initialized = False
+
+
 def is_telemetry_active():
     return _initialized
 
 
 def set_telemetry_context(*, command=None, overlay_mode=None, build_compat=None,
-                          active_mods=None, zip_mods=None, profile=None):
-    """Attach non-PII session metadata to future Sentry reports."""
+                          active_mods=None, zip_mods=None, lua_scripts=None,
+                          uses_profile=None):
+    """Attach strictly non-PII technical metadata to future Sentry reports."""
     if not _initialized:
         return
     try:
@@ -109,10 +141,28 @@ def set_telemetry_context(*, command=None, overlay_mode=None, build_compat=None,
             context['active_mods'] = int(active_mods)
         if zip_mods is not None:
             context['zip_mods'] = int(zip_mods)
-        if profile is not None:
-            context['profile'] = str(profile)
+        if lua_scripts is not None:
+            context['lua_scripts'] = int(lua_scripts)
+        if uses_profile is not None:
+            context['uses_profile'] = bool(uses_profile)
         if context:
             sentry_sdk.set_context('modloader_session', context)
+    except Exception:
+        pass
+
+
+def add_telemetry_breadcrumb(category, message, *, level='info', data=None):
+    """Record a zero-quota local breadcrumb attached only if an error actually occurs."""
+    if not _initialized:
+        return
+    try:
+        import sentry_sdk
+        sentry_sdk.add_breadcrumb(
+            category=str(category),
+            message=_scrub_string(str(message)),
+            level=level,
+            data=_scrub_value(data) if isinstance(data, dict) else None,
+        )
     except Exception:
         pass
 
@@ -135,7 +185,7 @@ def capture_exception(exc, *, command=None, extra=None):
 
 
 def capture_hook_error(source, message):
-    """Capture a bounded number of internal dt_hook errors per session."""
+    """Capture a bounded number of internal dt_hook errors per session (max 5 unique)."""
     if not _initialized:
         return None
     if not source or source.lower() != 'dt_hook':
@@ -157,7 +207,7 @@ def capture_hook_error(source, message):
 
 
 def flush_telemetry(timeout=2.0):
-    """Flush pending Sentry events before exiting."""
+    """Flush pending Sentry events and Release Health sessions before exiting."""
     if not _initialized:
         return
     try:

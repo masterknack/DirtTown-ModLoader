@@ -668,6 +668,12 @@ void render_diagnostics_tab(const LiveUiSnapshot& snapshot, float avail_w, float
             g_draft_debug_mode = !g_draft_debug_mode;
             save_draft_action("SAVE");
         }
+        g_menu_same_line(0.0f, font_sz * 0.35f);
+        const char* tel_label = g_telemetry_enabled ? "telemetry: on##modloader.tel_tog" : "telemetry: off##modloader.tel_tog";
+        if (g_game_menu_button(tel_label, theme_kind, g_telemetry_enabled, 0.88f, nullptr)) {
+            g_telemetry_enabled = !g_telemetry_enabled;
+            write_onboarding_choice_file(g_telemetry_enabled);
+        }
     }
     if (script_host_panel_count() > 0) {
         g_menu_same_line(0.0f, font_sz * 0.35f);
@@ -1182,6 +1188,92 @@ void render_mod_toolbar(float view_w, float view_h) {
     g_ui.imgui_end();
 }
 
+bool g_onboarding_dismissed = false;
+bool g_onboarding_telemetry_checked = true;  // Checked by default in First-Run UI; actual telemetry stays off until user clicks Continue.
+
+void render_onboarding_modal(float view_w, float view_h) {
+    if (g_onboarding_dismissed || g_onboarding_mode.empty()) return;
+    if (!g_ui.imgui_begin || !g_ui.imgui_end || !g_ui.panel_frame_begin || !g_ui.panel_frame_end ||
+        !g_ui.draw_text || !g_ui.measure_text || !g_ui.get_font_size || !g_ui.dummy) {
+        return;
+    }
+    MenuButton btn_fn = active_menu_button_fn();
+    if (!btn_fn) return;
+
+    const float vw = view_w > 0.0f ? view_w : 1920.0f;
+    const float vh = view_h > 0.0f ? view_h : 1080.0f;
+    const float modal_w = std::clamp(vw * 0.44f, 480.0f, 680.0f);
+    const ImVec2 pos{vw * 0.5f, vh * 0.5f};
+    const ImVec2 pivot{0.5f, 0.5f};
+    if (g_ui.set_next_window_pos) g_ui.set_next_window_pos(&pos, 1, &pivot);
+    const ImVec2 sz{modal_w, 0.0f};
+    if (g_ui.set_next_window_size) g_ui.set_next_window_size(&sz, 1);
+
+    // Non-moving, auto-resizing, titlebarless warm-paper modal centered in Main Menu.
+    if (g_ui.imgui_begin("##dtmod.onboarding_modal", nullptr, 0xE7)) {
+        const float font_sz = std::max(13.0f, g_ui.get_font_size());
+        const int theme_kind = g_ui.panel_theme_kind();
+        alignas(16) unsigned char frame_state[256]{};
+        g_ui.panel_frame_begin(frame_state, theme_kind, 0.98f, false, false);
+
+        const float content_w = std::max(380.0f, modal_w - font_sz * 2.8f);
+        const bool is_first_run = (g_onboarding_mode == "FIRST_RUN");
+        const std::string ver = !g_onboarding_version.empty()
+            ? g_onboarding_version
+            : std::string(MODLOADER_VERSION);
+        const std::string heading = is_first_run
+            ? ("DIRTTOWN MODLOADER v" + ver + " — WELCOME")
+            : ("DIRTTOWN MODLOADER — WHAT'S NEW IN v" + ver);
+
+        draw_wrapped_line(2, heading, content_w, im_col32(28, 22, 17), font_sz * 0.45f);
+
+        for (const std::string& bullet : g_onboarding_bullets) {
+            draw_wrapped_line(4, "  - " + bullet, content_w, im_col32(42, 34, 27), font_sz * 0.25f);
+        }
+
+        if (is_first_run) {
+            const ImVec2 sp1{content_w, font_sz * 0.45f};
+            g_ui.dummy(&sp1);
+            draw_wrapped_line(
+                2,
+                "Anonymous Crash Reporting & Telemetry (Optional)",
+                content_w,
+                im_col32(28, 22, 17),
+                font_sz * 0.25f
+            );
+            draw_wrapped_line(
+                4,
+                "Off by default until you continue. When enabled, sends only ModLoader crashes, internal hook errors, and anonymous session health (version, mode, mod count). Never collects usernames, file paths, mod names, or saves.",
+                content_w,
+                im_col32(82, 72, 62),
+                font_sz * 0.40f
+            );
+            const std::string chk_label = std::string(g_onboarding_telemetry_checked ? "[x] " : "[ ] ") +
+                "Enable anonymous crash reporting & telemetry (optional)##dtmod.onb_chk";
+            if (btn_fn(chk_label.c_str(), theme_kind, g_onboarding_telemetry_checked, 0.85f, nullptr)) {
+                g_onboarding_telemetry_checked = !g_onboarding_telemetry_checked;
+            }
+            const ImVec2 sp2{content_w, font_sz * 0.45f};
+            g_ui.dummy(&sp2);
+            if (btn_fn("Continue##dtmod.onb_continue", theme_kind, true, 0.92f, nullptr)) {
+                g_telemetry_enabled = g_onboarding_telemetry_checked;
+                g_onboarding_dismissed = true;
+                write_onboarding_choice_file(g_telemetry_enabled);
+            }
+        } else {
+            const ImVec2 sp2{content_w, font_sz * 0.45f};
+            g_ui.dummy(&sp2);
+            if (btn_fn("Got it##dtmod.onb_ok", theme_kind, true, 0.92f, nullptr)) {
+                g_onboarding_dismissed = true;
+                write_onboarding_choice_file(g_telemetry_enabled);
+            }
+        }
+
+        g_ui.panel_frame_end(frame_state);
+    }
+    g_ui.imgui_end();
+}
+
 void imgui_render_detour() {
     static thread_local bool in_detour = false;
     if (in_detour || !g_original_imgui_render) {
@@ -1343,6 +1435,9 @@ void imgui_render_detour() {
         }
         if (ui_active && script_host_is_ui_visible()) {
             render_mod_toolbar(view_w, view_h);
+        }
+        if (ui_active && frame.in_menu) {
+            render_onboarding_modal(view_w, view_h);
         }
         if (ui_active) {
             render_lua_toasts(view_w, view_h);

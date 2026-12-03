@@ -4,6 +4,12 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+### Added (`0.8.7-dev3`)
+
+- Added native in-game **Welcome / What's New & Opt-In Telemetry** modal inside Dirt Town's Main Menu (`src/hook/ui_panel.cpp`, `src/loader/onboarding.py`) and live **`telemetry: on / off`** toggle in **MODS → Diagnostics**: telemetry starts strictly disabled by default until the player confirms in the dialog (where the optional checkbox is pre-checked and labeled optional), syncing immediately back to ModLoader via `onboarding-choice.<PID>.tsv` (`crash_reporting` + `last_seen_version` persisted in `modloader/config.toml`, zero restart required).
+- Tuned Sentry telemetry (`src/loader/telemetry.py`) for lean, high-signal reporting without burning quota: Release Health sessions (`auto_session_tracking=True`), `traces_sample_rate=0.0` (no transaction burn), zero-cost local breadcrumbs attached only on real crashes, Windows version + build compatibility + aggregate mod/script count context, strict PII/path scrubbing, and `DT_SENTRY_DSN` environment override.
+- Added [SECURITY.md](SECURITY.md) (vulnerability disclosure policy and security model) and documented privacy, opt-in telemetry, and direct `.zip` mod loading in [README.md](README.md).
+
 ### Added (`0.8.7-dev2`)
 
 - Added direct `.zip` mod loading from `mods/` (players can drop `MyMod.zip` straight into `mods/` without extracting; works seamlessly in both Archive Mode and Dynamic Overlay Mode via verified staging under `modloader/.runtime/zip-mods/` and `@zip/` containment checks in `dt_hook.dll`, with full support for `--check-mods`, `--enable-mod`/`--disable-mod`, `--set-order`, profiles, and the in-game **MODS** panel).

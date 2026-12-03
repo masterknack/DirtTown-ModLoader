@@ -8,7 +8,7 @@ Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** m
   - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.6.zip`
   - **Mod creators (SDK, with examples):** `DirtTown-ModLoader-SDK-Examples-v0.8.6.zip`
 - **Supported game & build:** Dirt Town Demo on Steam (Windows). Dynamic Overlay and Lua 5.4 script patching work on the verified `dirttown.exe` build (`SHA-256: d8fddd701778b9c4e19ffeedc68243d49bac983c87e6900cc6d14f6997c0e898`) as well as compatible builds matched via fail-closed AOB + PE IAT scanning; the native in-game **MODS** panel and `dt.ui.*` require verified UI signatures. On unsupported builds, default launch falls back automatically to Archive Mode.
-- **Documentation:** [Changelog](CHANGELOG.md) | [Hook details](src/hook/README.md) | [Modding SDK](sdk/README.md) | [SDK Design](sdk/DESIGN.md) | [Release process](RELEASING.md)
+- **Documentation:** [Changelog](CHANGELOG.md) | [Security Policy](SECURITY.md) | [Hook details](src/hook/README.md) | [Modding SDK](sdk/README.md) | [SDK Design](sdk/DESIGN.md) | [Release process](RELEASING.md)
 
 ## Screenshots
 
@@ -61,7 +61,7 @@ ModLoader supports two launch modes. Both apply exact-path replacements for file
 
 ### Install, structure, and preview mods
 
-Mods live in `mods/<ModName>/` and can contain:
+Mods live in `mods/<ModName>/` **or directly as `mods/<ModName>.zip` archives** (no manual extraction required) and can contain:
 - **Exact-path file overrides** mirroring `data.pack` (for example `.toml`, `.mesh`, `.png`, `.skin`, `.ttf`, `.wav`), and/or
 - **Sandboxed Lua 5.4 scripts** under `scripts/*.lua` that patch TOML or text resources dynamically without replacing whole files.
 
@@ -197,6 +197,24 @@ If Steam refuses to launch, the game exits immediately, or the session fails in 
 ```
 
 Run `.\modloader_dt.exe --help` for the full list of CLI flags.
+
+## Privacy, Crash Reporting & Telemetry
+
+DirtTown ModLoader includes **strictly opt-in** anonymous crash reporting and lightweight technical telemetry powered by **Sentry** (`sentry-sdk`).
+
+- **Opt-in inside the game (off by default):** Telemetry starts **disabled by default**. On your first launch of `v0.8.7+`, Dirt Town's Main Menu displays a native in-game **Welcome / What's New** dialog with an optional crash-reporting checkbox (pre-checked as a convenience and clearly marked optional). Nothing is sent unless you click **Continue** with the checkbox enabled.
+- **What is collected (only if you opt in):**
+  - Unhandled ModLoader Python exceptions and internal `dt_hook.dll` errors (deduplicated, capped at 5 per session; player Lua mod script errors are **not** sent).
+  - Anonymous Release Health session status (crash-free session rate per ModLoader version) and local breadcrumbs attached only when an error occurs (zero performance-transaction quota burn).
+  - Non-identifying technical metadata: ModLoader version, Windows version, build compatibility status (`verified-hash` / `aob-scan`), and aggregate counts (number of active mods, `.zip` mods, and Lua scripts).
+- **What is NEVER collected:**
+  - No Steam IDs, account names, IP user profiles (`data_collection={"user_info": False}`), machine hostnames (`server_name` stripped), OS usernames (paths are scrubbed to `C:\Users\<user>`), mod names, or game saves.
+- **How to disable or change your preference at any time:**
+  - Toggle **`telemetry: on / off`** in-game under **MODS → Diagnostics** (takes effect immediately, no restart required),
+  - Set `crash_reporting = false` under `[modloader]` in `modloader/config.toml`,
+  - Pass `--no-telemetry` on the command line, or
+  - Set the environment variable `DT_NO_TELEMETRY=1`.
+- **Note on the Sentry DSN:** The DSN embedded in ModLoader is a public, write-only ingest endpoint (it cannot read issues or access account settings) and can be overridden via `DT_SENTRY_DSN` for custom builds or forks.
 
 ## Roadmap to v0.9.0
 

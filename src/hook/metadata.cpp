@@ -36,6 +36,10 @@ std::string g_draft_overlay_mode = "ARCHIVE";
 bool g_debug_mode = false;
 bool g_draft_debug_mode = false;
 bool g_saved_debug_mode = false;
+bool g_telemetry_enabled = false;
+std::string g_onboarding_mode;
+std::string g_onboarding_version;
+std::vector<std::string> g_onboarding_bullets;
 std::vector<ActiveMod> g_mods;
 std::vector<ActiveResource> g_resources;
 std::vector<ActiveScript> g_scripts;
@@ -699,10 +703,16 @@ bool read_session_metadata() {
     std::string parsed_archive_hash;
     std::string parsed_overlay_mode = "ARCHIVE";
     bool parsed_debug = false;
+    bool parsed_telemetry = false;
     bool have_session = false;
     bool have_archive = false;
     bool have_mode = false;
     bool have_debug = false;
+    bool have_telemetry = false;
+    bool have_onboarding = false;
+    std::string parsed_onboarding_mode;
+    std::string parsed_onboarding_version;
+    std::vector<std::string> parsed_onboarding_bullets;
     bool native_menu = false;
     bool have_profile = false;
     bool have_log = false;
@@ -753,6 +763,29 @@ bool read_session_metadata() {
                 (fields[1] != "0" && fields[1] != "1")) return false;
             parsed_debug = fields[1] == "1";
             have_debug = true;
+            continue;
+        }
+        if (fields[0] == "TELEMETRY") {
+            if (!manifest_v6 || have_telemetry || fields.size() != 2 ||
+                (fields[1] != "0" && fields[1] != "1")) return false;
+            parsed_telemetry = fields[1] == "1";
+            have_telemetry = true;
+            continue;
+        }
+        if (fields[0] == "ONBOARDING") {
+            if (!manifest_v6 || have_onboarding || fields.size() != 3 ||
+                (fields[1] != "FIRST_RUN" && fields[1] != "WHATS_NEW") ||
+                !decode_hex(fields[2], decoded) || decoded.empty() || decoded.size() > 48) return false;
+            parsed_onboarding_mode = fields[1];
+            parsed_onboarding_version = std::move(decoded);
+            have_onboarding = true;
+            continue;
+        }
+        if (fields[0] == "ONBOARDING_LINE") {
+            if (!manifest_v6 || !have_onboarding || fields.size() != 2 ||
+                parsed_onboarding_bullets.size() >= 10 ||
+                !decode_hex(fields[1], decoded) || decoded.empty() || decoded.size() > 300) return false;
+            parsed_onboarding_bullets.push_back(std::move(decoded));
             continue;
         }
         if (fields[0] == "NATIVE_MENU") {
@@ -1024,6 +1057,10 @@ bool read_session_metadata() {
     g_debug_mode = parsed_debug;
     g_draft_debug_mode = parsed_debug;
     g_saved_debug_mode = parsed_debug;
+    g_telemetry_enabled = parsed_telemetry;
+    g_onboarding_mode = std::move(parsed_onboarding_mode);
+    g_onboarding_version = std::move(parsed_onboarding_version);
+    g_onboarding_bullets = std::move(parsed_onboarding_bullets);
     g_native_menu_requested = native_menu;
     g_process_start_tick = GetTickCount64();
     for (ActiveMod& mod : parsed_mods) {
@@ -1236,6 +1273,39 @@ bool write_pending_mod_config(const std::wstring& directory, const std::string& 
     }
 
     const std::wstring destination = directory + L"\\pending-config." + std::to_wstring(pid) + L".tsv";
+    static std::atomic<unsigned long long> write_seq{0};
+    const unsigned long long seq = write_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+    const std::wstring temporary = destination + L"." + std::to_wstring(GetTickCount64()) +
+        L"." + std::to_wstring(seq) + L".tmp";
+    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const BOOL ok = WriteFile(file, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr) &&
+        written == payload.size() && FlushFileBuffers(file);
+    CloseHandle(file);
+    if (!ok || !MoveFileExW(temporary.c_str(), destination.c_str(),
+                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temporary.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool write_onboarding_choice_file(bool telemetry_enabled) {
+    if (g_runtime_directory.empty() || g_session_id.size() != 32) return false;
+    const DWORD pid = GetCurrentProcessId();
+    if (pid == 0) return false;
+    const std::string ver = !g_onboarding_version.empty()
+        ? g_onboarding_version
+        : std::string(MODLOADER_VERSION);
+    const std::string payload = std::string(kOnboardingChoiceMagic) +
+        "\nSESSION\t" + g_session_id +
+        "\nPID\t" + std::to_string(pid) +
+        "\nVERSION\t" + encode_hex(ver) +
+        "\nTELEMETRY\t" + (telemetry_enabled ? "1" : "0") + "\n";
+
+    const std::wstring destination = g_runtime_directory + L"\\onboarding-choice." + std::to_wstring(pid) + L".tsv";
     static std::atomic<unsigned long long> write_seq{0};
     const unsigned long long seq = write_seq.fetch_add(1, std::memory_order_relaxed) + 1;
     const std::wstring temporary = destination + L"." + std::to_wstring(GetTickCount64()) +

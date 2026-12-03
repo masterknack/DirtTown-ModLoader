@@ -22,6 +22,7 @@ MANIFEST_MAGIC = 'DIRTTOWN_MODS_V4'
 MENU_MANIFEST_MAGIC = 'DIRTTOWN_MODS_V5'
 MENU_MANAGE_MANIFEST_MAGIC = 'DIRTTOWN_MODS_V6'
 PENDING_CONFIG_MAGIC = 'DIRTTOWN_PENDING_CONFIG_V1'
+ONBOARDING_CHOICE_MAGIC = 'DIRTTOWN_ONBOARDING_V1'
 RESOURCE_API_NAME = 'resource-api.tsv'
 RESOURCE_API_MAGIC_V1 = 'DIRTTOWN_RESOURCE_API_V1'
 RESOURCE_API_MAGIC_V2 = 'DIRTTOWN_RESOURCE_API_V2'
@@ -70,7 +71,8 @@ def _source_owner_segment(source_relative):
 def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
                       file_hashes=None, archive_hash=None, overlay_mode='ARCHIVE',
                       native_menu=False, catalog=None, profile_name=None,
-                      available_profiles=None, debug_mode=False, scripts=None):
+                      available_profiles=None, debug_mode=False, scripts=None,
+                      telemetry_enabled=False, onboarding=None):
     """Atomically write active mod metadata into modloader/.runtime/active-mods.tsv."""
     session_id = session_id or uuid.uuid4().hex
     if not _valid_session_id(session_id):
@@ -290,6 +292,14 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
         rows.append('NATIVE_MENU\tMOD_LIST')
     if catalog is not None:
         rows.append(f'DEBUG\t{1 if debug_mode else 0}')
+        rows.append(f'TELEMETRY\t{1 if telemetry_enabled else 0}')
+        if isinstance(onboarding, dict) and onboarding.get('mode') in {'FIRST_RUN', 'WHATS_NEW'}:
+            onb_ver = str(onboarding.get('version') or VERSION)[:48]
+            rows.append(f'ONBOARDING\t{onboarding["mode"]}\t{_hex_text(onb_ver)}')
+            for line in list(onboarding.get('bullets') or ())[:10]:
+                cleaned = ' '.join(str(line).replace('\r', ' ').replace('\n', ' ').split())[:280]
+                if cleaned:
+                    rows.append(f'ONBOARDING_LINE\t{_hex_text(cleaned)}')
     if catalog is not None and profile_name:
         rows.append(f'PROFILE\t{_hex_text(profile_name)}')
     rows.extend(
@@ -374,6 +384,12 @@ def read_active_mods_manifest(path):
     native_menu = False
     debug_seen = False
     debug_mode = False
+    telemetry_seen = False
+    telemetry_enabled = False
+    onboarding_seen = False
+    onboarding_mode = None
+    onboarding_version = None
+    onboarding_bullets = []
     profile_name = None
     mods = {}
     resources = {}
@@ -416,6 +432,22 @@ def read_active_mods_manifest(path):
                 raise ValueError('Invalid DEBUG declaration in active mod manifest')
             debug_seen = True
             debug_mode = fields[1] == '1'
+        elif fields[0] == 'TELEMETRY':
+            if manifest_version < 6 or telemetry_seen or len(fields) != 2 or fields[1] not in {'0', '1'}:
+                raise ValueError('Invalid TELEMETRY declaration in active mod manifest')
+            telemetry_seen = True
+            telemetry_enabled = fields[1] == '1'
+        elif fields[0] == 'ONBOARDING':
+            if (manifest_version < 6 or onboarding_seen or len(fields) != 3 or
+                    fields[1] not in {'FIRST_RUN', 'WHATS_NEW'}):
+                raise ValueError('Invalid ONBOARDING declaration in active mod manifest')
+            onboarding_seen = True
+            onboarding_mode = fields[1]
+            onboarding_version = decode_text(fields[2], 'onboarding version')
+        elif fields[0] == 'ONBOARDING_LINE':
+            if manifest_version < 6 or not onboarding_seen or len(fields) != 2 or len(onboarding_bullets) >= 10:
+                raise ValueError('Invalid ONBOARDING_LINE declaration in active mod manifest')
+            onboarding_bullets.append(decode_text(fields[1], 'onboarding line'))
         elif fields[0] == 'PROFILE':
             if manifest_version < 6 or profile_name is not None or len(fields) != 2:
                 raise ValueError('Invalid profile declaration in active mod manifest')
@@ -614,6 +646,11 @@ def read_active_mods_manifest(path):
         'overlay_mode': overlay_mode,
         'native_menu': native_menu,
         'debug': debug_mode,
+        'telemetry_enabled': telemetry_enabled,
+        'onboarding': (
+            {'mode': onboarding_mode, 'version': onboarding_version, 'bullets': onboarding_bullets}
+            if onboarding_seen else None
+        ),
         'profile': profile_name,
         'log_path': log_path,
         'mods': {row['name']: row['id'] for row in mods.values()},
@@ -1132,11 +1169,42 @@ def read_resource_api_status(path, *, session_id=None, pid=None,
     }
 
 
+def read_onboarding_choice(path, session_id, pid):
+    """Read and validate an in-game onboarding/telemetry choice file written by dt_hook.dll."""
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        return None
+    if path.stat().st_size > 64 * 1024:
+        raise ValueError('Onboarding choice file exceeds 64 KiB')
+    lines = path.read_text(encoding='ascii').splitlines()
+    if not lines or lines[0] != ONBOARDING_CHOICE_MAGIC:
+        raise ValueError('Unsupported onboarding choice format')
+    fields = {}
+    for line in lines[1:]:
+        if not line:
+            continue
+        parts = line.split('\t')
+        if len(parts) != 2 or parts[0] in fields:
+            raise ValueError('Malformed onboarding choice row')
+        fields[parts[0]] = parts[1]
+    if fields.get('SESSION') != session_id or fields.get('PID') != str(pid):
+        raise ValueError('Onboarding choice belongs to a different session or PID')
+    tel_raw = fields.get('TELEMETRY')
+    if tel_raw not in {'0', '1'}:
+        raise ValueError('Invalid TELEMETRY value in onboarding choice')
+    ver_hex = fields.get('VERSION', '')
+    if not re.fullmatch(r'(?:[0-9A-Fa-f]{2})+', ver_hex):
+        raise ValueError('Invalid VERSION field in onboarding choice')
+    version = bytes.fromhex(ver_hex).decode('utf-8')
+    return {'telemetry': tel_raw == '1', 'version': version}
+
+
 class ResourceApiWatcher:
     """Poll the in-process hook's per-resource results."""
     def __init__(self, status_path, pid, session_id, expected_archive_hash,
                  expected_mods, expected_resources, poll_interval=0.25,
-                 expected_overlay_mode='ARCHIVE', expected_native_menu=None):
+                 expected_overlay_mode='ARCHIVE', expected_native_menu=None,
+                 on_telemetry_choice=None):
         self.status_path = Path(status_path)
         self.pid = pid
         self.session_id = session_id
@@ -1146,6 +1214,9 @@ class ResourceApiWatcher:
         self.expected_overlay_mode = expected_overlay_mode
         self.expected_native_menu = expected_native_menu
         self.poll_interval = poll_interval
+        self._on_telemetry_choice = on_telemetry_choice
+        self._onboarding_choice_path = self.status_path.parent / f'onboarding-choice.{pid}.tsv'
+        self._last_onboarding_stamp = None
         self._stop = threading.Event()
         self._last = None
         self._last_event_sequence = 0
@@ -1164,8 +1235,27 @@ class ResourceApiWatcher:
         self._stop.set()
         if self._thread.is_alive() and threading.current_thread() is not self._thread:
             self._thread.join(timeout=3)
+        self._poll_onboarding_choice()
         self._drain_lua_log()
         self._report_final()
+
+    def _poll_onboarding_choice(self):
+        if self._on_telemetry_choice is None:
+            return
+        path = self._onboarding_choice_path
+        try:
+            if path.is_symlink() or not path.is_file():
+                return
+            st = path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+            if stamp == self._last_onboarding_stamp:
+                return
+            choice = read_onboarding_choice(path, self.session_id, self.pid)
+            self._last_onboarding_stamp = stamp
+            if choice is not None:
+                self._on_telemetry_choice(choice['telemetry'], choice['version'])
+        except (OSError, ValueError) as exc:
+            LOG.debug('Ignoring invalid onboarding choice file: %s', exc)
 
     def _drain_lua_log(self):
         if self._lua_log_path is None:
@@ -1282,6 +1372,7 @@ class ResourceApiWatcher:
 
     def _run(self):
         while not self._stop.is_set():
+            self._poll_onboarding_choice()
             self._drain_lua_log()
             try:
                 status = self._read()
@@ -1316,6 +1407,10 @@ def remove_active_mods(path):
     paths.extend(
         candidate for candidate in path.parent.glob('lua-log.*.tsv')
         if re.fullmatch(r'lua-log\.\d+\.tsv', candidate.name)
+    )
+    paths.extend(
+        candidate for candidate in path.parent.glob('onboarding-choice.*.tsv')
+        if re.fullmatch(r'onboarding-choice\.\d+\.tsv', candidate.name)
     )
     for target in paths:
         if target.is_symlink():
@@ -1537,7 +1632,8 @@ class HookWatcher:
     """Inject dt_hook.dll once into each matching game PID."""
     def __init__(self, executable, dll_path, startup_timeout, overlay=None,
                  status_path=None, session_id=None, mod_ids=None,
-                 file_hashes=None, archive_hash=None, overlay_mode='ARCHIVE', native_menu=False):
+                 file_hashes=None, archive_hash=None, overlay_mode='ARCHIVE', native_menu=False,
+                 on_telemetry_choice=None):
         self.executable = Path(executable).resolve()
         self.dll_path = Path(dll_path).resolve() if dll_path else None
         self.startup_timeout = startup_timeout
@@ -1550,6 +1646,7 @@ class HookWatcher:
         self.archive_hash = archive_hash
         self.overlay_mode = overlay_mode
         self.native_menu = native_menu
+        self._on_telemetry_choice = on_telemetry_choice
         for owner, _source in self.overlay.values():
             self.mod_ids.setdefault(owner, owner)
         self.status_path = Path(status_path) if status_path else None
@@ -1595,7 +1692,8 @@ class HookWatcher:
                     api_watcher = ResourceApiWatcher(
                         api_status_path, pid, self.session_id, self.archive_hash,
                         self.mod_ids, expected_resources,
-                        expected_overlay_mode=self.overlay_mode, expected_native_menu=self.native_menu).start()
+                        expected_overlay_mode=self.overlay_mode, expected_native_menu=self.native_menu,
+                        on_telemetry_choice=self._on_telemetry_choice).start()
                     self._resource_api_watchers[pid] = api_watcher
                 if pid in attempted:
                     continue
@@ -1639,7 +1737,8 @@ class HookWatcher:
 def start_hook_watcher(root, executable, manifest, startup_timeout,
                        overlay=None, status_path=None, session_id=None,
                        mod_ids=None, file_hashes=None, archive_hash=None,
-                       overlay_mode='ARCHIVE', native_menu=False):
+                       overlay_mode='ARCHIVE', native_menu=False,
+                       on_telemetry_choice=None):
     """Start direct resource-API monitoring for each matching game process."""
     if manifest is None:
         return None
@@ -1649,4 +1748,5 @@ def start_hook_watcher(root, executable, manifest, startup_timeout,
         dll = None
     return HookWatcher(executable, dll, startup_timeout, overlay, status_path,
                        session_id, mod_ids, file_hashes, archive_hash,
-                       overlay_mode, native_menu).start()
+                       overlay_mode, native_menu,
+                       on_telemetry_choice=on_telemetry_choice).start()

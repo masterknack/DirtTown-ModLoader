@@ -244,8 +244,6 @@ def main(argv=None):
 
     root = a.game_dir.resolve()
     _configure_console_logging(no_color=a.no_color)
-    crash_reporting = _resolve_crash_reporting(root, disabled_by_cli=a.no_telemetry)
-    init_telemetry(enabled=crash_reporting)
     command_tag = (
         'runtime-status' if a.runtime_status else
         'mod-report' if a.mod_report is not None else
@@ -266,6 +264,7 @@ def main(argv=None):
         'build-only' if a.build_only else
         'launch'
     )
+    init_telemetry(enabled=_resolve_crash_reporting(root, disabled_by_cli=a.no_telemetry))
     set_telemetry_context(command=command_tag)
     if a.runtime_status or a.mod_report is not None:
         try:
@@ -367,7 +366,8 @@ def main(argv=None):
                               native_menu=use_native_menu,
                               debug_mode=debug_mode,
                               shutdown_event=console_guard.shutdown_event,
-                              on_debug_change=_on_debug_change)
+                              on_debug_change=_on_debug_change,
+                              no_telemetry=a.no_telemetry)
                 keep_log = keep_log or rc != 0
                 return rc
         return 0

@@ -31,7 +31,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.7-dev2"
+#define MODLOADER_VERSION "0.8.7-dev3"
 #endif
 
 namespace dt_hook {
@@ -178,6 +178,7 @@ constexpr char kSupportedGameSha256[] =
     "d8fddd701778b9c4e19ffeedc68243d49bac983c87e6900cc6d14f6997c0e898";
 constexpr char kModListAction[] = "modloader.mod_list";
 constexpr char kPendingConfigMagic[] = "DIRTTOWN_PENDING_CONFIG_V1";
+constexpr char kOnboardingChoiceMagic[] = "DIRTTOWN_ONBOARDING_V1";
 constexpr char kResourceApiMagic[] = "DIRTTOWN_RESOURCE_API_V3";
 constexpr char kMenuResourceApiMagic[] = "DIRTTOWN_RESOURCE_API_V4";
 
@@ -202,6 +203,11 @@ extern std::string g_draft_overlay_mode;
 extern bool g_debug_mode;
 extern bool g_draft_debug_mode;
 extern bool g_saved_debug_mode;
+extern bool g_telemetry_enabled;
+extern std::string g_onboarding_mode;
+extern std::string g_onboarding_version;
+extern std::vector<std::string> g_onboarding_bullets;
+bool write_onboarding_choice_file(bool telemetry_enabled);
 extern std::vector<ActiveMod> g_mods;
 extern std::vector<ActiveResource> g_resources;
 extern std::vector<ActiveScript> g_scripts;

@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 LOG = logging.getLogger('modloader')
-VERSION = '0.8.7-dev2'
+VERSION = '0.8.7-dev3'
 MOD_DIR = 'modloader'
 RUNTIME_DIR = '.runtime'
 CONFIG_FILE = 'config.toml'
@@ -587,9 +587,15 @@ def read_config(root):
     debug = header.get('debug', False)
     if type(debug) is not bool:
         raise ValueError(f'Invalid debug value in {path}; expected true or false')
-    crash_reporting = header.get('crash_reporting', True)
-    if type(crash_reporting) is not bool:
+    crash_reporting = header.get('crash_reporting')
+    if crash_reporting is not None and type(crash_reporting) is not bool:
         raise ValueError(f'Invalid crash_reporting value in {path}; expected true or false')
+    last_seen_version = header.get('last_seen_version')
+    if last_seen_version is not None:
+        if (not isinstance(last_seen_version, str) or len(last_seen_version) > 48 or
+                any(ord(ch) < 32 for ch in last_seen_version)):
+            raise ValueError(f'Invalid last_seen_version in {path}; expected a short version string')
+        last_seen_version = last_seen_version.strip() or None
     raw_mods = document.get('mods', [])
     if not isinstance(raw_mods, list):
         raise ValueError(f'Invalid [[mods]] table list in {path}')
@@ -616,6 +622,7 @@ def read_config(root):
         'active_profile': active_profile,
         'debug': debug,
         'crash_reporting': crash_reporting,
+        'last_seen_version': last_seen_version,
         'source': path.name,
     }
 
@@ -645,7 +652,8 @@ def _restore_config_bytes(root, previous_bytes):
         _atomic_write(path, previous_bytes)
 
 
-def save_config(root, entries_list, overlay_mode=None, active_profile=_UNSET, debug=_UNSET, crash_reporting=_UNSET):
+def save_config(root, entries_list, overlay_mode=None, active_profile=_UNSET,
+                debug=_UNSET, crash_reporting=_UNSET, last_seen_version=_UNSET):
     """Atomically write central modloader/config.toml (highest priority first) and migrate legacy load-order.toml."""
     if overlay_mode is not None and overlay_mode not in {'ARCHIVE', 'DYNAMIC'}:
         raise ValueError('overlay_mode must be ARCHIVE or DYNAMIC')
@@ -655,10 +663,15 @@ def save_config(root, entries_list, overlay_mode=None, active_profile=_UNSET, de
         active_profile = _profile_name(active_profile)
     if debug is not _UNSET and type(debug) is not bool:
         raise ValueError('debug must be a boolean')
-    if crash_reporting is not _UNSET and type(crash_reporting) is not bool:
-        raise ValueError('crash_reporting must be a boolean')
+    if crash_reporting is not _UNSET and crash_reporting is not None and type(crash_reporting) is not bool:
+        raise ValueError('crash_reporting must be a boolean or None')
+    if last_seen_version is not _UNSET and last_seen_version not in (None, ''):
+        if (not isinstance(last_seen_version, str) or len(last_seen_version) > 48 or
+                any(ord(ch) < 32 for ch in last_seen_version)):
+            raise ValueError('last_seen_version must be a short printable string or None')
     existing = None
-    if overlay_mode is None or active_profile is _UNSET or debug is _UNSET or crash_reporting is _UNSET:
+    if (overlay_mode is None or active_profile is _UNSET or debug is _UNSET or
+            crash_reporting is _UNSET or last_seen_version is _UNSET):
         try:
             existing = read_config(root)
         except (OSError, ValueError):
@@ -672,7 +685,11 @@ def save_config(root, entries_list, overlay_mode=None, active_profile=_UNSET, de
     if debug is _UNSET:
         debug = existing.get('debug', False) if existing is not None else False
     if crash_reporting is _UNSET:
-        crash_reporting = existing.get('crash_reporting', True) if existing is not None else True
+        crash_reporting = existing.get('crash_reporting') if existing is not None else None
+    if last_seen_version is _UNSET:
+        last_seen_version = existing.get('last_seen_version') if existing is not None else None
+    elif last_seen_version == '':
+        last_seen_version = None
     normalized = []
     seen = set()
     for item in entries_list:
@@ -701,8 +718,10 @@ def save_config(root, entries_list, overlay_mode=None, active_profile=_UNSET, de
     if active_profile:
         lines.append(f'active_profile = {json.dumps(active_profile)}')
     lines.append(f'debug = {"true" if debug else "false"}')
-    if not crash_reporting:
-        lines.append('crash_reporting = false')
+    if crash_reporting is not None:
+        lines.append(f'crash_reporting = {"true" if crash_reporting else "false"}')
+    if last_seen_version:
+        lines.append(f'last_seen_version = {json.dumps(last_seen_version)}')
     for entry in normalized:
         lines.extend([
             '',
@@ -782,6 +801,6 @@ def _resolve_crash_reporting(root, disabled_by_cli=False):
         return False
     try:
         cfg = read_config(root)
-        return bool(cfg.get('crash_reporting', True)) if cfg is not None else True
+        return (cfg.get('crash_reporting') is True) if cfg is not None else False
     except (OSError, ValueError):
-        return True
+        return False
