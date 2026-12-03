@@ -25,8 +25,36 @@ constexpr size_t kMaxHooksPerMod = 64;
 constexpr size_t kMaxPanelsPerMod = 16;
 constexpr size_t kMaxFrameHooksPerMod = 16;
 constexpr size_t kMaxTickHooksPerMod = 16;
+constexpr size_t kMaxEventHooksPerMod = 32;
+constexpr size_t kMaxTimersPerMod = 64;
+constexpr size_t kMaxScriptHotkeysPerMod = 32;
 constexpr unsigned int kMaxConsecutiveCallbackErrors = 3;
 constexpr size_t kMaxRecentScriptErrors = 32;
+constexpr double kPauseDetectSeconds = 0.15;
+constexpr unsigned int kPauseDetectFrames = 3;
+
+enum class PanelShowIn : uint8_t {
+    Gameplay = 0,
+    Menu = 1,
+    All = 2,
+};
+
+enum class GameState : uint8_t {
+    Unknown = 0,
+    Menu = 1,
+    Gameplay = 2,
+    Pause = 3,
+};
+
+enum class LifecycleEventType : uint8_t {
+    MenuEnter = 0,
+    GameEnter = 1,
+    PauseEnter = 2,
+    PauseExit = 3,
+    StateChange = 4,
+    FocusLost = 5,
+    FocusGained = 6,
+};
 
 struct LuaMemoryTracker {
     size_t used = 0;
@@ -41,6 +69,7 @@ struct RegisteredResourceHook {
 };
 
 struct RegisteredFrameHook {
+    uint64_t handle = 0;
     std::wstring mod_id;
     std::wstring mod_name;
     std::string mod_id_utf8;
@@ -48,9 +77,11 @@ struct RegisteredFrameHook {
     int callback_ref = LUA_NOREF;
     unsigned int consecutive_errors = 0;
     bool disabled = false;
+    bool removed = false;
 };
 
 struct RegisteredTickHook {
+    uint64_t handle = 0;
     std::wstring mod_id;
     std::wstring mod_name;
     std::string mod_id_utf8;
@@ -58,6 +89,36 @@ struct RegisteredTickHook {
     int callback_ref = LUA_NOREF;
     unsigned int consecutive_errors = 0;
     bool disabled = false;
+    bool removed = false;
+};
+
+struct RegisteredEventHook {
+    uint64_t handle = 0;
+    LifecycleEventType event = LifecycleEventType::StateChange;
+    std::wstring mod_id;
+    std::wstring mod_name;
+    std::string mod_id_utf8;
+    std::string mod_name_utf8;
+    int callback_ref = LUA_NOREF;
+    unsigned int consecutive_errors = 0;
+    bool disabled = false;
+    bool removed = false;
+};
+
+struct RegisteredTimer {
+    uint64_t handle = 0;
+    std::wstring mod_id;
+    std::wstring mod_name;
+    std::string mod_id_utf8;
+    std::string mod_name_utf8;
+    double interval_sec = 0.0;
+    double remaining_sec = 0.0;
+    bool repeating = false;
+    bool sim_time = false;
+    int callback_ref = LUA_NOREF;
+    unsigned int consecutive_errors = 0;
+    bool disabled = false;
+    bool removed = false;
 };
 
 struct InputActionState {
@@ -82,6 +143,20 @@ struct PanelHotkey {
     bool prev_down = false;
 };
 
+struct RegisteredScriptHotkey {
+    uint64_t handle = 0;
+    std::wstring mod_id;
+    std::wstring mod_name;
+    std::string mod_id_utf8;
+    std::string mod_name_utf8;
+    PanelHotkey hotkey{};
+    PanelShowIn when = PanelShowIn::Gameplay;
+    int callback_ref = LUA_NOREF;
+    unsigned int consecutive_errors = 0;
+    bool disabled = false;
+    bool removed = false;
+};
+
 struct RegisteredUiPanel {
     std::wstring mod_id;
     std::wstring mod_name;
@@ -96,6 +171,7 @@ struct RegisteredUiPanel {
     bool hud = false;
     bool open = true;
     bool auto_cursor = false;
+    PanelShowIn show_in = PanelShowIn::Gameplay;
     PanelHotkey hotkey{};
     int callback_ref = LUA_NOREF;
     unsigned int consecutive_errors = 0;
@@ -114,11 +190,28 @@ struct ScriptHostState {
     std::vector<RegisteredResourceHook> hooks;
     std::vector<RegisteredFrameHook> frame_hooks;
     std::vector<RegisteredTickHook> tick_hooks;
+    std::vector<RegisteredEventHook> event_hooks;
+    std::vector<RegisteredTimer> timers;
+    std::vector<RegisteredScriptHotkey> script_hotkeys;
     std::vector<RegisteredUiPanel> ui_panels;
     std::unordered_map<std::wstring, size_t> hooks_per_mod;
     std::unordered_map<std::wstring, size_t> frame_hooks_per_mod;
     std::unordered_map<std::wstring, size_t> tick_hooks_per_mod;
+    std::unordered_map<std::wstring, size_t> event_hooks_per_mod;
+    std::unordered_map<std::wstring, size_t> timers_per_mod;
+    std::unordered_map<std::wstring, size_t> script_hotkeys_per_mod;
     std::unordered_map<std::wstring, size_t> panels_per_mod;
+    uint64_t next_handle = 1;
+    unsigned int dispatch_depth = 0;
+    bool needs_compaction = false;
+    double session_time_sec = 0.0;
+    double sim_time_sec = 0.0;
+    double time_since_last_tick_sec = 0.0;
+    unsigned int frames_without_tick = 0;
+    bool ever_ticked_in_gameplay = false;
+    GameState game_state = GameState::Unknown;
+    bool focus_initialized = false;
+    bool last_focused = true;
     std::wstring current_mod_id;
     std::wstring current_mod_name;
     std::string active_lua_mod_id_utf8;
@@ -142,8 +235,9 @@ std::atomic<unsigned int> g_frame_hook_count{0};
 std::atomic<unsigned int> g_tick_hook_count{0};
 std::atomic<unsigned int> g_panel_count{0};
 std::atomic<unsigned int> g_panel_hotkey_count{0};
+std::atomic<unsigned int> g_script_hotkey_count{0};
 std::atomic<bool> g_ui_visible_atomic{true};
-std::atomic<bool> g_last_frame_in_menu{true};
+std::atomic<bool> g_last_frame_in_menu{false};
 thread_local bool tl_in_tick_dispatch = false;
 
 void record_script_error_locked(const std::string& message) {
@@ -936,6 +1030,124 @@ void push_scoped_ui_table(lua_State* L) {
     lua_pushcfunction(L, &lua_ui_spacer);    lua_setfield(L, -2, "spacer");
 }
 
+bool parse_panel_hotkey(const std::string& raw, PanelHotkey& out, std::string& err_out);
+
+bool panel_allowed_in_state(PanelShowIn show_in, bool in_menu) {
+    switch (show_in) {
+    case PanelShowIn::Gameplay: return !in_menu;
+    case PanelShowIn::Menu:     return in_menu;
+    case PanelShowIn::All:      return true;
+    }
+    return !in_menu;
+}
+
+bool parse_show_in(const std::string& raw, PanelShowIn& out) {
+    const std::string lower = ascii_lower(trim_ws(raw));
+    if (lower == "gameplay" || lower == "game") {
+        out = PanelShowIn::Gameplay;
+        return true;
+    }
+    if (lower == "menu") {
+        out = PanelShowIn::Menu;
+        return true;
+    }
+    if (lower == "all" || lower == "both") {
+        out = PanelShowIn::All;
+        return true;
+    }
+    return false;
+}
+
+const char* game_state_name(GameState st) {
+    switch (st) {
+    case GameState::Menu:     return "menu";
+    case GameState::Gameplay: return "gameplay";
+    case GameState::Pause:    return "pause";
+    case GameState::Unknown:  return "menu";
+    }
+    return "menu";
+}
+
+bool parse_lifecycle_event(const std::string& raw, LifecycleEventType& out) {
+    const std::string lower = ascii_lower(trim_ws(raw));
+    if (lower == "menu_enter")   { out = LifecycleEventType::MenuEnter;   return true; }
+    if (lower == "game_enter")   { out = LifecycleEventType::GameEnter;   return true; }
+    if (lower == "pause_enter")  { out = LifecycleEventType::PauseEnter;  return true; }
+    if (lower == "pause_exit")   { out = LifecycleEventType::PauseExit;   return true; }
+    if (lower == "state_change") { out = LifecycleEventType::StateChange; return true; }
+    if (lower == "focus_lost")   { out = LifecycleEventType::FocusLost;   return true; }
+    if (lower == "focus_gained") { out = LifecycleEventType::FocusGained; return true; }
+    return false;
+}
+
+void update_active_counts_locked() {
+    unsigned int active_frames = 0;
+    for (const RegisteredFrameHook& h : g_host.frame_hooks) {
+        if (!h.removed && !h.disabled) ++active_frames;
+    }
+    g_frame_hook_count.store(active_frames, std::memory_order_release);
+
+    unsigned int active_ticks = 0;
+    for (const RegisteredTickHook& h : g_host.tick_hooks) {
+        if (!h.removed && !h.disabled) ++active_ticks;
+    }
+    g_tick_hook_count.store(active_ticks, std::memory_order_release);
+
+    unsigned int active_hotkeys = 0;
+    for (const RegisteredScriptHotkey& h : g_host.script_hotkeys) {
+        if (!h.removed && !h.disabled && h.hotkey.vk != 0) ++active_hotkeys;
+    }
+    g_script_hotkey_count.store(active_hotkeys, std::memory_order_release);
+}
+
+void compact_removed_locked() {
+    if (g_host.dispatch_depth > 0 || !g_host.needs_compaction) return;
+    g_host.needs_compaction = false;
+    auto erase_removed = [](auto& vec) {
+        vec.erase(std::remove_if(vec.begin(), vec.end(),
+                                 [](const auto& item) { return item.removed; }),
+                  vec.end());
+    };
+    erase_removed(g_host.frame_hooks);
+    erase_removed(g_host.tick_hooks);
+    erase_removed(g_host.event_hooks);
+    erase_removed(g_host.timers);
+    erase_removed(g_host.script_hotkeys);
+    update_active_counts_locked();
+}
+
+void decrement_mod_counter(std::unordered_map<std::wstring, size_t>& map, const std::wstring& mod_id) {
+    auto it = map.find(mod_id);
+    if (it != map.end() && it->second > 0) --it->second;
+}
+
+bool remove_handle_locked(lua_State* L, uint64_t handle, const std::wstring& owner_mod_id) {
+    if (handle == 0) return false;
+    auto try_remove = [&](auto& vec, std::unordered_map<std::wstring, size_t>& counter_map) -> bool {
+        for (auto& item : vec) {
+            if (!item.removed && item.handle == handle && item.mod_id == owner_mod_id) {
+                item.removed = true;
+                if (L && item.callback_ref != LUA_NOREF) {
+                    luaL_unref(L, LUA_REGISTRYINDEX, item.callback_ref);
+                    item.callback_ref = LUA_NOREF;
+                }
+                decrement_mod_counter(counter_map, owner_mod_id);
+                g_host.needs_compaction = true;
+                update_active_counts_locked();
+                compact_removed_locked();
+                return true;
+            }
+        }
+        return false;
+    };
+    if (try_remove(g_host.frame_hooks, g_host.frame_hooks_per_mod)) return true;
+    if (try_remove(g_host.tick_hooks, g_host.tick_hooks_per_mod)) return true;
+    if (try_remove(g_host.event_hooks, g_host.event_hooks_per_mod)) return true;
+    if (try_remove(g_host.timers, g_host.timers_per_mod)) return true;
+    if (try_remove(g_host.script_hotkeys, g_host.script_hotkeys_per_mod)) return true;
+    return false;
+}
+
 int lua_dt_events_on_frame(lua_State* L) {
     luaL_checktype(L, 1, LUA_TFUNCTION);
     size_t& count = g_host.frame_hooks_per_mod[g_host.current_mod_id];
@@ -948,14 +1160,17 @@ int lua_dt_events_on_frame(lua_State* L) {
     std::string name_utf8;
     wide_to_utf8(g_host.current_mod_id, id_utf8);
     wide_to_utf8(g_host.current_mod_name, name_utf8);
+    const uint64_t handle = g_host.next_handle++;
     g_host.frame_hooks.push_back({
+        handle,
         g_host.current_mod_id, g_host.current_mod_name,
         std::move(id_utf8), std::move(name_utf8),
-        ref, 0, false
+        ref, 0, false, false
     });
     ++count;
-    g_frame_hook_count.store(static_cast<unsigned int>(g_host.frame_hooks.size()), std::memory_order_release);
-    return 0;
+    update_active_counts_locked();
+    lua_pushinteger(L, static_cast<lua_Integer>(handle));
+    return 1;
 }
 
 int lua_dt_events_on_tick(lua_State* L) {
@@ -970,14 +1185,189 @@ int lua_dt_events_on_tick(lua_State* L) {
     std::string name_utf8;
     wide_to_utf8(g_host.current_mod_id, id_utf8);
     wide_to_utf8(g_host.current_mod_name, name_utf8);
+    const uint64_t handle = g_host.next_handle++;
     g_host.tick_hooks.push_back({
+        handle,
         g_host.current_mod_id, g_host.current_mod_name,
         std::move(id_utf8), std::move(name_utf8),
-        ref, 0, false
+        ref, 0, false, false
     });
     ++count;
-    g_tick_hook_count.store(static_cast<unsigned int>(g_host.tick_hooks.size()), std::memory_order_release);
-    return 0;
+    update_active_counts_locked();
+    lua_pushinteger(L, static_cast<lua_Integer>(handle));
+    return 1;
+}
+
+int lua_dt_events_on(lua_State* L) {
+    const char* raw_event = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    LifecycleEventType ev_type{};
+    if (!parse_lifecycle_event(raw_event ? raw_event : "", ev_type)) {
+        return luaL_error(L, "unknown event '%s' (expected menu_enter, game_enter, pause_enter, pause_exit, state_change, focus_lost, or focus_gained)",
+                          raw_event ? raw_event : "");
+    }
+    size_t& count = g_host.event_hooks_per_mod[g_host.current_mod_id];
+    if (count >= kMaxEventHooksPerMod) {
+        return luaL_error(L, "mod exceeded maximum event listener limit");
+    }
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    std::string id_utf8;
+    std::string name_utf8;
+    wide_to_utf8(g_host.current_mod_id, id_utf8);
+    wide_to_utf8(g_host.current_mod_name, name_utf8);
+    const uint64_t handle = g_host.next_handle++;
+    g_host.event_hooks.push_back({
+        handle, ev_type,
+        g_host.current_mod_id, g_host.current_mod_name,
+        std::move(id_utf8), std::move(name_utf8),
+        ref, 0, false, false
+    });
+    ++count;
+    lua_pushinteger(L, static_cast<lua_Integer>(handle));
+    return 1;
+}
+
+int lua_dt_events_off(lua_State* L) {
+    if (!lua_isinteger(L, 1)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const lua_Integer raw_id = lua_tointeger(L, 1);
+    if (raw_id <= 0) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const bool ok = remove_handle_locked(L, static_cast<uint64_t>(raw_id), g_host.current_mod_id);
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int register_timer_impl(lua_State* L, bool repeating) {
+    const double raw_sec = luaL_checknumber(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (!std::isfinite(raw_sec) || raw_sec < 0.0) {
+        return luaL_error(L, "timer interval must be a non-negative finite number");
+    }
+    const double interval = repeating ? std::clamp(raw_sec, 0.01, 86400.0) : std::clamp(raw_sec, 0.0, 86400.0);
+    bool sim_time = false;
+    if (lua_istable(L, 3)) {
+        lua_getfield(L, 3, "sim");
+        if (lua_isboolean(L, -1)) sim_time = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+    }
+
+    size_t& count = g_host.timers_per_mod[g_host.current_mod_id];
+    if (count >= kMaxTimersPerMod) {
+        return luaL_error(L, "mod exceeded maximum timer limit");
+    }
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    std::string id_utf8;
+    std::string name_utf8;
+    wide_to_utf8(g_host.current_mod_id, id_utf8);
+    wide_to_utf8(g_host.current_mod_name, name_utf8);
+    const uint64_t handle = g_host.next_handle++;
+    g_host.timers.push_back({
+        handle,
+        g_host.current_mod_id, g_host.current_mod_name,
+        std::move(id_utf8), std::move(name_utf8),
+        interval, interval, repeating, sim_time,
+        ref, 0, false, false
+    });
+    ++count;
+    lua_pushinteger(L, static_cast<lua_Integer>(handle));
+    return 1;
+}
+
+int lua_dt_events_after(lua_State* L) { return register_timer_impl(L, false); }
+int lua_dt_events_every(lua_State* L) { return register_timer_impl(L, true); }
+
+int lua_dt_events_state(lua_State* L) {
+    const GameState st = g_host.game_state != GameState::Unknown
+        ? g_host.game_state
+        : (g_last_frame_in_menu.load(std::memory_order_acquire) ? GameState::Menu : GameState::Gameplay);
+    lua_pushstring(L, game_state_name(st));
+    return 1;
+}
+
+int lua_dt_time_now(lua_State* L) {
+    lua_pushnumber(L, g_host.session_time_sec);
+    return 1;
+}
+
+int lua_dt_time_sim(lua_State* L) {
+    lua_pushnumber(L, g_host.sim_time_sec);
+    return 1;
+}
+
+int lua_dt_input_on_hotkey(lua_State* L) {
+    const char* combo = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    PanelShowIn when = PanelShowIn::Gameplay;
+    std::string id_utf8;
+    std::string name_utf8;
+    wide_to_utf8(g_host.current_mod_id, id_utf8);
+    wide_to_utf8(g_host.current_mod_name, name_utf8);
+
+    if (lua_istable(L, 3)) {
+        lua_getfield(L, 3, "when");
+        if (lua_isstring(L, -1)) {
+            const char* raw_when = lua_tostring(L, -1);
+            if (!parse_show_in(raw_when ? raw_when : "", when)) {
+                emit_lua_log("WARN", id_utf8, "Unknown hotkey 'when' value; defaulting to 'gameplay'");
+                when = PanelShowIn::Gameplay;
+            }
+        }
+        lua_pop(L, 1);
+    }
+
+    PanelHotkey hk{};
+    std::string hk_err;
+    if (!parse_panel_hotkey(combo ? combo : "", hk, hk_err) || hk.vk == 0) {
+        emit_lua_log("WARN", id_utf8, "Ignoring hotkey registration: " +
+                     (hk_err.empty() ? std::string("empty hotkey") : hk_err));
+        lua_pushnil(L);
+        return 1;
+    }
+
+    size_t& count = g_host.script_hotkeys_per_mod[g_host.current_mod_id];
+    if (count >= kMaxScriptHotkeysPerMod) {
+        return luaL_error(L, "mod exceeded maximum hotkey limit");
+    }
+
+    for (const RegisteredUiPanel& p : g_host.ui_panels) {
+        if (p.hotkey.vk == hk.vk && p.hotkey.modifiers == hk.modifiers) {
+            emit_lua_log("WARN", id_utf8, "Hotkey '" + hk.label + "' conflicts with panel '" +
+                         p.title + "' (" + p.mod_id_utf8 + ")");
+            break;
+        }
+    }
+    for (const RegisteredScriptHotkey& other : g_host.script_hotkeys) {
+        if (!other.removed && other.hotkey.vk == hk.vk && other.hotkey.modifiers == hk.modifiers) {
+            emit_lua_log("WARN", id_utf8, "Hotkey '" + hk.label + "' conflicts with hotkey from '" +
+                         other.mod_id_utf8 + "'");
+            break;
+        }
+    }
+
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const uint64_t handle = g_host.next_handle++;
+    g_host.script_hotkeys.push_back({
+        handle,
+        g_host.current_mod_id, g_host.current_mod_name,
+        std::move(id_utf8), std::move(name_utf8),
+        std::move(hk), when, ref, 0, false, false
+    });
+    ++count;
+    update_active_counts_locked();
+    lua_pushinteger(L, static_cast<lua_Integer>(handle));
+    return 1;
+}
+
+int lua_dt_input_off_hotkey(lua_State* L) {
+    return lua_dt_events_off(L);
 }
 
 int lua_dt_input_is_down(lua_State* L) {
@@ -1208,7 +1598,7 @@ void update_panel_hotkey_count_locked() {
 bool any_auto_cursor_panel_open_locked() {
     if (!g_ui_visible_atomic.load(std::memory_order_acquire)) return false;
     for (const RegisteredUiPanel& p : g_host.ui_panels) {
-        if (!p.disabled && !p.hud && p.auto_cursor && p.open) return true;
+        if (!p.disabled && !p.hud && p.auto_cursor && p.open && p.show_in != PanelShowIn::Menu) return true;
     }
     return false;
 }
@@ -1217,7 +1607,8 @@ void on_panel_open_changed_locked(const RegisteredUiPanel& panel, bool was_open,
     if (panel.hud || !panel.auto_cursor || was_open == is_open) return;
     if (!g_cursor_hook_active.load(std::memory_order_acquire)) return;
     if (is_open) {
-        if (!in_menu && g_ui_visible_atomic.load(std::memory_order_acquire)) {
+        if (!in_menu && panel_allowed_in_state(panel.show_in, in_menu) &&
+            g_ui_visible_atomic.load(std::memory_order_acquire)) {
             g_ui_cursor_mode.store(true, std::memory_order_release);
         }
     } else {
@@ -1228,6 +1619,7 @@ void on_panel_open_changed_locked(const RegisteredUiPanel& panel, bool was_open,
 }
 
 bool toggle_panel_by_hotkey_locked(RegisteredUiPanel& panel, bool in_menu) {
+    if (!panel_allowed_in_state(panel.show_in, in_menu)) return false;
     const bool ui_visible = g_ui_visible_atomic.load(std::memory_order_acquire);
     if (!ui_visible) {
         g_ui_visible_atomic.store(true, std::memory_order_release);
@@ -1262,6 +1654,7 @@ int lua_dt_ui_panel(lua_State* L) {
     bool hud = false;
     bool open = true;
     bool auto_cursor = false;
+    PanelShowIn show_in = PanelShowIn::Gameplay;
     PanelHotkey hotkey{};
 
     std::string id_utf8;
@@ -1287,6 +1680,16 @@ int lua_dt_ui_panel(lua_State* L) {
         lua_pop(L, 1);
         lua_getfield(L, 4, "auto_cursor");
         if (lua_isboolean(L, -1)) auto_cursor = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+        lua_getfield(L, 4, "show_in");
+        if (lua_isstring(L, -1)) {
+            const char* raw_show = lua_tostring(L, -1);
+            if (!parse_show_in(raw_show ? raw_show : "", show_in)) {
+                emit_lua_log("WARN", id_utf8, "Panel '" + std::string(panel_id) +
+                             "' has unknown show_in value; defaulting to 'gameplay'");
+                show_in = PanelShowIn::Gameplay;
+            }
+        }
         lua_pop(L, 1);
         lua_getfield(L, 4, "hotkey");
         if (lua_isstring(L, -1)) {
@@ -1328,6 +1731,7 @@ int lua_dt_ui_panel(lua_State* L) {
             existing.hud = hud;
             existing.open = open;
             existing.auto_cursor = auto_cursor;
+            existing.show_in = show_in;
             existing.hotkey = std::move(hotkey);
             existing.callback_ref = ref;
             existing.consecutive_errors = 0;
@@ -1346,7 +1750,7 @@ int lua_dt_ui_panel(lua_State* L) {
         g_host.current_mod_id, g_host.current_mod_name,
         std::move(id_utf8), std::move(name_utf8),
         key, panel_id, title,
-        x, y, width, hud, open, auto_cursor, std::move(hotkey),
+        x, y, width, hud, open, auto_cursor, show_in, std::move(hotkey),
         ref, 0, false
     });
     ++count;
@@ -1502,7 +1906,25 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "on_frame");
     lua_pushcfunction(L, &lua_dt_events_on_tick);
     lua_setfield(L, -2, "on_tick");
+    lua_pushcfunction(L, &lua_dt_events_on);
+    lua_setfield(L, -2, "on");
+    lua_pushcfunction(L, &lua_dt_events_off);
+    lua_setfield(L, -2, "off");
+    lua_pushcfunction(L, &lua_dt_events_after);
+    lua_setfield(L, -2, "after");
+    lua_pushcfunction(L, &lua_dt_events_every);
+    lua_setfield(L, -2, "every");
+    lua_pushcfunction(L, &lua_dt_events_state);
+    lua_setfield(L, -2, "state");
     lua_setfield(L, -2, "events");
+
+    // Create `dt.time` subtable.
+    lua_newtable(L);
+    lua_pushcfunction(L, &lua_dt_time_now);
+    lua_setfield(L, -2, "now");
+    lua_pushcfunction(L, &lua_dt_time_sim);
+    lua_setfield(L, -2, "sim");
+    lua_setfield(L, -2, "time");
 
     // Create `dt.input` subtable.
     lua_newtable(L);
@@ -1514,6 +1936,10 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "axis");
     lua_pushcfunction(L, &lua_dt_input_is_captured);
     lua_setfield(L, -2, "is_captured");
+    lua_pushcfunction(L, &lua_dt_input_on_hotkey);
+    lua_setfield(L, -2, "on_hotkey");
+    lua_pushcfunction(L, &lua_dt_input_off_hotkey);
+    lua_setfield(L, -2, "off_hotkey");
     lua_setfield(L, -2, "input");
 
     // Create `dt.ui` subtable.
@@ -1681,8 +2107,9 @@ void script_host_shutdown() {
     g_tick_hook_count.store(0, std::memory_order_release);
     g_panel_count.store(0, std::memory_order_release);
     g_panel_hotkey_count.store(0, std::memory_order_release);
+    g_script_hotkey_count.store(0, std::memory_order_release);
     g_ui_visible_atomic.store(true, std::memory_order_release);
-    g_last_frame_in_menu.store(true, std::memory_order_release);
+    g_last_frame_in_menu.store(false, std::memory_order_release);
 }
 
 bool script_host_load_source(const std::wstring& mod_id, const std::wstring& mod_name,
@@ -1826,11 +2253,242 @@ ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
     return result;
 }
 
+namespace {
+
+struct DispatchDepthGuard {
+    DispatchDepthGuard() { ++g_host.dispatch_depth; }
+    ~DispatchDepthGuard() {
+        if (g_host.dispatch_depth > 0) --g_host.dispatch_depth;
+        compact_removed_locked();
+    }
+};
+
+const char* lifecycle_event_name(LifecycleEventType ev) {
+    switch (ev) {
+    case LifecycleEventType::MenuEnter:   return "menu_enter";
+    case LifecycleEventType::GameEnter:   return "game_enter";
+    case LifecycleEventType::PauseEnter:  return "pause_enter";
+    case LifecycleEventType::PauseExit:   return "pause_exit";
+    case LifecycleEventType::StateChange: return "state_change";
+    case LifecycleEventType::FocusLost:   return "focus_lost";
+    case LifecycleEventType::FocusGained: return "focus_gained";
+    }
+    return "event";
+}
+
+void dispatch_lifecycle_event_locked(lua_State* L, LifecycleEventType ev,
+                                     const char* arg1 = nullptr, const char* arg2 = nullptr) {
+    if (!L || g_host.event_hooks.empty()) return;
+    DispatchDepthGuard depth_guard;
+    const size_t initial_count = g_host.event_hooks.size();
+    for (size_t i = 0; i < initial_count; ++i) {
+        if (g_host.event_hooks[i].removed || g_host.event_hooks[i].disabled ||
+            g_host.event_hooks[i].event != ev || g_host.event_hooks[i].callback_ref == LUA_NOREF) {
+            continue;
+        }
+        set_current_mod_utf8_locked(L, g_host.event_hooks[i].mod_id, g_host.event_hooks[i].mod_name,
+                                    g_host.event_hooks[i].mod_id_utf8, g_host.event_hooks[i].mod_name_utf8);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, g_host.event_hooks[i].callback_ref);
+        int nargs = 0;
+        if (arg1) { lua_pushstring(L, arg1); ++nargs; }
+        if (arg2) { lua_pushstring(L, arg2); ++nargs; }
+        lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
+        const int status = lua_pcall(L, nargs, 0, 0);
+        lua_sethook(L, nullptr, 0, 0);
+
+        if (status != LUA_OK) {
+            const char* err = lua_tostring(L, -1);
+            std::string err_text = err ? err : "Lua event error";
+            lua_pop(L, 1);
+            RegisteredEventHook& hook = g_host.event_hooks[i];
+            ++hook.consecutive_errors;
+            const std::string ev_name = lifecycle_event_name(ev);
+            const std::string full_err = hook.mod_name_utf8 + " (on " + ev_name + "): " + err_text;
+            record_script_error_locked(full_err);
+            emit_lua_log("ERROR", hook.mod_id_utf8, "Event '" + ev_name + "' callback failed: " + err_text);
+            if (hook.consecutive_errors >= kMaxConsecutiveCallbackErrors) {
+                hook.disabled = true;
+                emit_lua_log("ERROR", hook.mod_id_utf8,
+                             "Disabled '" + ev_name + "' listener after " +
+                             std::to_string(hook.consecutive_errors) + " consecutive errors");
+            }
+        } else {
+            g_host.event_hooks[i].consecutive_errors = 0;
+        }
+    }
+}
+
+void dispatch_timers_locked(lua_State* L, double step_dt, bool sim_time) {
+    if (!L || g_host.timers.empty() || step_dt <= 0.0) return;
+    DispatchDepthGuard depth_guard;
+    const size_t initial_count = g_host.timers.size();
+    for (size_t i = 0; i < initial_count; ++i) {
+        if (g_host.timers[i].removed || g_host.timers[i].disabled ||
+            g_host.timers[i].sim_time != sim_time || g_host.timers[i].callback_ref == LUA_NOREF) {
+            continue;
+        }
+        g_host.timers[i].remaining_sec -= step_dt;
+        if (g_host.timers[i].remaining_sec > 0.0) continue;
+
+        const bool repeating = g_host.timers[i].repeating;
+        int ref = g_host.timers[i].callback_ref;
+        const std::wstring mod_id = g_host.timers[i].mod_id;
+        const std::wstring mod_name = g_host.timers[i].mod_name;
+        const std::string id_utf8 = g_host.timers[i].mod_id_utf8;
+        const std::string name_utf8 = g_host.timers[i].mod_name_utf8;
+
+        if (repeating) {
+            // Advance once (avoid burst spiral after long hitches/Alt+Tab).
+            g_host.timers[i].remaining_sec = g_host.timers[i].interval_sec;
+        } else {
+            // One-shot timer: detach before calling so mod can safely inspect/re-register.
+            g_host.timers[i].removed = true;
+            g_host.timers[i].callback_ref = LUA_NOREF;
+            decrement_mod_counter(g_host.timers_per_mod, mod_id);
+            g_host.needs_compaction = true;
+        }
+
+        set_current_mod_utf8_locked(L, mod_id, mod_name, id_utf8, name_utf8);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+        if (!repeating) {
+            luaL_unref(L, LUA_REGISTRYINDEX, ref);
+        }
+        lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
+        const int status = lua_pcall(L, 0, 0, 0);
+        lua_sethook(L, nullptr, 0, 0);
+
+        if (status != LUA_OK) {
+            const char* err = lua_tostring(L, -1);
+            std::string err_text = err ? err : "Lua timer error";
+            lua_pop(L, 1);
+            const std::string full_err = name_utf8 + " (timer): " + err_text;
+            record_script_error_locked(full_err);
+            emit_lua_log("ERROR", id_utf8, "Timer callback failed: " + err_text);
+            if (repeating) {
+                RegisteredTimer& t = g_host.timers[i];
+                ++t.consecutive_errors;
+                if (t.consecutive_errors >= kMaxConsecutiveCallbackErrors) {
+                    t.disabled = true;
+                    emit_lua_log("ERROR", id_utf8,
+                                 "Disabled repeating timer after " +
+                                 std::to_string(t.consecutive_errors) + " consecutive errors");
+                }
+            }
+        } else if (repeating) {
+            g_host.timers[i].consecutive_errors = 0;
+        }
+    }
+}
+
+void transition_game_state_locked(lua_State* L, GameState next_state) {
+    const GameState prev = g_host.game_state;
+    if (prev == next_state) return;
+    g_host.game_state = next_state;
+    const char* prev_name = (prev == GameState::Unknown) ? "none" : game_state_name(prev);
+    const char* next_name = game_state_name(next_state);
+
+    if (prev == GameState::Pause && next_state == GameState::Menu) {
+        dispatch_lifecycle_event_locked(L, LifecycleEventType::PauseExit);
+        dispatch_lifecycle_event_locked(L, LifecycleEventType::MenuEnter);
+    } else if (next_state == GameState::Menu) {
+        dispatch_lifecycle_event_locked(L, LifecycleEventType::MenuEnter);
+    } else if (next_state == GameState::Gameplay) {
+        if (prev == GameState::Pause) {
+            dispatch_lifecycle_event_locked(L, LifecycleEventType::PauseExit);
+        } else {
+            dispatch_lifecycle_event_locked(L, LifecycleEventType::GameEnter);
+        }
+    } else if (next_state == GameState::Pause) {
+        dispatch_lifecycle_event_locked(L, LifecycleEventType::PauseEnter);
+    }
+    dispatch_lifecycle_event_locked(L, LifecycleEventType::StateChange, next_name, prev_name);
+}
+
+void update_game_state_and_focus_locked(lua_State* L, const FrameContext& frame, double frame_dt) {
+    if (!g_host.focus_initialized) {
+        g_host.focus_initialized = true;
+        g_host.last_focused = frame.focused;
+    } else if (frame.focused != g_host.last_focused) {
+        g_host.last_focused = frame.focused;
+        dispatch_lifecycle_event_locked(L, frame.focused
+            ? LifecycleEventType::FocusGained
+            : LifecycleEventType::FocusLost);
+    }
+
+    GameState next_state = g_host.game_state;
+    if (frame.in_menu) {
+        g_host.ever_ticked_in_gameplay = false;
+        g_host.time_since_last_tick_sec = 0.0;
+        g_host.frames_without_tick = 0;
+        next_state = GameState::Menu;
+    } else {
+        if (g_tick_hook_active.load(std::memory_order_acquire) && g_host.ever_ticked_in_gameplay) {
+            g_host.time_since_last_tick_sec += frame_dt;
+            ++g_host.frames_without_tick;
+            if (g_host.time_since_last_tick_sec >= kPauseDetectSeconds &&
+                g_host.frames_without_tick >= kPauseDetectFrames) {
+                next_state = GameState::Pause;
+            } else {
+                next_state = GameState::Gameplay;
+            }
+        } else {
+            next_state = GameState::Gameplay;
+        }
+    }
+    transition_game_state_locked(L, next_state);
+}
+
+void dispatch_script_hotkey_locked(lua_State* L, size_t idx) {
+    if (!L || idx >= g_host.script_hotkeys.size()) return;
+    if (g_host.script_hotkeys[idx].removed || g_host.script_hotkeys[idx].disabled ||
+        g_host.script_hotkeys[idx].callback_ref == LUA_NOREF) {
+        return;
+    }
+    DispatchDepthGuard depth_guard;
+    set_current_mod_utf8_locked(L, g_host.script_hotkeys[idx].mod_id, g_host.script_hotkeys[idx].mod_name,
+                                g_host.script_hotkeys[idx].mod_id_utf8, g_host.script_hotkeys[idx].mod_name_utf8);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, g_host.script_hotkeys[idx].callback_ref);
+    lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
+    const int status = lua_pcall(L, 0, 0, 0);
+    lua_sethook(L, nullptr, 0, 0);
+    if (status != LUA_OK) {
+        const char* err = lua_tostring(L, -1);
+        std::string err_text = err ? err : "Lua hotkey error";
+        lua_pop(L, 1);
+        RegisteredScriptHotkey& hk = g_host.script_hotkeys[idx];
+        ++hk.consecutive_errors;
+        const std::string full_err = hk.mod_name_utf8 + " (hotkey " + hk.hotkey.label + "): " + err_text;
+        record_script_error_locked(full_err);
+        emit_lua_log("ERROR", hk.mod_id_utf8, "Hotkey '" + hk.hotkey.label + "' callback failed: " + err_text);
+        if (hk.consecutive_errors >= kMaxConsecutiveCallbackErrors) {
+            hk.disabled = true;
+            update_active_counts_locked();
+            emit_lua_log("ERROR", hk.mod_id_utf8,
+                         "Disabled hotkey '" + hk.hotkey.label + "' after " +
+                         std::to_string(hk.consecutive_errors) + " consecutive errors");
+        }
+    } else {
+        g_host.script_hotkeys[idx].consecutive_errors = 0;
+    }
+}
+
+} // namespace
+
 void script_host_dispatch_frame(const FrameContext& frame) {
-    if (g_frame_hook_count.load(std::memory_order_acquire) == 0) return;
+    g_last_frame_in_menu.store(frame.in_menu, std::memory_order_release);
     std::lock_guard<std::mutex> guard(g_script_mutex);
-    if (!g_host.L || g_host.frame_hooks.empty() || g_host.frame_table_ref == LUA_NOREF) return;
+    if (!g_host.L) return;
     lua_State* L = g_host.L;
+
+    const double frame_dt = (std::isfinite(frame.dt) && frame.dt > 0.0f)
+        ? std::clamp(static_cast<double>(frame.dt), 0.00005, 1.0)
+        : (1.0 / 60.0);
+    g_host.session_time_sec += frame_dt;
+
+    update_game_state_and_focus_locked(L, frame, frame_dt);
+    dispatch_timers_locked(L, frame_dt, false);
+
+    if (g_host.frame_hooks.empty() || g_host.frame_table_ref == LUA_NOREF) return;
 
     // Update the single cached frame table in-place (zero Lua table allocations per frame).
     lua_rawgeti(L, LUA_REGISTRYINDEX, g_host.frame_table_ref);
@@ -1844,36 +2502,49 @@ void script_host_dispatch_frame(const FrameContext& frame) {
     lua_setfield(L, -2, "height");
     lua_pushboolean(L, frame.in_menu ? 1 : 0);
     lua_setfield(L, -2, "in_menu");
+    lua_pushboolean(L, frame.focused ? 1 : 0);
+    lua_setfield(L, -2, "focused");
+    lua_pushstring(L, game_state_name(g_host.game_state));
+    lua_setfield(L, -2, "state");
     const int frame_tbl_idx = lua_gettop(L);
 
-    for (RegisteredFrameHook& hook : g_host.frame_hooks) {
-        if (hook.disabled || hook.callback_ref == LUA_NOREF) continue;
-        set_current_mod_utf8_locked(L, hook.mod_id, hook.mod_name,
-                                    hook.mod_id_utf8, hook.mod_name_utf8);
-
-        lua_rawgeti(L, LUA_REGISTRYINDEX, hook.callback_ref);
-        lua_pushvalue(L, frame_tbl_idx);
-
-        lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
-        const int status = lua_pcall(L, 1, 0, 0);
-        lua_sethook(L, nullptr, 0, 0);
-
-        if (status != LUA_OK) {
-            const char* err = lua_tostring(L, -1);
-            std::string err_text = err ? err : "Lua on_frame error";
-            lua_pop(L, 1);
-            ++hook.consecutive_errors;
-            const std::string full_err = hook.mod_name_utf8 + " (on_frame): " + err_text;
-            record_script_error_locked(full_err);
-            emit_lua_log("ERROR", hook.mod_id_utf8, "on_frame callback failed: " + err_text);
-            if (hook.consecutive_errors >= kMaxConsecutiveCallbackErrors) {
-                hook.disabled = true;
-                emit_lua_log("ERROR", hook.mod_id_utf8,
-                             "Disabled on_frame callback after " +
-                             std::to_string(hook.consecutive_errors) + " consecutive errors");
+    {
+        DispatchDepthGuard depth_guard;
+        const size_t initial_count = g_host.frame_hooks.size();
+        for (size_t i = 0; i < initial_count; ++i) {
+            if (g_host.frame_hooks[i].removed || g_host.frame_hooks[i].disabled ||
+                g_host.frame_hooks[i].callback_ref == LUA_NOREF) {
+                continue;
             }
-        } else {
-            hook.consecutive_errors = 0;
+            set_current_mod_utf8_locked(L, g_host.frame_hooks[i].mod_id, g_host.frame_hooks[i].mod_name,
+                                        g_host.frame_hooks[i].mod_id_utf8, g_host.frame_hooks[i].mod_name_utf8);
+
+            lua_rawgeti(L, LUA_REGISTRYINDEX, g_host.frame_hooks[i].callback_ref);
+            lua_pushvalue(L, frame_tbl_idx);
+
+            lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
+            const int status = lua_pcall(L, 1, 0, 0);
+            lua_sethook(L, nullptr, 0, 0);
+
+            if (status != LUA_OK) {
+                const char* err = lua_tostring(L, -1);
+                std::string err_text = err ? err : "Lua on_frame error";
+                lua_pop(L, 1);
+                RegisteredFrameHook& hook = g_host.frame_hooks[i];
+                ++hook.consecutive_errors;
+                const std::string full_err = hook.mod_name_utf8 + " (on_frame): " + err_text;
+                record_script_error_locked(full_err);
+                emit_lua_log("ERROR", hook.mod_id_utf8, "on_frame callback failed: " + err_text);
+                if (hook.consecutive_errors >= kMaxConsecutiveCallbackErrors) {
+                    hook.disabled = true;
+                    update_active_counts_locked();
+                    emit_lua_log("ERROR", hook.mod_id_utf8,
+                                 "Disabled on_frame callback after " +
+                                 std::to_string(hook.consecutive_errors) + " consecutive errors");
+                }
+            } else {
+                g_host.frame_hooks[i].consecutive_errors = 0;
+            }
         }
     }
     lua_pop(L, 1);  // pop cached frame table
@@ -1889,10 +2560,9 @@ void script_host_dispatch_tick(float dt_seconds, unsigned long long tick_number)
                       g_input_state.tick_latched_press.end(), 0);
         }
     }
-    if (g_tick_hook_count.load(std::memory_order_acquire) == 0) return;
 
     std::lock_guard<std::mutex> guard(g_script_mutex);
-    if (!g_host.L || g_host.tick_hooks.empty()) return;
+    if (!g_host.L) return;
     lua_State* L = g_host.L;
 
     struct TickDispatchGuard {
@@ -1904,12 +2574,30 @@ void script_host_dispatch_tick(float dt_seconds, unsigned long long tick_number)
         ? static_cast<double>(dt_seconds)
         : (1.0 / 60.0);
 
-    for (RegisteredTickHook& hook : g_host.tick_hooks) {
-        if (hook.disabled || hook.callback_ref == LUA_NOREF) continue;
-        set_current_mod_utf8_locked(L, hook.mod_id, hook.mod_name,
-                                    hook.mod_id_utf8, hook.mod_name_utf8);
+    g_host.sim_time_sec += dt_arg;
+    g_host.ever_ticked_in_gameplay = true;
+    g_host.time_since_last_tick_sec = 0.0;
+    g_host.frames_without_tick = 0;
 
-        lua_rawgeti(L, LUA_REGISTRYINDEX, hook.callback_ref);
+    if (g_host.game_state == GameState::Pause) {
+        transition_game_state_locked(L, GameState::Gameplay);
+    }
+
+    dispatch_timers_locked(L, dt_arg, true);
+
+    if (g_host.tick_hooks.empty()) return;
+
+    DispatchDepthGuard depth_guard;
+    const size_t initial_count = g_host.tick_hooks.size();
+    for (size_t i = 0; i < initial_count; ++i) {
+        if (g_host.tick_hooks[i].removed || g_host.tick_hooks[i].disabled ||
+            g_host.tick_hooks[i].callback_ref == LUA_NOREF) {
+            continue;
+        }
+        set_current_mod_utf8_locked(L, g_host.tick_hooks[i].mod_id, g_host.tick_hooks[i].mod_name,
+                                    g_host.tick_hooks[i].mod_id_utf8, g_host.tick_hooks[i].mod_name_utf8);
+
+        lua_rawgeti(L, LUA_REGISTRYINDEX, g_host.tick_hooks[i].callback_ref);
         lua_pushnumber(L, dt_arg);
         lua_pushinteger(L, static_cast<lua_Integer>(tick_number));
 
@@ -1921,18 +2609,20 @@ void script_host_dispatch_tick(float dt_seconds, unsigned long long tick_number)
             const char* err = lua_tostring(L, -1);
             std::string err_text = err ? err : "Lua on_tick error";
             lua_pop(L, 1);
+            RegisteredTickHook& hook = g_host.tick_hooks[i];
             ++hook.consecutive_errors;
             const std::string full_err = hook.mod_name_utf8 + " (on_tick): " + err_text;
             record_script_error_locked(full_err);
             emit_lua_log("ERROR", hook.mod_id_utf8, "on_tick callback failed: " + err_text);
             if (hook.consecutive_errors >= kMaxConsecutiveCallbackErrors) {
                 hook.disabled = true;
+                update_active_counts_locked();
                 emit_lua_log("ERROR", hook.mod_id_utf8,
                              "Disabled on_tick callback after " +
                              std::to_string(hook.consecutive_errors) + " consecutive errors");
             }
         } else {
-            hook.consecutive_errors = 0;
+            g_host.tick_hooks[i].consecutive_errors = 0;
         }
     }
 }
@@ -2004,14 +2694,20 @@ void script_host_clear_input_state(bool captured) {
 
 void script_host_poll_panel_hotkeys(bool game_focused, bool in_menu, bool text_input_active) {
     g_last_frame_in_menu.store(in_menu, std::memory_order_release);
-    if (g_panel_hotkey_count.load(std::memory_order_acquire) == 0) return;
+    if (g_panel_hotkey_count.load(std::memory_order_acquire) == 0 &&
+        g_script_hotkey_count.load(std::memory_order_acquire) == 0) {
+        return;
+    }
 
     std::lock_guard<std::mutex> guard(g_script_mutex);
-    if (g_host.ui_panels.empty()) return;
+    if (g_host.ui_panels.empty() && g_host.script_hotkeys.empty()) return;
 
     if (!game_focused || text_input_active) {
         for (RegisteredUiPanel& panel : g_host.ui_panels) {
             panel.hotkey.prev_down = false;
+        }
+        for (RegisteredScriptHotkey& hk : g_host.script_hotkeys) {
+            hk.hotkey.prev_down = false;
         }
         return;
     }
@@ -2030,6 +2726,24 @@ void script_host_poll_panel_hotkeys(bool game_focused, bool in_menu, bool text_i
         }
         panel.hotkey.prev_down = combo_down;
     }
+
+    if (g_host.L && !g_host.script_hotkeys.empty()) {
+        DispatchDepthGuard depth_guard;
+        const size_t initial_count = g_host.script_hotkeys.size();
+        for (size_t i = 0; i < initial_count; ++i) {
+            if (g_host.script_hotkeys[i].removed || g_host.script_hotkeys[i].disabled ||
+                g_host.script_hotkeys[i].hotkey.vk == 0) {
+                continue;
+            }
+            const bool key_down = (GetAsyncKeyState(static_cast<int>(g_host.script_hotkeys[i].hotkey.vk)) & 0x8000) != 0;
+            const bool combo_down = key_down && (active_mods == g_host.script_hotkeys[i].hotkey.modifiers);
+            const bool was_down = g_host.script_hotkeys[i].hotkey.prev_down;
+            g_host.script_hotkeys[i].hotkey.prev_down = combo_down;
+            if (combo_down && !was_down && panel_allowed_in_state(g_host.script_hotkeys[i].when, in_menu)) {
+                dispatch_script_hotkey_locked(g_host.L, i);
+            }
+        }
+    }
 }
 
 bool script_host_trigger_hotkey_for_test(uint16_t vk, uint8_t modifiers, bool in_menu) {
@@ -2038,8 +2752,22 @@ bool script_host_trigger_hotkey_for_test(uint16_t vk, uint8_t modifiers, bool in
     bool triggered = false;
     for (RegisteredUiPanel& panel : g_host.ui_panels) {
         if (panel.hotkey.vk == vk && panel.hotkey.modifiers == modifiers) {
-            toggle_panel_by_hotkey_locked(panel, in_menu);
-            triggered = true;
+            if (toggle_panel_by_hotkey_locked(panel, in_menu)) {
+                triggered = true;
+            }
+        }
+    }
+    if (g_host.L && !g_host.script_hotkeys.empty()) {
+        DispatchDepthGuard depth_guard;
+        const size_t initial_count = g_host.script_hotkeys.size();
+        for (size_t i = 0; i < initial_count; ++i) {
+            if (g_host.script_hotkeys[i].removed || g_host.script_hotkeys[i].disabled) continue;
+            if (g_host.script_hotkeys[i].hotkey.vk == vk &&
+                g_host.script_hotkeys[i].hotkey.modifiers == modifiers &&
+                panel_allowed_in_state(g_host.script_hotkeys[i].when, in_menu)) {
+                dispatch_script_hotkey_locked(g_host.L, i);
+                triggered = true;
+            }
         }
     }
     return triggered;
@@ -2056,6 +2784,7 @@ void script_host_render_ui_panels(const UiDrawBridge& bridge) {
 
     for (RegisteredUiPanel& panel : g_host.ui_panels) {
         if (panel.disabled || !panel.open || panel.callback_ref == LUA_NOREF) continue;
+        if (!panel_allowed_in_state(panel.show_in, in_menu)) continue;
         const bool was_open = panel.open;
         bool open_now = panel.open;
         if (!bridge.begin_panel(bridge.user, panel.key.c_str(), panel.title.c_str(),
@@ -2152,6 +2881,14 @@ bool script_host_set_panel_open_by_key(const std::string& key, bool open) {
         }
     }
     return false;
+}
+
+std::string script_host_game_state() {
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    const GameState st = g_host.game_state != GameState::Unknown
+        ? g_host.game_state
+        : (g_last_frame_in_menu.load(std::memory_order_acquire) ? GameState::Menu : GameState::Gameplay);
+    return game_state_name(st);
 }
 
 ScriptHostSummary script_host_summary() {

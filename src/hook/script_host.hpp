@@ -21,6 +21,7 @@ struct FrameContext {
     float width = 0.0f;
     float height = 0.0f;
     bool in_menu = false;
+    bool focused = true;
 };
 
 struct UiDrawBridge {
@@ -86,6 +87,7 @@ unsigned int script_host_panel_count();
 unsigned int script_host_tick_hook_count();
 std::vector<LuaPanelStatus> script_host_list_panels();
 bool script_host_set_panel_open_by_key(const std::string& key, bool open);
+std::string script_host_game_state();
 ScriptHostSummary script_host_summary();
 
 } // namespace dt_hook

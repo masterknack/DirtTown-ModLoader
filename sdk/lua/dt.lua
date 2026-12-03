@@ -12,12 +12,18 @@
 ---@field mod_id string ID of the mod owning this callback
 ---@field mod_name string Folder name of the mod owning this callback
 
+---@alias DtGameState "menu"|"gameplay"|"pause"
+---@alias DtUiScope "gameplay"|"menu"|"all"
+---@alias DtLifecycleEvent "menu_enter"|"game_enter"|"pause_enter"|"pause_exit"|"state_change"|"focus_lost"|"focus_gained"
+
 ---@class DtFrameContext
 ---@field dt number Seconds since the previous frame (ImGuiIO::DeltaTime)
 ---@field frame integer Monotonic rendered frame counter
 ---@field width number Viewport width in pixels
 ---@field height number Viewport height in pixels
 ---@field in_menu boolean True when the main menu rendered during this frame
+---@field focused boolean True while Dirt Town's window is in the foreground
+---@field state DtGameState Current lifecycle state ("menu" | "gameplay" | "pause")
 
 ---@class DtUiPanelOptions
 ---@field x? number Initial X screen position in pixels (default auto-staggered)
@@ -25,8 +31,15 @@
 ---@field width? number Panel content width in pixels (180..900, default 320)
 ---@field open? boolean Whether the panel starts open (default true)
 ---@field hud? boolean When true, renders as a fixed translucent HUD overlay without a close button
+---@field show_in? DtUiScope Where this panel renders and accepts its hotkey ("gameplay" by default, "menu", or "all")
 ---@field hotkey? string Optional per-panel toggle shortcut (e.g. "F9", "Ctrl+F9", "Alt+Shift+M"). Reserved: Ctrl+F11, Ctrl+F12.
 ---@field auto_cursor? boolean When true (non-HUD), opening this panel in gameplay automatically unlocks the cursor and closing it (via hotkey or X) locks the cursor back when no other auto_cursor panel remains open.
+
+---@class DtTimerOptions
+---@field sim? boolean When true, counts simulation time (pauses in menus and gameplay pause); defaults to false (real session time)
+
+---@class DtHotkeyOptions
+---@field when? DtUiScope Where this hotkey is active ("gameplay" by default, "menu", or "all")
 
 ---@alias DtUiColor "default"|"muted"|"ok"|"warn"|"error"|number[]
 
@@ -121,14 +134,64 @@ local dt_events = {}
 
 ---Register a callback invoked once per rendered frame on the render thread.
 ---Requires capability `"frame_events"`. Automatically disabled after 3 consecutive runtime errors.
+---Returns a handle ID that can be passed to `dt.events.off(id)`.
 ---@param callback fun(frame: DtFrameContext)
+---@return integer handle
 function dt_events.on_frame(callback) end
 
 ---Register a callback invoked on every fixed-timestep gameplay simulation tick (typically 60 Hz, dt = 1/60 s).
 ---Does not fire during main menu idle, pause, backdrop pre-simulation, or replay seek.
 ---Requires capability `"tick_events"`. Automatically disabled after 3 consecutive runtime errors.
+---Returns a handle ID that can be passed to `dt.events.off(id)`.
 ---@param callback fun(dt: number, tick: integer)
+---@return integer handle
 function dt_events.on_tick(callback) end
+
+---Subscribe to a game lifecycle event:
+---`"menu_enter"`, `"game_enter"`, `"pause_enter"`, `"pause_exit"`, `"state_change"` (`fn(new_state, prev_state)`),
+---`"focus_lost"`, or `"focus_gained"`.
+---Returns a handle ID that can be passed to `dt.events.off(id)`.
+---@param event DtLifecycleEvent
+---@param callback fun(...: any)
+---@return integer handle
+function dt_events.on(event, callback) end
+
+---Unsubscribe a callback, timer, or hotkey registered by this mod (`on_frame`, `on_tick`, `on`, `after`, `every`, `on_hotkey`).
+---Returns true if the handle existed and belonged to this mod.
+---@param handle integer
+---@return boolean removed
+function dt_events.off(handle) end
+
+---Schedule a one-shot callback to run after `seconds`. Pass `{ sim = true }` to pause the timer in menus and pause.
+---Returns a handle ID that can be canceled with `dt.events.off(id)`.
+---@param seconds number
+---@param callback fun()
+---@param options? DtTimerOptions
+---@return integer handle
+function dt_events.after(seconds, callback, options) end
+
+---Schedule a repeating callback every `seconds` (clamped to >= 0.01s). Pass `{ sim = true }` to count simulation time only.
+---Returns a handle ID that can be stopped with `dt.events.off(id)`.
+---@param seconds number
+---@param callback fun()
+---@param options? DtTimerOptions
+---@return integer handle
+function dt_events.every(seconds, callback, options) end
+
+---Return the current game lifecycle state (`"menu"`, `"gameplay"`, or `"pause"`).
+---@return DtGameState state
+function dt_events.state() end
+
+---@class DtTimeApi
+local dt_time = {}
+
+---Return monotonic session elapsed time in seconds (advances on rendered frames).
+---@return number seconds
+function dt_time.now() end
+
+---Return accumulated live gameplay simulation time in seconds (pauses in menus and gameplay pause).
+---@return number seconds
+function dt_time.sim() end
 
 ---@class DtInputApi
 local dt_input = {}
@@ -159,6 +222,20 @@ function dt_input.axis(action) end
 ---Return true when gameplay input is currently muted (main menu, pause, unfocused window, MODS panel open, or ImGui capturing keyboard/text input).
 ---@return boolean captured
 function dt_input.is_captured() end
+
+---Register a standalone keyboard shortcut for headless/background mods (no UI panel required).
+---Accepts combos like `"F8"`, `"Alt+B"`, `"Ctrl+Shift+M"` (`Ctrl+F11` and `Ctrl+F12` are reserved).
+---Returns a handle ID (or `nil` if the combo is invalid/reserved) removable via `dt.input.off_hotkey(id)` or `dt.events.off(id)`.
+---@param combo string
+---@param callback fun()
+---@param options? DtHotkeyOptions
+---@return integer|nil handle
+function dt_input.on_hotkey(combo, callback, options) end
+
+---Remove a standalone hotkey previously registered by this mod via `dt.input.on_hotkey`.
+---@param handle integer
+---@return boolean removed
+function dt_input.off_hotkey(handle) end
 
 ---@class DtUiApi
 local dt_ui = {}
@@ -201,12 +278,13 @@ function dt_ui.is_cursor_mode() end
 function dt_ui.set_cursor_mode(enabled) end
 
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.6-dev4")
+---@field api_version string ModLoader script API version (e.g. "0.8.6-dev5")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers
----@field events DtEventsApi Frame & simulation tick event hooks
----@field input DtInputApi Safe gameplay action & axis queries (keyboard, mouse, gamepad, sticks)
+---@field events DtEventsApi Frame, simulation tick, lifecycle event, and timer hooks
+---@field time DtTimeApi Session and simulation elapsed clocks
+---@field input DtInputApi Safe gameplay action/axis queries and standalone hotkeys
 ---@field ui DtUiApi Native in-game Dear ImGui panel & HUD API
 dt = {}
 

@@ -77,3 +77,67 @@ Action names match Dirt Town's native `bindings.toml` / `key_layouts.toml` / `pa
 ## Complete Example
 
 See [`../examples/lua_tick_input/`](../examples/lua_tick_input/) for a ready-to-run mod combining `dt.events.on_tick`, `dt.input.*`, and a native HUD overlay.
+
+---
+
+## Lifecycle Events, Timers & Headless Hotkeys (`v0.8.6`)
+
+Mods do **not** need a UI panel to react to game state changes, run periodic work, or bind keyboard shortcuts:
+
+### Game Lifecycle Events (`dt.events.on`, `dt.events.off`, `dt.events.state`)
+
+```lua
+local tick_id = nil
+
+dt.events.on("game_enter", function()
+    dt.log("Entered gameplay (state=" .. dt.events.state() .. ")")
+    tick_id = dt.events.on_tick(function(step_dt, tick)
+        -- Only runs while in gameplay!
+    end)
+end)
+
+dt.events.on("menu_enter", function()
+    if tick_id then
+        dt.events.off(tick_id)
+        tick_id = nil
+    end
+end)
+
+dt.events.on("pause_enter", function() dt.log("Paused") end)
+dt.events.on("pause_exit", function() dt.log("Resumed") end)
+dt.events.on("focus_lost", function() dt.log("Alt+Tab out") end)
+dt.events.on("focus_gained", function() dt.log("Window focused") end)
+dt.events.on("state_change", function(new_state, prev_state)
+    -- new_state: "menu" | "gameplay" | "pause"
+end)
+```
+
+Every `dt.events.on_frame`, `dt.events.on_tick`, `dt.events.on`, `dt.events.after`, `dt.events.every`, and `dt.input.on_hotkey` call returns a handle ID that can be safely unsubscribed by its owning mod via `dt.events.off(id)` (cross-mod handle removal is blocked).
+
+### Timers & Clocks (`dt.events.after`, `dt.events.every`, `dt.time`)
+
+```lua
+-- Real session time vs simulation time (pauses in menus and gameplay pause)
+local real_sec = dt.time.now()
+local sim_sec  = dt.time.sim()
+
+dt.events.after(2.0, function()
+    dt.log("2 seconds of gameplay elapsed!")
+end, { sim = true })
+
+local heartbeat = dt.events.every(1.0, function()
+    dt.log("1 Hz simulation tick heartbeat")
+end, { sim = true })
+-- Later: dt.events.off(heartbeat)
+```
+
+### Standalone Hotkeys Without UI (`dt.input.on_hotkey`, `dt.input.off_hotkey`)
+
+```lua
+local hk = dt.input.on_hotkey("Alt+B", function()
+    dt.log("Triggered headless shortcut during gameplay!")
+end, { when = "gameplay" }) -- "gameplay" (default) | "menu" | "all"
+-- Later: dt.input.off_hotkey(hk)
+```
+
+Uses the same safe key parser as panel hotkeys (`Ctrl+F11` and `Ctrl+F12` are reserved, and shortcuts are automatically muted while unfocused or typing in an ImGui text field).

@@ -63,6 +63,6 @@ dt.ui.panel("perf_panel", "LUA TELEMETRY", function(ui)
         display_elapsed = 0.0
         dt.log("Reset session timer from in-game UI")
     end
-end, { x = 24, y = 24, width = 280, open = true, hud = false, hotkey = "F10", auto_cursor = true })
+end, { x = 24, y = 24, width = 280, open = true, hud = false, show_in = "gameplay", hotkey = "F10", auto_cursor = true })
 
-dt.log("Example Lua UI panel registered (F10: toggle + auto-cursor, Ctrl+F11: toggle all UI)")
+dt.log("Example Lua UI panel registered (gameplay only; F10: toggle + auto-cursor, Ctrl+F11: toggle all UI)")

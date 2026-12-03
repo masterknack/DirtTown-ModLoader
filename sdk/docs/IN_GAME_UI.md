@@ -34,17 +34,23 @@ During live gameplay, Dirt Town locks the mouse to relative camera look (`SDL_Se
 
 ```lua
 dt.ui.panel(id, title, draw_fn, {
-    x = 24,            -- Initial X position in pixels
-    y = 24,            -- Initial Y position in pixels
-    width = 300,       -- Content width in pixels (180..900)
-    open = true,       -- Starts visible (can be toggled with dt.ui.set_open or hotkey)
-    hud = false,       -- true = fixed HUD overlay without close button; false = draggable panel
-    hotkey = "F9",     -- Optional per-panel toggle shortcut (e.g. "F9", "Alt+T", "Ctrl+Shift+M")
-    auto_cursor = true,-- Optional (non-HUD): unlock mouse cursor on open in gameplay, lock back on close (hotkey or X)
+    x = 24,               -- Initial X position in pixels
+    y = 24,               -- Initial Y position in pixels
+    width = 300,          -- Content width in pixels (180..900)
+    open = true,          -- Starts visible (can be toggled with dt.ui.set_open or hotkey)
+    hud = false,          -- true = fixed HUD overlay without close button; false = draggable panel
+    show_in = "gameplay", -- "gameplay" (default), "menu", or "all"
+    hotkey = "F9",        -- Optional per-panel toggle shortcut (e.g. "F9", "Alt+T", "Ctrl+Shift+M")
+    auto_cursor = true,   -- Optional (non-HUD): unlock mouse cursor on open in gameplay, lock back on close (hotkey or X)
 })
 ```
 
-### Per-Panel Hotkeys & `auto_cursor` (`v0.8.6+`)
+### Panel Visibility Context (`show_in`), Hotkeys & `auto_cursor` (`v0.8.6+`)
+
+- **`show_in`**: controls where the panel is allowed to draw and accept its `hotkey`:
+  - `"gameplay"` *(default)* — stays cleanly hidden in the Main Menu and renders during gameplay.
+  - `"menu"` — renders only in the Main Menu (useful for mod configuration screens).
+  - `"all"` — renders in both the Main Menu and gameplay.
 
 - **`hotkey`**: lets each mod bind its own toggle key (`F1`–`F12`, `A`–`Z`, `0`–`9`, `Numpad0`–`Numpad9`, `Tab`, `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, `` ` ``, `-`, `=`, `[`, `]`, optionally prefixed with `Ctrl+`, `Alt+`, `Shift+`).
   - Pressing a panel's hotkey toggles `panel.open` — including reopening a panel that the player previously closed with **`X`** during gameplay (and automatically restoring global UI visibility if hidden with `Ctrl+F11`).

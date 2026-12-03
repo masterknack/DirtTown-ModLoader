@@ -31,12 +31,14 @@ Each release ships two SDK archives:
   - `dt.has(capability)` — check optional engine features (`logging`, `resource_patch`, `toml_patch`, `in_game_ui`, `frame_events`, `tick_events`, `input_api`) before using them.
   - `dt.log / warn / error` — structured mod-attributed logging streamed live to the CLI console.
 - **Native in-game UI, cursor mode & per-panel hotkeys (`v0.8.5+` / `v0.8.6`)**:
-  - `dt.ui.panel(id, title, draw_fn, opts)` — draggable native-styled Dear ImGui panels and HUD overlays active in both menus and gameplay, with optional per-panel `hotkey` (e.g. `"F9"`, `"Ctrl+Shift+M"`) and `auto_cursor = true` (auto-unlocks cursor on open in gameplay and locks back on close via hotkey or `X`).
+  - `dt.ui.panel(id, title, draw_fn, opts)` — draggable native-styled Dear ImGui panels and HUD overlays with context scoping (`show_in = "gameplay" | "menu" | "all"`, defaulting to `"gameplay"` so the Main Menu stays uncluttered), per-panel `hotkey` (e.g. `"F9"`, `"Ctrl+Shift+M"`), and `auto_cursor = true`.
   - `dt.ui.is_cursor_mode()` / `dt.ui.set_cursor_mode(bool)` + `Ctrl+F12` manual cursor toggle without pausing via `Esc`, and `Ctrl+F11` global visibility toggle.
   - `dt.events.on_frame(fn)` — per-frame render callback with automatic 3-error circuit breaker and per-frame instruction cap.
-- **Fixed-timestep simulation ticks & live input (`v0.8.6`)**:
+- **Fixed-timestep ticks, lifecycle events, timers & headless hotkeys (`v0.8.6`)**:
   - `dt.events.on_tick(fn)` — live 60 Hz gameplay simulation tick hook `(step_dt, tick)` (paused in menus/pause/replay seek).
-  - `dt.input.is_down / just_pressed / axis / is_captured` — live queries across all 84 native actions (keyboard, mouse, gamepad, dual sticks) with automatic menu/ImGui muting.
+  - `dt.events.on / off / state` — lifecycle events (`menu_enter`, `game_enter`, `pause_enter`, `pause_exit`, `state_change`, `focus_lost`, `focus_gained`) and handle-based unsubscription across hooks/timers/hotkeys.
+  - `dt.events.after / every` & `dt.time.now / sim` — real-time and simulation-time timers and clocks.
+  - `dt.input.is_down / just_pressed / axis / is_captured` + standalone `dt.input.on_hotkey / off_hotkey` for background mods without UI.
 - **IDE autocomplete**: add [`lua/dt.lua`](lua/dt.lua) to your Lua Language Server workspace library.
 - **ZIP packaging**: distribute `<ModName>/mod.toml` + overrides and/or `scripts/*.lua` in a ZIP; players install it with `modloader_dt.exe --install-mod <file>.zip`.
 

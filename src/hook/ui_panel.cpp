@@ -1168,6 +1168,7 @@ void imgui_render_detour() {
 
         const unsigned int panel_count = script_host_panel_count();
         const bool game_fg = is_game_foreground();
+        frame.focused = game_fg;
         if (panel_count > 0) {
             const bool lua_hotkey = game_fg &&
                 (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 &&

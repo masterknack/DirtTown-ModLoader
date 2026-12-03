@@ -833,6 +833,145 @@ int main() {
     script_host_render_ui_panels(close_bridge);
     if (g_ui_cursor_mode.load(std::memory_order_acquire)) return 129;
 
+    // v0.8.6-dev5 tests: panel show_in filtering, lifecycle events (menu/game/pause/focus),
+    // dt.time.now/sim, dt.events.after/every/off (with cross-mod isolation), and dt.input.on_hotkey.
+    script_host_shutdown();
+    g_tick_hook_active.store(true, std::memory_order_release);
+    g_in_game_ui_active.store(true, std::memory_order_release);
+    script_host_set_ui_visible(true);
+
+    const std::string dev5_mod_a = R"LUA(
+        local log_events = {}
+        local after_hits = 0
+        local every_real_hits = 0
+        local every_sim_hits = 0
+        local frame_hits = 0
+        local hotkey_hits = 0
+
+        dt.events.on("menu_enter", function() log_events[#log_events + 1] = "menu_enter" end)
+        dt.events.on("game_enter", function() log_events[#log_events + 1] = "game_enter" end)
+        dt.events.on("pause_enter", function() log_events[#log_events + 1] = "pause_enter" end)
+        dt.events.on("pause_exit", function() log_events[#log_events + 1] = "pause_exit" end)
+        dt.events.on("focus_lost", function() log_events[#log_events + 1] = "focus_lost" end)
+        dt.events.on("focus_gained", function() log_events[#log_events + 1] = "focus_gained" end)
+        dt.events.on("state_change", function(ns, ps)
+            log_events[#log_events + 1] = ps .. "->" .. ns
+        end)
+
+        -- Export handle via panel text for Mod B isolation check.
+        local frame_id
+        frame_id = dt.events.on_frame(function(f)
+            frame_hits = frame_hits + 1
+            if frame_hits == 2 then
+                assert(dt.events.off(frame_id))
+            end
+        end)
+        assert(type(frame_id) == "number" and frame_id > 0)
+
+        dt.events.after(0.10, function() after_hits = after_hits + 1 end)
+        local real_timer_id = dt.events.every(0.10, function() every_real_hits = every_real_hits + 1 end)
+        local sim_timer_id = dt.events.every(0.05, function() every_sim_hits = every_sim_hits + 1 end, { sim = true })
+        assert(real_timer_id > 0 and sim_timer_id > 0)
+
+        local hk_id
+        hk_id = dt.input.on_hotkey("Alt+B", function()
+            hotkey_hits = hotkey_hits + 1
+            if hotkey_hits == 1 then
+                assert(dt.input.off_hotkey(hk_id))
+            end
+        end, { when = "gameplay" })
+        assert(type(hk_id) == "number" and hk_id > 0)
+        assert(dt.input.on_hotkey("Ctrl+F11", function() end) == nil)
+
+        -- Panels with explicit and default show_in contexts.
+        dt.ui.panel("gp_only", "GP Only", function(ui)
+            ui.text("gp")
+        end, { open = true, hotkey = "F9" })
+
+        dt.ui.panel("menu_only", "Menu Only", function(ui)
+            ui.text("menu")
+        end, { open = true, show_in = "menu" })
+
+        dt.ui.panel("all_ctx", "All Ctx", function(ui)
+            ui.text(string.format("st=%s f=%d a=%d er=%d es=%d hk=%d now=%.2f sim=%.2f ev=%s",
+                dt.events.state(), frame_hits, after_hits, every_real_hits, every_sim_hits, hotkey_hits,
+                dt.time.now(), dt.time.sim(), table.concat(log_events, ",")))
+        end, { open = true, show_in = "all" })
+    )LUA";
+    if (!script_host_load_source(L"mod-a", L"ModA", L"ModA/scripts/a.lua", dev5_mod_a, lua_err)) return 130;
+
+    // Mod B must NOT be allowed to unsubscribe Mod A's handles (handle 1 belongs to Mod A).
+    const std::string dev5_mod_b = R"LUA(
+        assert(not dt.events.off(1))
+        assert(not dt.input.off_hotkey(1))
+    )LUA";
+    if (!script_host_load_source(L"mod-b", L"ModB", L"ModB/scripts/b.lua", dev5_mod_b, lua_err)) return 131;
+
+    // Track which panels actually render in Menu vs Gameplay.
+    struct VisiblePanelRecorder {
+        std::vector<std::string> rendered;
+        std::string all_text;
+    };
+    VisiblePanelRecorder vis_rec{};
+    UiDrawBridge vis_bridge = mock_bridge;
+    vis_bridge.user = &vis_rec;
+    vis_bridge.begin_panel = [](void* user, const char* id, const char*,
+                                float, float, float, bool, bool*) -> bool {
+        static_cast<VisiblePanelRecorder*>(user)->rendered.push_back(id ? id : "");
+        return true;
+    };
+    vis_bridge.end_panel = [](void*) {};
+    vis_bridge.text = [](void* user, const char* text, uint32_t) {
+        if (text && std::strncmp(text, "st=", 3) == 0) {
+            static_cast<VisiblePanelRecorder*>(user)->all_text = text;
+        }
+    };
+
+    // 1. In Main Menu: menu_only & all_ctx render; gp_only does NOT; gameplay hotkeys do NOT fire.
+    script_host_dispatch_frame({0.06f, 1, 1920.0f, 1080.0f, true, true});
+    if (script_host_game_state() != "menu") return 132;
+    if (script_host_trigger_hotkey_for_test(VK_F9, 0, true)) return 133;
+    if (script_host_trigger_hotkey_for_test('B', 2u, true)) return 134;
+    vis_rec.rendered.clear();
+    script_host_render_ui_panels(vis_bridge);
+    if (vis_rec.rendered.size() != 2 || vis_rec.rendered[0] != "mod-a:menu_only" || vis_rec.rendered[1] != "mod-a:all_ctx") return 135;
+
+    // 2. Enter Gameplay + 3 sim ticks (0.06s total -> sim timer fires once at 0.05s) + Alt+B hotkey.
+    script_host_dispatch_frame({0.06f, 2, 1920.0f, 1080.0f, false, true});
+    if (script_host_game_state() != "gameplay") return 136;
+    script_host_dispatch_tick(0.02f, 1);
+    script_host_dispatch_tick(0.02f, 2);
+    script_host_dispatch_tick(0.02f, 3);
+    // Alt+B fires once and self-unsubscribes; second trigger must return false.
+    if (!script_host_trigger_hotkey_for_test('B', 2u, false)) return 137;
+    if (script_host_trigger_hotkey_for_test('B', 2u, false)) return 138;
+
+    vis_rec.rendered.clear();
+    script_host_render_ui_panels(vis_bridge);
+    if (vis_rec.rendered.size() != 2 || vis_rec.rendered[0] != "mod-a:gp_only" || vis_rec.rendered[1] != "mod-a:all_ctx") return 139;
+
+    // 3. Simulate Pause (3+ frames totaling >= 0.15s with no sim ticks) + Focus Lost/Gained.
+    script_host_dispatch_frame({0.06f, 3, 1920.0f, 1080.0f, false, false});
+    script_host_dispatch_frame({0.06f, 4, 1920.0f, 1080.0f, false, true});
+    script_host_dispatch_frame({0.06f, 5, 1920.0f, 1080.0f, false, true});
+    if (script_host_game_state() != "pause") return 140;
+
+    // 4. Resume via sim tick -> pause_exit -> gameplay.
+    script_host_dispatch_tick(0.02f, 4);
+    if (script_host_game_state() != "gameplay") return 141;
+
+    vis_rec.all_text.clear();
+    script_host_render_ui_panels(vis_bridge);
+    // Expected: f=2 (self-unsubscribed on frame 2), a=1 (one-shot), er=2 (0.12s + 0.24s), es=1 (0.06s, 4th tick=0.08s < 0.10s), hk=1
+    const std::string expected_dev5 =
+        "st=gameplay f=2 a=1 er=2 es=1 hk=1 now=0.30 sim=0.08 "
+        "ev=menu_enter,none->menu,game_enter,menu->gameplay,focus_lost,focus_gained,pause_enter,gameplay->pause,pause_exit,pause->gameplay";
+    if (vis_rec.all_text != expected_dev5) {
+        std::fprintf(stderr, "dev5 mismatch:\n got: %s\n exp: %s\n",
+                     vis_rec.all_text.c_str(), expected_dev5.c_str());
+        return 142;
+    }
+
     g_cursor_hook_active.store(false, std::memory_order_release);
     g_ui_cursor_mode.store(false, std::memory_order_release);
     g_tick_hook_active.store(false, std::memory_order_release);
