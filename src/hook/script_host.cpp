@@ -3570,10 +3570,15 @@ ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
         native_doc.bytes = &bytes;
         native_doc.alive = true;
 
-        auto push_toml_doc = [L, &native_doc]() {
+        int doc_ud_ref = LUA_NOREF;
+        auto push_toml_doc = [L, &native_doc, &doc_ud_ref]() {
             auto* ud = static_cast<TomlDocUserdata*>(lua_newuserdatauv(L, sizeof(TomlDocUserdata), 0));
             ud->doc = &native_doc;
             luaL_setmetatable(L, kTomlDocMetatable);
+            if (doc_ud_ref == LUA_NOREF) {
+                lua_pushvalue(L, -1);
+                doc_ud_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+            }
         };
 
         lua_rawgeti(L, LUA_REGISTRYINDEX, hook.callback_ref);
@@ -3600,8 +3605,17 @@ ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
         const int status = lua_pcall(L, nargs, 1, 0);
         lua_sethook(L, nullptr, 0, 0);
 
-        // Invalidate handle immediately so scripts cannot retain dangling pointers past the callback.
+        // Invalidate handle immediately and clear ud->doc so scripts cannot retain dangling pointers past the callback.
         native_doc.alive = false;
+        if (doc_ud_ref != LUA_NOREF) {
+            lua_rawgeti(L, LUA_REGISTRYINDEX, doc_ud_ref);
+            if (auto* ud = static_cast<TomlDocUserdata*>(luaL_testudata(L, -1, kTomlDocMetatable))) {
+                ud->doc = nullptr;
+            }
+            lua_pop(L, 1);
+            luaL_unref(L, LUA_REGISTRYINDEX, doc_ud_ref);
+            doc_ud_ref = LUA_NOREF;
+        }
 
         if (status != LUA_OK) {
             const char* err = (status == LUA_ERRMEM) ? nullptr : lua_tostring(L, -1);
