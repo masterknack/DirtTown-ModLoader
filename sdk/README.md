@@ -12,8 +12,10 @@ Guides, starter templates, LuaLS type definitions, examples, and architecture re
   Read [`docs/IN_GAME_UI.md`](docs/IN_GAME_UI.md).
 - **Want fixed-timestep simulation ticks and live action input (`dt.events.on_tick`, `dt.input.*`)?**
   Read [`docs/TICK_AND_INPUT.md`](docs/TICK_AND_INPUT.md).
-- **Trying the `v0.8.8-dev1` world, camera, map, or native HUD APIs?**
+- **Trying the `v0.8.8` world, camera, map, or native HUD APIs?**
   Read [`docs/WORLD_MAP_HUD.md`](docs/WORLD_MAP_HUD.md).
+- **Trying the `v0.8.9-dev1` vehicles & reversible game features APIs?**
+  Read [`docs/VEHICLES_AND_FEATURES.md`](docs/VEHICLES_AND_FEATURES.md).
 - **Curious about upcoming SDK APIs (`v0.9.0`)?**
   Read [`DESIGN.md`](DESIGN.md).
 

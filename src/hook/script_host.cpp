@@ -750,6 +750,10 @@ int lua_dt_has(lua_State* L) {
         supported = g_map_api_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "native_hud_api") == 0) {
         supported = g_native_hud_api_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "vehicle_api") == 0) {
+        supported = g_vehicle_api_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "game_features") == 0) {
+        supported = g_game_features_active.load(std::memory_order_acquire);
     }
     lua_pushboolean(L, supported ? 1 : 0);
     return 1;
@@ -2737,6 +2741,171 @@ int lua_dt_map_current(lua_State* L) {
     return 1;
 }
 
+void push_vehicle_table(lua_State* L, const VehicleSnapshot& v) {
+    lua_createtable(L, 0, 12);
+    lua_pushinteger(L, static_cast<lua_Integer>(v.id));
+    lua_setfield(L, -2, "id");
+    lua_pushinteger(L, static_cast<lua_Integer>(v.slot));
+    lua_setfield(L, -2, "slot");
+    lua_pushlstring(L, v.name.data(), v.name.size());
+    lua_setfield(L, -2, "name");
+    lua_pushboolean(L, v.active ? 1 : 0);
+    lua_setfield(L, -2, "active");
+    push_vec3_table(L, v.pos_x, v.pos_y, v.pos_z);
+    lua_setfield(L, -2, "pos");
+    push_vec3_table(L, v.dir_x, v.dir_y, v.dir_z);
+    lua_setfield(L, -2, "dir");
+    set_number_field(L, "yaw", v.yaw);
+    push_vec3_table(L, v.vel_x, v.vel_y, v.vel_z);
+    lua_setfield(L, -2, "vel");
+    set_number_field(L, "speed", v.speed);
+    set_number_field(L, "speed_kmh", v.speed_kmh);
+    if (v.has_drive_info) {
+        if (v.top_speed > 0.0f) set_number_field(L, "top_speed", v.top_speed);
+        if (v.range_count > 0) {
+            lua_pushinteger(L, static_cast<lua_Integer>(v.range_count));
+            lua_setfield(L, -2, "range_count");
+            if (v.range > 0) {
+                lua_pushinteger(L, static_cast<lua_Integer>(v.range));
+                lua_setfield(L, -2, "range");
+            }
+        }
+    }
+}
+
+int lua_dt_vehicle_list(lua_State* L) {
+    if (!g_vehicle_api_active.load(std::memory_order_acquire)) {
+        lua_newtable(L);
+        return 1;
+    }
+    const std::vector<VehicleSnapshot> vehicles = world_hud_get_vehicles();
+    lua_createtable(L, static_cast<int>(vehicles.size()), 0);
+    for (size_t i = 0; i < vehicles.size(); ++i) {
+        push_vehicle_table(L, vehicles[i]);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
+int lua_dt_vehicle_active(lua_State* L) {
+    VehicleSnapshot active{};
+    if (!g_vehicle_api_active.load(std::memory_order_acquire) ||
+        !world_hud_get_active_vehicle(active)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    push_vehicle_table(L, active);
+    return 1;
+}
+
+int lua_dt_vehicle_get(lua_State* L) {
+    const lua_Integer raw_id = luaL_checkinteger(L, 1);
+    VehicleSnapshot snap{};
+    if (raw_id <= 0 || raw_id > 0xFFFFFFFFLL ||
+        !g_vehicle_api_active.load(std::memory_order_acquire) ||
+        !world_hud_get_vehicle_by_id(static_cast<uint32_t>(raw_id), snap)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    push_vehicle_table(L, snap);
+    return 1;
+}
+
+int lua_dt_vehicle_count(lua_State* L) {
+    const size_t count = g_vehicle_api_active.load(std::memory_order_acquire)
+        ? world_hud_vehicle_count() : 0;
+    lua_pushinteger(L, static_cast<lua_Integer>(count));
+    return 1;
+}
+
+void push_game_feature_table(lua_State* L, const GameFeatureSnapshot& f) {
+    lua_createtable(L, 0, 7);
+    lua_pushlstring(L, f.id.data(), f.id.size());
+    lua_setfield(L, -2, "id");
+    lua_pushlstring(L, f.label.data(), f.label.size());
+    lua_setfield(L, -2, "label");
+    lua_pushboolean(L, f.enabled ? 1 : 0);
+    lua_setfield(L, -2, "enabled");
+    lua_pushboolean(L, f.default_enabled ? 1 : 0);
+    lua_setfield(L, -2, "default_enabled");
+    lua_pushboolean(L, f.overridden ? 1 : 0);
+    lua_setfield(L, -2, "overridden");
+    lua_pushboolean(L, f.reversible ? 1 : 0);
+    lua_setfield(L, -2, "reversible");
+    lua_pushliteral(L, "session");
+    lua_setfield(L, -2, "scope");
+}
+
+int lua_dt_game_features(lua_State* L) {
+    if (!g_game_features_active.load(std::memory_order_acquire)) {
+        lua_newtable(L);
+        return 1;
+    }
+    const std::vector<GameFeatureSnapshot> items = world_hud_list_game_features();
+    lua_createtable(L, static_cast<int>(items.size()), 0);
+    for (size_t i = 0; i < items.size(); ++i) {
+        push_game_feature_table(L, items[i]);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
+int lua_dt_game_feature(lua_State* L) {
+    const char* raw_id = luaL_checkstring(L, 1);
+    GameFeatureSnapshot snap{};
+    if (!raw_id || !g_game_features_active.load(std::memory_order_acquire) ||
+        !world_hud_get_game_feature(raw_id, snap)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    push_game_feature_table(L, snap);
+    return 1;
+}
+
+int lua_dt_game_set_feature_enabled(lua_State* L) {
+    const char* raw_id = luaL_checkstring(L, 1);
+    if (!raw_id || !world_hud_is_known_game_feature(raw_id)) {
+        return luaL_error(L, "dt.game.set_feature_enabled: unknown or non-allowlisted feature '%s'",
+                          raw_id ? raw_id : "");
+    }
+    if (!lua_isnoneornil(L, 3)) {
+        const char* scope = luaL_checkstring(L, 3);
+        if (!scope || ascii_lower(trim_ws(scope)) != "session") {
+            return luaL_error(L, "dt.game.set_feature_enabled: unsupported scope '%s' (only 'session' is allowed)",
+                              scope ? scope : "");
+        }
+    }
+    if (!g_game_features_active.load(std::memory_order_acquire)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    if (lua_isnoneornil(L, 2)) {
+        const bool cleared = world_hud_clear_game_feature_override(g_host.current_mod_id, raw_id);
+        lua_pushboolean(L, cleared ? 1 : 0);
+        return 1;
+    }
+    luaL_checktype(L, 2, LUA_TBOOLEAN);
+    const bool enabled = lua_toboolean(L, 2) != 0;
+    const bool ok = world_hud_set_game_feature_override(g_host.current_mod_id, raw_id, enabled);
+    lua_pushboolean(L, ok ? 1 : 0);
+    return 1;
+}
+
+int lua_dt_game_clear_feature(lua_State* L) {
+    const char* raw_id = luaL_checkstring(L, 1);
+    if (!raw_id || !world_hud_is_known_game_feature(raw_id)) {
+        return luaL_error(L, "dt.game.clear_feature: unknown or non-allowlisted feature '%s'",
+                          raw_id ? raw_id : "");
+    }
+    if (!g_game_features_active.load(std::memory_order_acquire)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const bool cleared = world_hud_clear_game_feature_override(g_host.current_mod_id, raw_id);
+    lua_pushboolean(L, cleared ? 1 : 0);
+    return 1;
+}
+
 bool valid_marker_id(const char* id, size_t len) {
     if (!id || len == 0 || len > 64) return false;
     for (size_t i = 0; i < len; ++i) {
@@ -3273,6 +3442,23 @@ bool ensure_lua_vm_locked() {
     luaL_newlib(L, hud_api);
     lua_setfield(L, -2, "hud");
 
+    static const luaL_Reg vehicle_api[] = {
+        {"list", lua_dt_vehicle_list}, {"active", lua_dt_vehicle_active},
+        {"get", lua_dt_vehicle_get}, {"count", lua_dt_vehicle_count},
+        {nullptr, nullptr},
+    };
+    luaL_newlib(L, vehicle_api);
+    lua_setfield(L, -2, "vehicle");
+
+    static const luaL_Reg game_api[] = {
+        {"features", lua_dt_game_features}, {"feature", lua_dt_game_feature},
+        {"set_feature_enabled", lua_dt_game_set_feature_enabled},
+        {"clear_feature", lua_dt_game_clear_feature},
+        {nullptr, nullptr},
+    };
+    luaL_newlib(L, game_api);
+    lua_setfield(L, -2, "game");
+
     // Create `dt.ui` subtable.
     lua_newtable(L);
     lua_pushcfunction(L, &lua_dt_ui_panel);
@@ -3470,6 +3656,7 @@ void script_host_shutdown() {
     g_toast_count.store(0, std::memory_order_release);
     g_ui_visible_atomic.store(true, std::memory_order_release);
     g_last_frame_in_menu.store(false, std::memory_order_release);
+    world_hud_restore_all_game_features();
     mod_storage_shutdown();
 }
 

@@ -4,6 +4,10 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+- Added `v0.8.9-dev1` read-only vehicle inspection (`vehicle_api` capability): `dt.vehicle.list()`, `dt.vehicle.active()`, `dt.vehicle.get(id)`, and `dt.vehicle.count()` capturing live positions, headings, linear velocities, and active drive range/top-speed telemetry safely on the simulation thread without exposing raw engine pointers.
+- Added `v0.8.9-dev1` allowlisted, reversible session feature toggles (`game_features` capability): `dt.game.features()`, `dt.game.feature(id)`, `dt.game.set_feature_enabled(id, enabled [, "session"])`, and `dt.game.clear_feature(id)` for 5 verified mechanics (`weather_cycle`, `weather_precipitation`, `open_edge_water`, `drive_right`, `hide_native_hud`) with automatic original-state rollback on clear or mod unload.
+- Added `sdk/docs/VEHICLES_AND_FEATURES.md` and updated `sdk/lua/dt.lua` stubs.
+
 ## [0.8.8] - 2026-12-04
 
 ### Added

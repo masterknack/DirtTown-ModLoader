@@ -1423,6 +1423,72 @@ int main() {
     }
     world_hud_reset_test_state();
 
+    // v0.8.9-dev1 regression: dt.vehicle.* snapshots and reversible allowlisted dt.game.features.
+    script_host_shutdown();
+    {
+        VehicleSnapshot v1{};
+        v1.id = 1; v1.slot = 1; v1.name = "dozer"; v1.active = true;
+        v1.pos_x = 12.5; v1.pos_y = 3.0; v1.pos_z = -8.0;
+        v1.dir_x = 0.0f; v1.dir_y = 0.0f; v1.dir_z = 1.0f; v1.yaw = 0.0f;
+        v1.vel_x = 3.0f; v1.vel_y = 0.0f; v1.vel_z = 4.0f;
+        v1.speed = 5.0f; v1.speed_kmh = 18.0f;
+        v1.has_drive_info = true; v1.top_speed = 9.5f; v1.range = 2; v1.range_count = 3;
+
+        VehicleSnapshot v2{};
+        v2.id = 2; v2.slot = 2; v2.name = "truck"; v2.active = false;
+        v2.pos_x = -20.0; v2.pos_y = 2.0; v2.pos_z = 15.0;
+        v2.dir_x = 1.0f; v2.dir_y = 0.0f; v2.dir_z = 0.0f; v2.yaw = 1.5707963f;
+
+        world_hud_set_test_vehicles({v1, v2});
+        world_hud_set_test_feature_defaults(true, false, true, true, false);
+        g_vehicle_api_active.store(true);
+        g_game_features_active.store(true);
+
+        const std::string v089_lua = R"LUA(
+            assert(dt.has("vehicle_api") and dt.has("game_features"))
+            assert(dt.vehicle.count() == 2)
+            local list = dt.vehicle.list()
+            assert(#list == 2 and list[1].id == 1 and list[1].name == "dozer" and list[1].active == true)
+            assert(list[2].id == 2 and list[2].name == "truck" and list[2].active == false)
+            local act = dt.vehicle.active()
+            assert(act ~= nil and act.id == 1 and act.speed == 5 and act.speed_kmh == 18)
+            assert(act.top_speed == 9.5 and act.range == 2 and act.range_count == 3)
+            local got = dt.vehicle.get(2)
+            assert(got ~= nil and got.name == "truck" and got.pos.x == -20)
+            assert(dt.vehicle.get(999) == nil)
+
+            local feats = dt.game.features()
+            assert(#feats == 5)
+            local wc = dt.game.feature("weather_cycle")
+            assert(wc ~= nil and wc.enabled == true and wc.default_enabled == true and wc.overridden == false and wc.reversible == true)
+            assert(dt.game.feature("unknown_feature") == nil)
+            assert(not pcall(dt.game.set_feature_enabled, "arbitrary_editor_cmd", true))
+            assert(not pcall(dt.game.set_feature_enabled, "weather_cycle", false, "save"))
+
+            assert(dt.game.set_feature_enabled("weather_cycle", false, "session"))
+            wc = dt.game.feature("weather_cycle")
+            assert(wc.enabled == false and wc.default_enabled == true and wc.overridden == true)
+
+            assert(dt.game.set_feature_enabled("weather_cycle", nil))
+            wc = dt.game.feature("weather_cycle")
+            assert(wc.enabled == true and wc.overridden == false)
+
+            -- Leave drive_right overridden to verify script_host_shutdown restores prior state.
+            assert(dt.game.set_feature_enabled("drive_right", false))
+            assert(dt.game.feature("drive_right").enabled == false)
+        )LUA";
+        if (!script_host_load_source(L"veh-feat-test", L"VehFeatTest", L"VehFeatTest/scripts/init.lua", v089_lua, lua_err)) return 199;
+
+        // Shutdown must automatically restore all overridden feature flags.
+        script_host_shutdown();
+        GameFeatureSnapshot restored{};
+        if (!world_hud_get_game_feature("drive_right", restored) ||
+            !restored.enabled || restored.overridden) return 200;
+    }
+    world_hud_reset_test_state();
+    g_vehicle_api_active.store(false);
+    g_game_features_active.store(false);
+
     // Clean up test storage file & folder.
     script_host_shutdown();
     const std::wstring storage_dir = test_dir + L"\\mod-data";

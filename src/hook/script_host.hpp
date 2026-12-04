@@ -97,6 +97,38 @@ struct MapCurrentSnapshot {
     MapBoundsSnapshot bounds{};
 };
 
+struct VehicleSnapshot {
+    uint32_t id = 0;
+    uint32_t slot = 0;
+    std::string name;
+    bool active = false;
+    double pos_x = 0.0;
+    double pos_y = 0.0;
+    double pos_z = 0.0;
+    float dir_x = 0.0f;
+    float dir_y = 0.0f;
+    float dir_z = 1.0f;
+    float yaw = 0.0f;
+    float vel_x = 0.0f;
+    float vel_y = 0.0f;
+    float vel_z = 0.0f;
+    float speed = 0.0f;
+    float speed_kmh = 0.0f;
+    bool has_drive_info = false;
+    float top_speed = 0.0f;
+    int32_t range = 0;
+    int32_t range_count = 0;
+};
+
+struct GameFeatureSnapshot {
+    std::string id;
+    std::string label;
+    bool enabled = false;
+    bool default_enabled = false;
+    bool overridden = false;
+    bool reversible = true;
+};
+
 enum class MapLifecycleEvent : uint8_t {
     Loaded = 0,
     Unloading = 1,

@@ -520,8 +520,80 @@ function dt_hud.replace(name, draw) end
 ---@param name? DtNativeHudSlot Defaults to all slots owned by this mod
 function dt_hud.clear(name) end
 
+---@class DtVehicleSnapshot
+---@field id integer Session-stable vehicle ID (never a raw pointer)
+---@field slot integer 1-based slot index in Sim.machines
+---@field name string Machine name / class from engine memory (e.g. "dozer", "truck")
+---@field active boolean True when the local player is currently seated in / driving this vehicle
+---@field pos DtVec3 World position in meters
+---@field dir DtVec3 Unit forward direction vector
+---@field yaw number Heading angle in radians (`atan2(dir.x, dir.z)`)
+---@field vel DtVec3 Linear velocity vector in m/s
+---@field speed number Scalar speed in m/s
+---@field speed_kmh number Scalar speed in km/h
+---@field top_speed? number Configured max speed in m/s (available on the active driven vehicle)
+---@field range? integer 1-based active gear/speed range index (available on the active driven vehicle)
+---@field range_count? integer Total available speed ranges (available on the active driven vehicle)
+
+---@class DtVehicleApi
+local dt_vehicle = {}
+
+---Return snapshots of all live vehicles/machines in the active world (`{}` outside gameplay or on unsupported builds).
+---@return DtVehicleSnapshot[]
+function dt_vehicle.list() end
+
+---Return the vehicle the player is currently driving, or `nil` on foot / in menus / on unsupported builds.
+---@return DtVehicleSnapshot?
+function dt_vehicle.active() end
+
+---Look up a live vehicle snapshot by its session-stable `id`, or `nil` if not found / despawned.
+---@param id integer
+---@return DtVehicleSnapshot?
+function dt_vehicle.get(id) end
+
+---Return the number of live vehicles in the active world (`0` outside gameplay).
+---@return integer
+function dt_vehicle.count() end
+
+---@alias DtGameFeatureId "weather_cycle"|"weather_precipitation"|"open_edge_water"|"drive_right"|"hide_native_hud"
+
+---@class DtGameFeature
+---@field id DtGameFeatureId Allowlisted reversible feature identifier
+---@field label string Human-readable description
+---@field enabled boolean Effective current state
+---@field default_enabled boolean Original state observed before mod overrides
+---@field overridden boolean True while at least one mod overrides this feature
+---@field reversible boolean Always true (restored on clear or mod unload)
+---@field scope "session" Active scope
+
+---@class DtGameApi
+local dt_game = {}
+
+---Return the allowlisted reversible session features and their current states.
+---@return DtGameFeature[]
+function dt_game.features() end
+
+---Return a single allowlisted feature state by `id`, or `nil` if unknown/unavailable.
+---@param id DtGameFeatureId
+---@return DtGameFeature?
+function dt_game.feature(id) end
+
+---Set or clear this mod's reversible session override for an allowlisted game feature.
+---Pass `nil` for `enabled` to release this mod's override and restore the original state.
+---Only `scope = "session"` (default) is supported; non-allowlisted IDs raise an error.
+---@param id DtGameFeatureId
+---@param enabled boolean|nil
+---@param scope? "session"
+---@return boolean applied
+function dt_game.set_feature_enabled(id, enabled, scope) end
+
+---Clear this mod's override for `id` and restore prior state if no other mod overrides it.
+---@param id DtGameFeatureId
+---@return boolean removed
+function dt_game.clear_feature(id) end
+
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.7")
+---@field api_version string ModLoader script API version (e.g. "0.8.9-dev1")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers
@@ -532,12 +604,14 @@ function dt_hud.clear(name) end
 ---@field ui DtUiApi Native in-game Dear ImGui panel, HUD, toast, and toolbar API
 ---@field world DtWorldApi Simulation time, terrain, and weather
 ---@field camera DtCameraApi Camera pose and optics
----@field map DtMapApi Map and minimap state and markers
+---@field map DtMapApi Map and minimap state, active map identity, and markers
 ---@field hud DtNativeHudApi Native game HUD overrides
+---@field vehicle DtVehicleApi Live vehicle/machine snapshots and active seat telemetry
+---@field game DtGameApi Allowlisted reversible session feature toggles
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"vehicle_api"|"game_features"|string
 ---@return boolean
 function dt.has(capability) end
 

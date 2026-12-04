@@ -31,7 +31,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.8"
+#define MODLOADER_VERSION "0.8.9-dev1"
 #endif
 
 namespace dt_hook {
@@ -241,6 +241,8 @@ extern std::atomic<bool> g_world_api_active;
 extern std::atomic<bool> g_camera_api_active;
 extern std::atomic<bool> g_map_api_active;
 extern std::atomic<bool> g_native_hud_api_active;
+extern std::atomic<bool> g_vehicle_api_active;
+extern std::atomic<bool> g_game_features_active;
 extern std::atomic<bool> g_ui_cursor_mode;
 extern std::atomic<unsigned long long> g_mod_list_presses;
 extern int g_panel_tab;
@@ -358,12 +360,14 @@ bool install_input_hook();
 bool install_cursor_mode_hook();
 void sim_input_on_frame_begin(bool in_menu);
 
-// World, camera, map/minimap, and native HUD hooks (world_hud_hook.cpp)
+// World, camera, map/minimap, vehicle, game features, and native HUD hooks (world_hud_hook.cpp)
 struct WorldTimeSnapshot;
 struct WorldWeatherSnapshot;
 struct CameraSnapshot;
 struct MapBoundsSnapshot;
 struct MapCurrentSnapshot;
+struct VehicleSnapshot;
+struct GameFeatureSnapshot;
 bool install_world_camera_hooks();
 bool install_map_and_hud_hooks();
 void world_hud_note_site_resource(const std::wstring& relative_path, const char* data, size_t size);
@@ -375,6 +379,16 @@ bool world_hud_get_weather(WorldWeatherSnapshot& out);
 bool world_hud_get_camera(CameraSnapshot& out);
 bool world_hud_get_map_bounds(MapBoundsSnapshot& out);
 bool world_hud_get_map_current(MapCurrentSnapshot& out);
+std::vector<VehicleSnapshot> world_hud_get_vehicles();
+bool world_hud_get_active_vehicle(VehicleSnapshot& out);
+bool world_hud_get_vehicle_by_id(uint32_t id, VehicleSnapshot& out);
+size_t world_hud_vehicle_count();
+bool world_hud_is_known_game_feature(const std::string& id);
+std::vector<GameFeatureSnapshot> world_hud_list_game_features();
+bool world_hud_get_game_feature(const std::string& id, GameFeatureSnapshot& out);
+bool world_hud_set_game_feature_override(const std::wstring& mod_id, const std::string& id, bool enabled);
+bool world_hud_clear_game_feature_override(const std::wstring& mod_id, const std::string& id);
+void world_hud_restore_all_game_features();
 bool world_hud_query_height_at(float x, float z, float& height_out);
 bool world_hud_is_map_open();
 bool world_hud_is_minimap_visible();
@@ -391,6 +405,9 @@ void world_hud_set_test_state(const WorldTimeSnapshot* time_snap,
                               const float* height_grid, int32_t grid_nx, int32_t grid_nz,
                               int32_t grid_ox, int32_t grid_oz, float cell_size, float fallback_h);
 void world_hud_set_test_map(const MapCurrentSnapshot* map_snap, bool emit_lifecycle_events = true);
+void world_hud_set_test_vehicles(const std::vector<VehicleSnapshot>& vehicles);
+void world_hud_set_test_feature_defaults(bool weather_cycle, bool weather_precip,
+                                         bool open_edge_water, bool drive_right, bool hide_native_hud);
 void world_hud_reset_test_state();
 
 } // namespace dt_hook

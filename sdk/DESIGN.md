@@ -141,4 +141,5 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 | `map_api` | `v0.8.8-dev1` | Map/minimap state, bounds, and custom mod markers (`dt.map.*`) |
 | `native_hud_api` | `v0.8.8-dev1` | Hide, reposition, extend, or replace native game HUD elements (`dt.hud.*`) |
 | `toml_doc` | `v0.8.8-dev2` | Zero-copy native TOML patching (`dt.on_toml` / `ctx.toml`) outside the 8 MiB Lua VM heap |
-| `vehicle_api` | `v0.8.9` (planned) | Runtime vehicle inspection, tuning, and safe spawning (`dt.vehicle.*`) |
+| `vehicle_api` | `v0.8.9-dev1` | Safe live vehicle/machine snapshots and active seat telemetry (`dt.vehicle.*`) |
+| `game_features` | `v0.8.9-dev1` | Allowlisted reversible session feature toggles (`dt.game.features / feature / set_feature_enabled / clear_feature`) |
