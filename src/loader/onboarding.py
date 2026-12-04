@@ -4,6 +4,12 @@ import os
 from .config import VERSION, read_config
 
 RELEASE_HIGHLIGHTS = {
+    '0.8.8': [
+        'World, Camera & Map SDK: mods can now read live world time, weather, terrain height, camera pose, active map identity (dt.map.current), and react to map_loaded / map_unloaded events.',
+        'Map & Minimap markers + Native HUD control: mods can place projected markers on both the minimap and site map, and hide, reposition, extend, or replace native HUD widgets.',
+        'Zero-copy large TOML patching (dt.on_toml / ctx.toml): patch multi-megabyte site files like Flower Hill (~4.3 MB) cleanly inside the 8 MiB Lua sandbox.',
+        'CLI now supports dotted versioned mod/ZIP names (e.g. FlowerHillMap-1.1.1) across --enable-mod, --disable-mod, --set-order, and profiles.',
+    ],
     '0.8.7': [
         'Redesigned in-game MODS panel: warm Dirt Town styling, clean player view by default, and an optional Expert toggle for advanced tools and diagnostics.',
         'Direct .zip mods: drop MyMod.zip straight into mods/ without unpacking.',

@@ -4,6 +4,9 @@ import unittest
 from pathlib import Path
 
 from loader.pe_scan import (
+    CAMERA_DUMP_AOB,
+    HEIGHT_AT_GRID_AOB,
+    IMGUI_RENDER_AOB,
     INPUT_ACTIVE_CHECK_AOB,
     INPUT_EVAL_SLOT_AOB,
     INPUT_FRAME_CALLSITE_AOB,
@@ -145,6 +148,35 @@ class PeScanTests(unittest.TestCase):
             self.assertTrue(info_full['cursor_mode_supported'])
             self.assertIsNotNone(info_full['sim_step_rva'])
             self.assertIsNotNone(info_full['input_hook_rva'])
+
+    def test_world_and_camera_need_render_hook_and_independent_layouts(self):
+        core = b'\x90'.join(_materialize_pattern(pattern) for pattern in (
+            RESOURCE_OPEN_AOB, SIM_STEP_AOB, SIM_STEP_CALLSITE_AOB,
+        ))
+        render = _materialize_pattern(IMGUI_RENDER_AOB)
+        height = bytearray(_materialize_pattern(HEIGHT_AT_GRID_AOB).ljust(112, b'\x90'))
+        height[68:70] = bytes.fromhex('39 91')
+        height[82:85] = bytes.fromhex('48 8B 81')
+        height[104:108] = bytes.fromhex('C5 FA 10 81')
+        camera = bytearray(_materialize_pattern(CAMERA_DUMP_AOB).ljust(0x7A, b'\x90'))
+        struct.pack_into('<I', camera, 4, 0x19EE0)
+        struct.pack_into('<I', camera, 37, 0x19EE4)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'dirttown.exe'
+            for name, sections, world, cam in (
+                ('no render', (core, height, camera), False, False),
+                ('unique layouts', (core, render, height, camera), True, True),
+                ('ambiguous terrain', (core, render, height, height, camera), False, True),
+            ):
+                with self.subTest(name=name):
+                    exe.write_bytes(_build_synthetic_pe64(b'\x90' * 16 + (b'\xCC' * 16).join(sections)))
+                    info = probe_game_executable(exe)
+                    self.assertTrue(info['overlay_supported'])
+                    self.assertEqual(info['world_api_supported'], world)
+                    self.assertEqual(info['camera_api_supported'], cam)
+                    self.assertFalse(info['map_api_supported'])
+                    self.assertFalse(info['native_hud_api_supported'])
 
 
 if __name__ == '__main__':

@@ -31,6 +31,8 @@ constexpr size_t kMaxCustomEventHooksPerMod = 32;
 constexpr size_t kMaxTimersPerMod = 64;
 constexpr size_t kMaxScriptHotkeysPerMod = 32;
 constexpr size_t kMaxToolbarButtonsPerMod = 8;
+constexpr size_t kMaxMapMarkersPerMod = 64;
+constexpr size_t kMaxHudExtendsPerMod = 16;
 constexpr size_t kMaxActiveToasts = 6;
 constexpr unsigned int kMaxEmitDepth = 8;
 constexpr unsigned int kMaxConsecutiveCallbackErrors = 3;
@@ -63,6 +65,9 @@ enum class LifecycleEventType : uint8_t {
     FocusGained = 6,
     LoadingEnter = 7,
     LoadingExit = 8,
+    MapLoaded = 9,
+    MapUnloading = 10,
+    MapUnloaded = 11,
 };
 
 struct LuaMemoryTracker {
@@ -75,6 +80,7 @@ struct RegisteredResourceHook {
     std::wstring mod_name;
     std::string pattern_lower;
     int callback_ref = LUA_NOREF;
+    bool native_toml = false;
 };
 
 struct RegisteredFrameHook {
@@ -228,6 +234,41 @@ struct ActiveUiDrawState {
     unsigned int widget_seq = 0;
 };
 
+struct RegisteredMapMarker {
+    std::wstring mod_id;
+    std::string key;    // mod_id_utf8 + ":" + id
+    std::string id;
+    std::string label;
+    float x = 0.0f;
+    float z = 0.0f;
+    uint32_t rgba = 0;
+};
+
+struct RegisteredHudHide {
+    std::wstring mod_id;
+    int slot = -1;
+};
+
+struct RegisteredHudPos {
+    std::wstring mod_id;
+    int slot = -1;
+    NativeHudPosOverride pos{};
+};
+
+struct RegisteredHudCallback {
+    uint64_t handle = 0;
+    std::wstring mod_id;
+    std::wstring mod_name;
+    std::string mod_id_utf8;
+    std::string mod_name_utf8;
+    std::string draw_key;
+    int slot = -1;
+    int callback_ref = LUA_NOREF;
+    unsigned int consecutive_errors = 0;
+    bool disabled = false;
+    bool removed = false;
+};
+
 struct ScriptHostState {
     lua_State* L = nullptr;
     LuaMemoryTracker memory{};
@@ -251,6 +292,14 @@ struct ScriptHostState {
     std::unordered_map<std::wstring, size_t> script_hotkeys_per_mod;
     std::unordered_map<std::wstring, size_t> toolbar_buttons_per_mod;
     std::unordered_map<std::wstring, size_t> panels_per_mod;
+    std::vector<RegisteredMapMarker> map_markers;
+    std::unordered_map<std::wstring, size_t> map_markers_per_mod;
+    std::vector<RegisteredHudHide> hud_hidden;
+    std::vector<RegisteredHudPos> hud_pos;
+    std::vector<RegisteredHudCallback> hud_extends;
+    std::vector<RegisteredHudCallback> hud_replaces;
+    std::unordered_map<std::wstring, size_t> hud_extends_per_mod;
+    std::unordered_map<std::wstring, size_t> hud_replaces_per_mod;
     uint64_t next_handle = 1;
     unsigned int dispatch_depth = 0;
     unsigned int emit_depth = 0;
@@ -289,6 +338,11 @@ std::atomic<unsigned int> g_panel_hotkey_count{0};
 std::atomic<unsigned int> g_script_hotkey_count{0};
 std::atomic<unsigned int> g_toast_count{0};
 std::atomic<unsigned int> g_toolbar_count{0};
+std::atomic<unsigned int> g_map_marker_count{0};
+std::atomic<uint32_t> g_hud_hidden_mask{0};
+std::atomic<uint32_t> g_hud_pos_mask{0};
+std::atomic<uint32_t> g_hud_extend_mask{0};
+std::atomic<uint32_t> g_hud_replace_mask{0};
 std::atomic<bool> g_ui_visible_atomic{true};
 std::atomic<bool> g_last_frame_in_menu{false};
 thread_local bool tl_in_tick_dispatch = false;
@@ -619,19 +673,17 @@ std::string format_toml_number(double value, bool prefer_int) {
     return formatted;
 }
 
-std::string toml_set_raw(const std::string& text, const std::string& full_key,
-                         const std::string& encoded_value) {
+void toml_set_lines_inplace(std::vector<TomlLine>& lines, const std::string& default_eol,
+                            const std::string& full_key, const std::string& encoded_value) {
     std::string section;
     std::string key;
     split_dotted_key(full_key, section, key);
-    if (key.empty()) return text;
+    if (key.empty()) return;
 
-    const std::string default_eol = (text.find("\r\n") != std::string::npos) ? "\r\n" : "\n";
-    std::vector<TomlLine> lines = split_toml_lines(text);
     const KeyMatch match = locate_toml_key(lines, section, key);
     if (match.found) {
         lines[match.line_index].body = match.prefix + encoded_value + match.suffix;
-        return join_toml_lines(lines);
+        return;
     }
 
     if (match.section_found) {
@@ -644,7 +696,7 @@ std::string toml_set_raw(const std::string& text, const std::string& full_key,
         }
         lines.insert(lines.begin() + static_cast<ptrdiff_t>(insert_at),
                      TomlLine{key + " = " + encoded_value, default_eol});
-        return join_toml_lines(lines);
+        return;
     }
 
     if (!lines.empty() && lines.back().eol.empty()) {
@@ -657,6 +709,18 @@ std::string toml_set_raw(const std::string& text, const std::string& full_key,
         lines.push_back(TomlLine{"[" + section + "]", default_eol});
     }
     lines.push_back(TomlLine{key + " = " + encoded_value, default_eol});
+}
+
+std::string toml_set_raw(const std::string& text, const std::string& full_key,
+                         const std::string& encoded_value) {
+    std::string section;
+    std::string key;
+    split_dotted_key(full_key, section, key);
+    if (key.empty()) return text;
+
+    const std::string default_eol = (text.find("\r\n") != std::string::npos) ? "\r\n" : "\n";
+    std::vector<TomlLine> lines = split_toml_lines(text);
+    toml_set_lines_inplace(lines, default_eol, full_key, encoded_value);
     return join_toml_lines(lines);
 }
 
@@ -668,6 +732,7 @@ int lua_dt_has(lua_State* L) {
         std::strcmp(cap, "logging") == 0 ||
         std::strcmp(cap, "resource_patch") == 0 ||
         std::strcmp(cap, "toml_patch") == 0 ||
+        std::strcmp(cap, "toml_doc") == 0 ||
         std::strcmp(cap, "storage") == 0;
     if (!supported && (std::strcmp(cap, "in_game_ui") == 0 || std::strcmp(cap, "hud_api") == 0)) {
         supported = g_in_game_ui_active.load(std::memory_order_acquire);
@@ -677,6 +742,14 @@ int lua_dt_has(lua_State* L) {
         supported = g_tick_hook_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "input_api") == 0) {
         supported = g_input_api_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "world_api") == 0) {
+        supported = g_world_api_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "camera_api") == 0) {
+        supported = g_camera_api_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "map_api") == 0) {
+        supported = g_map_api_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "native_hud_api") == 0) {
+        supported = g_native_hud_api_active.load(std::memory_order_acquire);
     }
     lua_pushboolean(L, supported ? 1 : 0);
     return 1;
@@ -696,7 +769,7 @@ int lua_dt_log(lua_State* L) { return lua_dt_log_impl(L, "INFO"); }
 int lua_dt_warn(lua_State* L) { return lua_dt_log_impl(L, "WARN"); }
 int lua_dt_error(lua_State* L) { return lua_dt_log_impl(L, "ERROR"); }
 
-int lua_dt_on_resource(lua_State* L) {
+int register_resource_hook_impl(lua_State* L, bool native_toml) {
     const char* pattern = luaL_checkstring(L, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
     if (!pattern || !*pattern || std::strlen(pattern) > 256) {
@@ -714,11 +787,15 @@ int lua_dt_on_resource(lua_State* L) {
         g_host.current_mod_id,
         g_host.current_mod_name,
         ascii_lower(std::move(normalized)),
-        ref
+        ref,
+        native_toml
     });
     ++mod_count;
     return 0;
 }
+
+int lua_dt_on_resource(lua_State* L) { return register_resource_hook_impl(L, false); }
+int lua_dt_on_toml(lua_State* L) { return register_resource_hook_impl(L, true); }
 
 bool parse_toml_array(const std::string& raw, std::vector<std::string>& elements_out) {
     elements_out.clear();
@@ -844,39 +921,47 @@ int lua_dt_toml_get(lua_State* L) {
     return 1;
 }
 
-int lua_dt_toml_set(lua_State* L) {
-    size_t text_len = 0;
-    const char* text_ptr = luaL_checklstring(L, 1, &text_len);
-    const char* key_ptr = luaL_checkstring(L, 2);
-    std::string encoded;
-    const int value_type = lua_type(L, 3);
+bool encode_lua_toml_value(lua_State* L, int idx, const char* fn_name, std::string& encoded_out) {
+    const int value_type = lua_type(L, idx);
     if (value_type == LUA_TTABLE) {
-        const lua_Unsigned len = lua_rawlen(L, 3);
+        const lua_Unsigned len = lua_rawlen(L, idx);
         if (len > 256) {
-            return luaL_error(L, "dt.toml.set array exceeds maximum length (256)");
+            luaL_error(L, "%s array exceeds maximum length (256)", fn_name);
+            return false;
         }
-        encoded = "[";
+        encoded_out = "[";
         for (lua_Unsigned i = 1; i <= len; ++i) {
-            lua_rawgeti(L, 3, static_cast<lua_Integer>(i));
+            lua_rawgeti(L, idx, static_cast<lua_Integer>(i));
             std::string elem_encoded;
             const char* elem_err = nullptr;
             const bool ok = encode_lua_scalar_to_toml(L, -1, elem_encoded, elem_err);
             lua_pop(L, 1);
             if (!ok) {
-                return luaL_error(L, "dt.toml.set array element %d: %s",
-                                  static_cast<int>(i), elem_err ? elem_err : "invalid value");
+                luaL_error(L, "%s array element %d: %s", fn_name,
+                           static_cast<int>(i), elem_err ? elem_err : "invalid value");
+                return false;
             }
-            if (i > 1) encoded += ", ";
-            encoded += elem_encoded;
+            if (i > 1) encoded_out += ", ";
+            encoded_out += elem_encoded;
         }
-        encoded += "]";
-    } else {
-        const char* scalar_err = nullptr;
-        if (!encode_lua_scalar_to_toml(L, 3, encoded, scalar_err)) {
-            return luaL_error(L, "dt.toml.set expects a number, boolean, string, or flat array (%s)",
-                              scalar_err ? scalar_err : "invalid value");
-        }
+        encoded_out += "]";
+        return true;
     }
+    const char* scalar_err = nullptr;
+    if (!encode_lua_scalar_to_toml(L, idx, encoded_out, scalar_err)) {
+        luaL_error(L, "%s expects a number, boolean, string, or flat array (%s)",
+                   fn_name, scalar_err ? scalar_err : "invalid value");
+        return false;
+    }
+    return true;
+}
+
+int lua_dt_toml_set(lua_State* L) {
+    size_t text_len = 0;
+    const char* text_ptr = luaL_checklstring(L, 1, &text_len);
+    const char* key_ptr = luaL_checkstring(L, 2);
+    std::string encoded;
+    encode_lua_toml_value(L, 3, "dt.toml.set", encoded);
 
     const std::string updated = toml_set_raw(std::string(text_ptr, text_len), key_ptr, encoded);
     lua_pushlstring(L, updated.data(), updated.size());
@@ -920,6 +1005,191 @@ int lua_dt_toml_math_impl(lua_State* L, bool multiply) {
 int lua_dt_toml_mul(lua_State* L) { return lua_dt_toml_math_impl(L, true); }
 int lua_dt_toml_add(lua_State* L) { return lua_dt_toml_math_impl(L, false); }
 
+// --- Zero-copy native TOML document handle (outside Lua's 8 MiB heap) ---
+
+constexpr const char* kTomlDocMetatable = "dt.TomlDoc";
+constexpr const char* kResourceCtxMetatable = "dt.ResourceCtx";
+
+struct ActiveNativeTomlDoc {
+    std::vector<char>* bytes = nullptr;
+    std::vector<TomlLine> lines;
+    std::string default_eol = "\n";
+    bool parsed = false;
+    bool dirty = false;
+    bool modified = false;
+    bool text_materialized = false;
+    bool alive = true;
+
+    void ensure_parsed() {
+        if (parsed || !bytes) return;
+        std::string raw(bytes->data(), bytes->size());
+        default_eol = (raw.find("\r\n") != std::string::npos) ? "\r\n" : "\n";
+        lines = split_toml_lines(raw);
+        parsed = true;
+    }
+
+    bool flush(std::string& err_out) {
+        if (!dirty || !bytes) return true;
+        std::string joined = join_toml_lines(lines);
+        if (joined.size() > kMaxScriptOutputBytes) {
+            err_out = "TOML document exceeds 16 MiB limit";
+            return false;
+        }
+        if (joined.size() != bytes->size() ||
+            (!joined.empty() && std::memcmp(joined.data(), bytes->data(), joined.size()) != 0)) {
+            bytes->assign(joined.begin(), joined.end());
+            modified = true;
+        }
+        dirty = false;
+        return true;
+    }
+
+    size_t current_byte_size() {
+        if (!bytes) return 0;
+        if (!dirty) return bytes->size();
+        size_t total = 0;
+        for (const TomlLine& ln : lines) total += ln.body.size() + ln.eol.size();
+        return total;
+    }
+};
+
+struct TomlDocUserdata {
+    ActiveNativeTomlDoc* doc = nullptr;
+};
+
+ActiveNativeTomlDoc* check_live_toml_doc(lua_State* L, int idx) {
+    auto* ud = static_cast<TomlDocUserdata*>(luaL_checkudata(L, idx, kTomlDocMetatable));
+    if (!ud || !ud->doc || !ud->doc->alive || !ud->doc->bytes) {
+        luaL_error(L, "TOML document handle is only valid during the resource callback");
+        return nullptr;
+    }
+    return ud->doc;
+}
+
+int lua_toml_doc_get(lua_State* L) {
+    ActiveNativeTomlDoc* doc = check_live_toml_doc(L, 1);
+    const char* key_ptr = luaL_checkstring(L, 2);
+    std::string section;
+    std::string key;
+    split_dotted_key(key_ptr, section, key);
+    if (key.empty()) {
+        lua_pushnil(L);
+        return 1;
+    }
+    doc->ensure_parsed();
+    const KeyMatch match = locate_toml_key(doc->lines, section, key);
+    if (!match.found) {
+        lua_pushnil(L);
+        return 1;
+    }
+    std::vector<std::string> array_items;
+    if (parse_toml_array(match.raw_value, array_items)) {
+        lua_createtable(L, static_cast<int>(array_items.size()), 0);
+        for (size_t i = 0; i < array_items.size(); ++i) {
+            push_toml_scalar_or_raw(L, array_items[i]);
+            lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+        }
+        return 1;
+    }
+    push_toml_scalar_or_raw(L, match.raw_value);
+    return 1;
+}
+
+int lua_toml_doc_set(lua_State* L) {
+    ActiveNativeTomlDoc* doc = check_live_toml_doc(L, 1);
+    const char* key_ptr = luaL_checkstring(L, 2);
+    std::string encoded;
+    encode_lua_toml_value(L, 3, "doc:set", encoded);
+    std::string section;
+    std::string key;
+    split_dotted_key(key_ptr, section, key);
+    if (!key.empty()) {
+        doc->ensure_parsed();
+        toml_set_lines_inplace(doc->lines, doc->default_eol, key_ptr, encoded);
+        if (doc->current_byte_size() > kMaxScriptOutputBytes) {
+            doc->parsed = false;
+            doc->dirty = false;
+            doc->lines.clear();
+            return luaL_error(L, "doc:set output exceeds 16 MiB limit");
+        }
+        doc->dirty = true;
+    }
+    lua_pushvalue(L, 1);
+    return 1;
+}
+
+int lua_toml_doc_math_impl(lua_State* L, bool multiply) {
+    ActiveNativeTomlDoc* doc = check_live_toml_doc(L, 1);
+    const char* key_ptr = luaL_checkstring(L, 2);
+    const double operand = luaL_checknumber(L, 3);
+    if (!std::isfinite(operand)) {
+        return luaL_error(L, "TOML math operand must be finite");
+    }
+    std::string section;
+    std::string key;
+    split_dotted_key(key_ptr, section, key);
+    if (!key.empty()) {
+        doc->ensure_parsed();
+        const KeyMatch match = locate_toml_key(doc->lines, section, key);
+        double current = 0.0;
+        bool was_int = false;
+        if (match.found && parse_toml_number(match.raw_value, current, was_int)) {
+            const double next = multiply ? (current * operand) : (current + operand);
+            if (!std::isfinite(next)) {
+                return luaL_error(L, "TOML math result is not finite");
+            }
+            const bool keep_int = was_int && std::fabs(next - std::round(next)) < 1e-9;
+            toml_set_lines_inplace(doc->lines, doc->default_eol, key_ptr, format_toml_number(next, keep_int));
+            doc->dirty = true;
+        }
+    }
+    lua_pushvalue(L, 1);
+    return 1;
+}
+
+int lua_toml_doc_mul(lua_State* L) { return lua_toml_doc_math_impl(L, true); }
+int lua_toml_doc_add(lua_State* L) { return lua_toml_doc_math_impl(L, false); }
+
+int lua_toml_doc_size(lua_State* L) {
+    ActiveNativeTomlDoc* doc = check_live_toml_doc(L, 1);
+    lua_pushinteger(L, static_cast<lua_Integer>(doc->current_byte_size()));
+    return 1;
+}
+
+int lua_resource_ctx_index(lua_State* L) {
+    const char* field = lua_tostring(L, 2);
+    if (!field) {
+        lua_pushnil(L);
+        return 1;
+    }
+    if (std::strcmp(field, "text") == 0 || std::strcmp(field, "size") == 0) {
+        lua_pushliteral(L, "toml");
+        lua_rawget(L, 1);
+        auto* ud = static_cast<TomlDocUserdata*>(luaL_testudata(L, -1, kTomlDocMetatable));
+        lua_pop(L, 1);
+        if (!ud || !ud->doc || !ud->doc->alive || !ud->doc->bytes) {
+            return luaL_error(L, "resource context '%s' is only valid during the callback", field);
+        }
+        if (std::strcmp(field, "size") == 0) {
+            lua_pushinteger(L, static_cast<lua_Integer>(ud->doc->current_byte_size()));
+            return 1;
+        }
+        ud->doc->text_materialized = true;
+        if (ud->doc->dirty) {
+            const std::string joined = join_toml_lines(ud->doc->lines);
+            if (joined.size() > kMaxScriptOutputBytes) {
+                return luaL_error(L, "TOML document exceeds 16 MiB limit");
+            }
+            lua_pushlstring(L, joined.data(), joined.size());
+        } else {
+            lua_pushlstring(L, ud->doc->bytes->data(), ud->doc->bytes->size());
+        }
+        return 1;
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
 // --- Lua dt.events & dt.ui bindings ---
 
 uint32_t rgba_col32(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
@@ -957,7 +1227,7 @@ uint32_t parse_lua_ui_color(lua_State* L, int idx) {
 
 const UiDrawBridge* require_active_ui_bridge(lua_State* L) {
     if (!g_host.active_draw.bridge) {
-        luaL_error(L, "ui drawing functions can only be called inside a dt.ui.panel draw callback");
+        luaL_error(L, "ui drawing functions can only be called inside a dt.ui.panel, dt.hud.extend, or dt.hud.replace draw callback");
         return nullptr;
     }
     return g_host.active_draw.bridge;
@@ -1147,6 +1417,9 @@ bool parse_lifecycle_event(const std::string& raw, LifecycleEventType& out) {
     if (lower == "state_change")  { out = LifecycleEventType::StateChange;  return true; }
     if (lower == "focus_lost")    { out = LifecycleEventType::FocusLost;    return true; }
     if (lower == "focus_gained")  { out = LifecycleEventType::FocusGained;  return true; }
+    if (lower == "map_loaded")    { out = LifecycleEventType::MapLoaded;    return true; }
+    if (lower == "map_unloading") { out = LifecycleEventType::MapUnloading; return true; }
+    if (lower == "map_unloaded")  { out = LifecycleEventType::MapUnloaded;  return true; }
     return false;
 }
 
@@ -1202,6 +1475,28 @@ void update_active_counts_locked() {
         if (!b.removed && !b.disabled) ++toolbar_items;
     }
     g_toolbar_count.store(toolbar_items, std::memory_order_release);
+
+    uint32_t hidden_mask = 0;
+    for (const RegisteredHudHide& h : g_host.hud_hidden) {
+        if (h.slot >= 0 && h.slot < 32) hidden_mask |= (1u << h.slot);
+    }
+    uint32_t pos_mask = 0;
+    for (const RegisteredHudPos& p : g_host.hud_pos) {
+        if (p.slot >= 0 && p.slot < 32 && p.pos.active) pos_mask |= (1u << p.slot);
+    }
+    uint32_t extend_mask = 0;
+    for (const RegisteredHudCallback& cb : g_host.hud_extends) {
+        if (!cb.removed && !cb.disabled && cb.slot >= 0 && cb.slot < 32) extend_mask |= (1u << cb.slot);
+    }
+    uint32_t replace_mask = 0;
+    for (const RegisteredHudCallback& cb : g_host.hud_replaces) {
+        if (!cb.removed && !cb.disabled && cb.slot >= 0 && cb.slot < 32) replace_mask |= (1u << cb.slot);
+    }
+    g_hud_hidden_mask.store(hidden_mask, std::memory_order_release);
+    g_hud_pos_mask.store(pos_mask, std::memory_order_release);
+    g_hud_extend_mask.store(extend_mask, std::memory_order_release);
+    g_hud_replace_mask.store(replace_mask, std::memory_order_release);
+    g_map_marker_count.store(static_cast<unsigned int>(g_host.map_markers.size()), std::memory_order_release);
 }
 
 void compact_removed_locked() {
@@ -1219,6 +1514,8 @@ void compact_removed_locked() {
     erase_removed(g_host.timers);
     erase_removed(g_host.script_hotkeys);
     erase_removed(g_host.toolbar_buttons);
+    erase_removed(g_host.hud_extends);
+    erase_removed(g_host.hud_replaces);
     update_active_counts_locked();
 }
 
@@ -1253,6 +1550,8 @@ bool remove_handle_locked(lua_State* L, uint64_t handle, const std::wstring& own
     if (try_remove(g_host.timers, g_host.timers_per_mod)) return true;
     if (try_remove(g_host.script_hotkeys, g_host.script_hotkeys_per_mod)) return true;
     if (try_remove(g_host.toolbar_buttons, g_host.toolbar_buttons_per_mod)) return true;
+    if (try_remove(g_host.hud_extends, g_host.hud_extends_per_mod)) return true;
+    if (try_remove(g_host.hud_replaces, g_host.hud_replaces_per_mod)) return true;
     return false;
 }
 
@@ -2288,6 +2587,517 @@ int lua_dt_ui_set_cursor_mode(lua_State* L) {
     return 0;
 }
 
+// --- dt.world / dt.camera / dt.map / dt.hud bindings (v0.8.8) ---
+
+bool finite_float(double value) {
+    constexpr double limit = std::numeric_limits<float>::max();
+    return std::isfinite(value) && value >= -limit && value <= limit;
+}
+
+void set_number_field(lua_State* L, const char* key, double value) {
+    lua_pushnumber(L, value);
+    lua_setfield(L, -2, key);
+}
+
+void push_vec3_table(lua_State* L, double x, double y, double z) {
+    lua_createtable(L, 0, 3);
+    set_number_field(L, "x", x);
+    set_number_field(L, "y", y);
+    set_number_field(L, "z", z);
+}
+
+int lua_dt_world_time(lua_State* L) {
+    WorldTimeSnapshot snap{};
+    if (!world_hud_get_time(snap) || !snap.valid) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, 0, 3);
+    lua_pushinteger(L, static_cast<lua_Integer>(snap.tick));
+    lua_setfield(L, -2, "tick");
+    set_number_field(L, "seconds", snap.seconds);
+    set_number_field(L, "dt", snap.dt);
+    return 1;
+}
+
+int lua_dt_world_height_at(lua_State* L) {
+    const double x = luaL_checknumber(L, 1);
+    const double z = luaL_checknumber(L, 2);
+    float h = 0.0f;
+    if (!finite_float(x) || !finite_float(z) ||
+        !world_hud_query_height_at(static_cast<float>(x), static_cast<float>(z), h)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushnumber(L, h);
+    return 1;
+}
+
+int lua_dt_world_weather(lua_State* L) {
+    WorldWeatherSnapshot snap{};
+    if (!world_hud_get_weather(snap) || !snap.valid) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, 0, 5);
+    set_number_field(L, "temp_c", snap.temp_c);
+    set_number_field(L, "rain_mm_h", snap.rain_mm_h);
+    set_number_field(L, "snow_m_h", snap.snow_m_h);
+    lua_pushboolean(L, snap.rain_mm_h > 0.01f ? 1 : 0);
+    lua_setfield(L, -2, "raining");
+    lua_pushboolean(L, snap.snow_m_h > 0.0001f ? 1 : 0);
+    lua_setfield(L, -2, "snowing");
+    return 1;
+}
+
+const char* camera_mode_name(int32_t code) {
+    if (code == 0) return "chase";
+    if (code == 1) return "cab";
+    if (code < 0) return "unknown";
+    return "free";
+}
+
+int lua_dt_camera_get(lua_State* L) {
+    CameraSnapshot cam{};
+    if (!world_hud_get_camera(cam) || !cam.valid) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, 0, 8);
+    push_vec3_table(L, cam.eye_x, cam.eye_y, cam.eye_z);
+    lua_setfield(L, -2, "pos");
+    push_vec3_table(L, cam.dir_x, cam.dir_y, cam.dir_z);
+    lua_setfield(L, -2, "dir");
+    set_number_field(L, "fov", cam.fov_deg);
+    set_number_field(L, "yaw", cam.yaw);
+    set_number_field(L, "pitch", cam.pitch);
+    set_number_field(L, "roll", cam.roll);
+    set_number_field(L, "near", cam.z_near);
+    lua_pushstring(L, camera_mode_name(cam.mode_code));
+    lua_setfield(L, -2, "mode");
+    return 1;
+}
+
+int lua_dt_map_is_open(lua_State* L) {
+    lua_pushboolean(L, world_hud_is_map_open() ? 1 : 0);
+    return 1;
+}
+
+int lua_dt_map_minimap_visible(lua_State* L) {
+    lua_pushboolean(L, world_hud_is_minimap_visible() ? 1 : 0);
+    return 1;
+}
+
+void push_map_bounds_table(lua_State* L, const MapBoundsSnapshot& b) {
+    lua_createtable(L, 0, 7);
+    set_number_field(L, "min_x", b.min_x);
+    set_number_field(L, "min_z", b.min_z);
+    set_number_field(L, "max_x", b.max_x);
+    set_number_field(L, "max_z", b.max_z);
+    set_number_field(L, "size_x", b.size_x);
+    set_number_field(L, "size_z", b.size_z);
+    set_number_field(L, "cell_size", b.cell_size);
+}
+
+void push_map_current_table(lua_State* L, const MapCurrentSnapshot& m) {
+    lua_createtable(L, 0, 5);
+    lua_pushlstring(L, m.id.data(), m.id.size());
+    lua_setfield(L, -2, "id");
+    lua_pushlstring(L, m.name.data(), m.name.size());
+    lua_setfield(L, -2, "name");
+    if (!m.resource.empty()) {
+        lua_pushlstring(L, m.resource.data(), m.resource.size());
+        lua_setfield(L, -2, "resource");
+    }
+    lua_pushboolean(L, m.loaded ? 1 : 0);
+    lua_setfield(L, -2, "loaded");
+    if (m.bounds.valid) {
+        push_map_bounds_table(L, m.bounds);
+        lua_setfield(L, -2, "bounds");
+    }
+}
+
+int lua_dt_map_bounds(lua_State* L) {
+    MapBoundsSnapshot b{};
+    if (!world_hud_get_map_bounds(b) || !b.valid) {
+        lua_pushnil(L);
+        return 1;
+    }
+    push_map_bounds_table(L, b);
+    return 1;
+}
+
+int lua_dt_map_current(lua_State* L) {
+    MapCurrentSnapshot m{};
+    if (!world_hud_get_map_current(m) || !m.valid) {
+        lua_pushnil(L);
+        return 1;
+    }
+    push_map_current_table(L, m);
+    return 1;
+}
+
+bool valid_marker_id(const char* id, size_t len) {
+    if (!id || len == 0 || len > 64) return false;
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char ch = static_cast<unsigned char>(id[i]);
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == ':' || ch == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+std::string current_mod_scoped_key(const std::string& id) {
+    std::string mod_utf8;
+    wide_to_utf8(g_host.current_mod_id, mod_utf8);
+    return ascii_lower(mod_utf8) + ":" + id;
+}
+
+int lua_dt_map_set_marker(lua_State* L) {
+    size_t id_len = 0;
+    const char* id = luaL_checklstring(L, 1, &id_len);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    if (!valid_marker_id(id, id_len)) {
+        return luaL_error(L, "dt.map.set_marker: id must be 1-64 chars of [A-Za-z0-9_.:-]");
+    }
+    lua_getfield(L, 2, "x");
+    lua_getfield(L, 2, "z");
+    if (!lua_isnumber(L, -2) || !lua_isnumber(L, -1)) {
+        return luaL_error(L, "dt.map.set_marker: opts.x and opts.z must be numbers (world meters)");
+    }
+    const double x = lua_tonumber(L, -2);
+    const double z = lua_tonumber(L, -1);
+    lua_pop(L, 2);
+    if (!finite_float(x) || !finite_float(z)) {
+        return luaL_error(L, "dt.map.set_marker: opts.x and opts.z must be finite world coordinates");
+    }
+    if (!g_map_api_active.load(std::memory_order_acquire)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    std::string label;
+    lua_getfield(L, 2, "label");
+    if (lua_isstring(L, -1)) {
+        size_t len = 0;
+        const char* s = lua_tolstring(L, -1, &len);
+        label.assign(s, std::min<size_t>(len, 48));
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, 2, "color");
+    const uint32_t rgba = lua_isnoneornil(L, -1) ? rgba_col32(232, 76, 36) : parse_lua_ui_color(L, lua_gettop(L));
+    lua_pop(L, 1);
+
+    const std::string key = current_mod_scoped_key(id);
+    for (RegisteredMapMarker& m : g_host.map_markers) {
+        if (m.mod_id == g_host.current_mod_id && m.id == id) {
+            m.label = std::move(label);
+            m.x = static_cast<float>(x);
+            m.z = static_cast<float>(z);
+            m.rgba = rgba;
+            lua_pushboolean(L, 1);
+            return 1;
+        }
+    }
+    size_t& count = g_host.map_markers_per_mod[g_host.current_mod_id];
+    if (count >= kMaxMapMarkersPerMod) {
+        return luaL_error(L, "mod exceeded maximum map marker limit (64)");
+    }
+    RegisteredMapMarker marker{};
+    marker.mod_id = g_host.current_mod_id;
+    marker.key = key;
+    marker.id.assign(id, id_len);
+    marker.label = std::move(label);
+    marker.x = static_cast<float>(x);
+    marker.z = static_cast<float>(z);
+    marker.rgba = rgba;
+    g_host.map_markers.push_back(std::move(marker));
+    ++count;
+    update_active_counts_locked();
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+int lua_dt_map_remove_marker(lua_State* L) {
+    size_t id_len = 0;
+    const char* id = luaL_checklstring(L, 1, &id_len);
+    if (!valid_marker_id(id, id_len)) {
+        return luaL_error(L, "dt.map.remove_marker: invalid marker id");
+    }
+    for (auto it = g_host.map_markers.begin(); it != g_host.map_markers.end(); ++it) {
+        if (it->mod_id == g_host.current_mod_id && it->id == id) {
+            g_host.map_markers.erase(it);
+            decrement_mod_counter(g_host.map_markers_per_mod, g_host.current_mod_id);
+            update_active_counts_locked();
+            lua_pushboolean(L, 1);
+            return 1;
+        }
+    }
+    lua_pushboolean(L, 0);
+    return 1;
+}
+
+int lua_dt_map_clear_markers(lua_State* L) {
+    const std::wstring owner = g_host.current_mod_id;
+    const size_t before = g_host.map_markers.size();
+    g_host.map_markers.erase(
+        std::remove_if(g_host.map_markers.begin(), g_host.map_markers.end(),
+                       [&owner](const RegisteredMapMarker& m) { return m.mod_id == owner; }),
+        g_host.map_markers.end());
+    const size_t removed = before - g_host.map_markers.size();
+    g_host.map_markers_per_mod[owner] = 0;
+    update_active_counts_locked();
+    lua_pushinteger(L, static_cast<lua_Integer>(removed));
+    return 1;
+}
+
+int check_hud_slot(lua_State* L, int idx) {
+    const char* name = luaL_checkstring(L, idx);
+    const int slot = world_hud_slot_index(name ? name : "");
+    if (slot < 0) {
+        luaL_error(L, "unknown native HUD element '%s' (see dt.hud.list())", name ? name : "");
+        return -1;
+    }
+    return slot;
+}
+
+int lua_dt_hud_list(lua_State* L) {
+    const std::vector<std::string> slots = world_hud_list_slots();
+    lua_createtable(L, static_cast<int>(slots.size()), 0);
+    for (size_t i = 0; i < slots.size(); ++i) {
+        lua_pushlstring(L, slots[i].data(), slots[i].size());
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
+int lua_dt_hud_set_visible(lua_State* L) {
+    const int slot = check_hud_slot(L, 1);
+    luaL_checktype(L, 2, LUA_TBOOLEAN);
+    if (!world_hud_slot_active(slot)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const bool visible = lua_toboolean(L, 2) != 0;
+    const std::wstring owner = g_host.current_mod_id;
+    g_host.hud_hidden.erase(
+        std::remove_if(g_host.hud_hidden.begin(), g_host.hud_hidden.end(),
+                       [&](const RegisteredHudHide& h) { return h.slot == slot && h.mod_id == owner; }),
+        g_host.hud_hidden.end());
+    if (!visible) {
+        g_host.hud_hidden.push_back({owner, slot});
+    }
+    update_active_counts_locked();
+    lua_pushboolean(L, world_hud_slot_active(slot) ? 1 : 0);
+    return 1;
+}
+
+int lua_dt_hud_is_visible(lua_State* L) {
+    const int slot = check_hud_slot(L, 1);
+    lua_pushboolean(L, world_hud_slot_active(slot) && script_host_hud_is_visible(slot));
+    return 1;
+}
+
+int lua_dt_hud_set_pos(lua_State* L) {
+    const int slot = check_hud_slot(L, 1);
+    if (!world_hud_slot_active(slot)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    NativeHudPosOverride ov{};
+    if (!lua_isnoneornil(L, 2)) {
+        luaL_checktype(L, 2, LUA_TTABLE);
+        ov.active = true;
+        ov.anchor = UiAnchor::TopLeft;
+        lua_getfield(L, 2, "anchor");
+        if (lua_isstring(L, -1)) {
+            UiAnchor parsed = UiAnchor::TopLeft;
+            if (!parse_anchor(lua_tostring(L, -1), parsed)) {
+                return luaL_error(L, "dt.hud.set_pos: invalid anchor '%s'", lua_tostring(L, -1));
+            }
+            ov.anchor = parsed == UiAnchor::None ? UiAnchor::TopLeft : parsed;
+        }
+        lua_pop(L, 1);
+        auto read_axis = [L](const char* primary, const char* alias) -> double {
+            lua_getfield(L, 2, primary);
+            if (!lua_isnil(L, -1)) {
+                if (!lua_isnumber(L, -1)) {
+                    lua_pop(L, 1);
+                    luaL_error(L, "dt.hud.set_pos: %s must be a number", primary);
+                }
+                const double v = lua_tonumber(L, -1);
+                lua_pop(L, 1);
+                return v;
+            }
+            lua_pop(L, 1);
+            lua_getfield(L, 2, alias);
+            if (!lua_isnil(L, -1)) {
+                if (!lua_isnumber(L, -1)) {
+                    lua_pop(L, 1);
+                    luaL_error(L, "dt.hud.set_pos: %s must be a number", alias);
+                }
+                const double v = lua_tonumber(L, -1);
+                lua_pop(L, 1);
+                return v;
+            }
+            lua_pop(L, 1);
+            return 0.0;
+        };
+        const double x = read_axis("x", "offset_x");
+        const double y = read_axis("y", "offset_y");
+        if (!std::isfinite(x) || !std::isfinite(y)) {
+            return luaL_error(L, "dt.hud.set_pos: x/offset_x and y/offset_y must be finite");
+        }
+        ov.x = static_cast<float>(std::clamp(x, -16384.0, 16384.0));
+        ov.y = static_cast<float>(std::clamp(y, -16384.0, 16384.0));
+    }
+    const auto& owner = g_host.current_mod_id;
+    g_host.hud_pos.erase(
+        std::remove_if(g_host.hud_pos.begin(), g_host.hud_pos.end(),
+                       [&](const RegisteredHudPos& p) { return p.slot == slot && p.mod_id == owner; }),
+        g_host.hud_pos.end());
+    if (ov.active) g_host.hud_pos.push_back({owner, slot, ov});
+    update_active_counts_locked();
+    lua_pushboolean(L, world_hud_slot_active(slot) ? 1 : 0);
+    return 1;
+}
+
+RegisteredHudCallback make_hud_callback_locked(int slot, int ref, const char* kind) {
+    RegisteredHudCallback cb{};
+    cb.handle = g_host.next_handle++;
+    cb.mod_id = g_host.current_mod_id;
+    cb.mod_name = g_host.current_mod_name;
+    wide_to_utf8(g_host.current_mod_id, cb.mod_id_utf8);
+    wide_to_utf8(g_host.current_mod_name, cb.mod_name_utf8);
+    const char* slot_name = world_hud_slot_name(slot);
+    cb.draw_key = std::string("hud.") + kind + "." + (slot_name ? slot_name : "?") + "." +
+                  ascii_lower(cb.mod_id_utf8) + "." + std::to_string(cb.handle);
+    cb.slot = slot;
+    cb.callback_ref = ref;
+    return cb;
+}
+
+int lua_dt_hud_extend(lua_State* L) {
+    const int slot = check_hud_slot(L, 1);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (!world_hud_slot_active(slot)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    size_t& count = g_host.hud_extends_per_mod[g_host.current_mod_id];
+    if (count >= kMaxHudExtendsPerMod) {
+        return luaL_error(L, "mod exceeded maximum dt.hud.extend limit (16)");
+    }
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    g_host.hud_extends.push_back(make_hud_callback_locked(slot, ref, "extend"));
+    ++count;
+    update_active_counts_locked();
+    lua_pushinteger(L, static_cast<lua_Integer>(g_host.hud_extends.back().handle));
+    return 1;
+}
+
+void remove_mod_hud_callbacks_locked(lua_State* L, std::vector<RegisteredHudCallback>& vec,
+                                     std::unordered_map<std::wstring, size_t>& counter,
+                                     const std::wstring& owner, int slot_or_all) {
+    for (RegisteredHudCallback& cb : vec) {
+        if (cb.removed || cb.mod_id != owner) continue;
+        if (slot_or_all >= 0 && cb.slot != slot_or_all) continue;
+        cb.removed = true;
+        if (L && cb.callback_ref != LUA_NOREF) {
+            luaL_unref(L, LUA_REGISTRYINDEX, cb.callback_ref);
+            cb.callback_ref = LUA_NOREF;
+        }
+        decrement_mod_counter(counter, owner);
+        g_host.needs_compaction = true;
+    }
+}
+
+int lua_dt_hud_replace(lua_State* L) {
+    const int slot = check_hud_slot(L, 1);
+    const bool clear = lua_isnoneornil(L, 2);
+    if (!clear) luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (!world_hud_slot_active(slot)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const std::wstring owner = g_host.current_mod_id;
+    remove_mod_hud_callbacks_locked(L, g_host.hud_replaces, g_host.hud_replaces_per_mod, owner, slot);
+    if (clear) {
+        update_active_counts_locked();
+        compact_removed_locked();
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    g_host.hud_replaces.push_back(make_hud_callback_locked(slot, ref, "replace"));
+    ++g_host.hud_replaces_per_mod[owner];
+    const uint64_t handle = g_host.hud_replaces.back().handle;
+    update_active_counts_locked();
+    compact_removed_locked();
+    lua_pushinteger(L, static_cast<lua_Integer>(handle));
+    return 1;
+}
+
+int lua_dt_hud_clear(lua_State* L) {
+    const int slot = lua_isnoneornil(L, 1) ? -1 : check_hud_slot(L, 1);
+    const std::wstring owner = g_host.current_mod_id;
+    g_host.hud_hidden.erase(
+        std::remove_if(g_host.hud_hidden.begin(), g_host.hud_hidden.end(),
+                       [&](const RegisteredHudHide& h) { return h.mod_id == owner && (slot < 0 || h.slot == slot); }),
+        g_host.hud_hidden.end());
+    g_host.hud_pos.erase(
+        std::remove_if(g_host.hud_pos.begin(), g_host.hud_pos.end(),
+                       [&](const RegisteredHudPos& p) { return p.mod_id == owner && (slot < 0 || p.slot == slot); }),
+        g_host.hud_pos.end());
+    remove_mod_hud_callbacks_locked(L, g_host.hud_extends, g_host.hud_extends_per_mod, owner, slot);
+    remove_mod_hud_callbacks_locked(L, g_host.hud_replaces, g_host.hud_replaces_per_mod, owner, slot);
+    update_active_counts_locked();
+    compact_removed_locked();
+    return 0;
+}
+
+// Invokes a native HUD draw callback stored at vec[idx]. Re-fetches the entry after the Lua call
+// because callbacks may register new callbacks (vector growth) during execution.
+bool invoke_hud_callback_locked(lua_State* L, std::vector<RegisteredHudCallback>& vec, size_t idx,
+                                const UiDrawBridge& bridge, const char* kind) {
+    {
+        RegisteredHudCallback& cb = vec[idx];
+        set_current_mod_utf8_locked(L, cb.mod_id, cb.mod_name, cb.mod_id_utf8, cb.mod_name_utf8);
+        g_host.active_draw.bridge = &bridge;
+        g_host.active_draw.panel_key = cb.draw_key;
+        g_host.active_draw.widget_seq = 0;
+        lua_rawgeti(L, LUA_REGISTRYINDEX, cb.callback_ref);
+    }
+    lua_rawgeti(L, LUA_REGISTRYINDEX, g_host.ui_table_ref);
+    lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
+    const int status = lua_pcall(L, 1, 0, 0);
+    lua_sethook(L, nullptr, 0, 0);
+    g_host.active_draw = ActiveUiDrawState{};
+    RegisteredHudCallback& cb = vec[idx];
+    if (status != LUA_OK) {
+        const char* err = lua_tostring(L, -1);
+        const std::string err_text = err ? err : "Lua HUD callback error";
+        lua_pop(L, 1);
+        ++cb.consecutive_errors;
+        const char* slot_name = world_hud_slot_name(cb.slot);
+        const std::string where = std::string("dt.hud.") + kind + "('" + (slot_name ? slot_name : "?") + "')";
+        record_script_error_locked(cb.mod_name_utf8 + " (" + where + "): " + err_text);
+        emit_lua_log("ERROR", cb.mod_id_utf8, where + " failed: " + err_text);
+        if (cb.consecutive_errors >= kMaxConsecutiveCallbackErrors && !cb.disabled) {
+            cb.disabled = true;
+            emit_lua_log("ERROR", cb.mod_id_utf8,
+                         "Disabled " + where + " after " + std::to_string(cb.consecutive_errors) +
+                         " consecutive errors");
+            update_active_counts_locked();
+        }
+    } else {
+        cb.consecutive_errors = 0;
+    }
+    return status == LUA_OK;
+}
+
 void set_current_mod_utf8_locked(lua_State* L, const std::wstring& mod_id, const std::wstring& mod_name,
                                  const std::string& id_utf8, const std::string& name_utf8) {
     g_host.current_mod_id = mod_id;
@@ -2359,6 +3169,8 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "notify");
     lua_pushcfunction(L, &lua_dt_on_resource);
     lua_setfield(L, -2, "on_resource");
+    lua_pushcfunction(L, &lua_dt_on_toml);
+    lua_setfield(L, -2, "on_toml");
 
     // Create `dt.storage` subtable.
     lua_newtable(L);
@@ -2430,6 +3242,37 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "off_hotkey");
     lua_setfield(L, -2, "input");
 
+    static const luaL_Reg world_api[] = {
+        {"time", lua_dt_world_time}, {"height_at", lua_dt_world_height_at},
+        {"weather", lua_dt_world_weather}, {nullptr, nullptr},
+    };
+    luaL_newlib(L, world_api);
+    lua_setfield(L, -2, "world");
+
+    static const luaL_Reg camera_api[] = {
+        {"get", lua_dt_camera_get}, {nullptr, nullptr},
+    };
+    luaL_newlib(L, camera_api);
+    lua_setfield(L, -2, "camera");
+
+    static const luaL_Reg map_api[] = {
+        {"is_open", lua_dt_map_is_open}, {"minimap_visible", lua_dt_map_minimap_visible},
+        {"bounds", lua_dt_map_bounds}, {"current", lua_dt_map_current},
+        {"set_marker", lua_dt_map_set_marker}, {"remove_marker", lua_dt_map_remove_marker},
+        {"clear_markers", lua_dt_map_clear_markers}, {nullptr, nullptr},
+    };
+    luaL_newlib(L, map_api);
+    lua_setfield(L, -2, "map");
+
+    static const luaL_Reg hud_api[] = {
+        {"list", lua_dt_hud_list}, {"set_visible", lua_dt_hud_set_visible},
+        {"is_visible", lua_dt_hud_is_visible}, {"set_pos", lua_dt_hud_set_pos},
+        {"extend", lua_dt_hud_extend}, {"replace", lua_dt_hud_replace},
+        {"clear", lua_dt_hud_clear}, {nullptr, nullptr},
+    };
+    luaL_newlib(L, hud_api);
+    lua_setfield(L, -2, "hud");
+
     // Create `dt.ui` subtable.
     lua_newtable(L);
     lua_pushcfunction(L, &lua_dt_ui_panel);
@@ -2467,6 +3310,28 @@ bool ensure_lua_vm_locked() {
 
     push_scoped_ui_table(L);
     g_host.ui_table_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+
+    // Register metatable for zero-copy native TOML documents (`dt.on_toml` / `ctx.toml`).
+    if (luaL_newmetatable(L, kTomlDocMetatable)) {
+        static const luaL_Reg toml_doc_methods[] = {
+            {"get", lua_toml_doc_get},
+            {"set", lua_toml_doc_set},
+            {"mul", lua_toml_doc_mul},
+            {"add", lua_toml_doc_add},
+            {"size", lua_toml_doc_size},
+            {nullptr, nullptr},
+        };
+        luaL_newlib(L, toml_doc_methods);
+        lua_setfield(L, -2, "__index");
+    }
+    lua_pop(L, 1);
+
+    // Register metatable for lazy `ctx.text` / `ctx.size` on `dt.on_resource`.
+    if (luaL_newmetatable(L, kResourceCtxMetatable)) {
+        lua_pushcfunction(L, &lua_resource_ctx_index);
+        lua_setfield(L, -2, "__index");
+    }
+    lua_pop(L, 1);
 
     g_host.L = L;
     return true;
@@ -2599,13 +3464,10 @@ void script_host_shutdown() {
         g_host.L = nullptr;
     }
     g_host = ScriptHostState{};
-    g_frame_hook_count.store(0, std::memory_order_release);
-    g_tick_hook_count.store(0, std::memory_order_release);
+    update_active_counts_locked();
     g_panel_count.store(0, std::memory_order_release);
     g_panel_hotkey_count.store(0, std::memory_order_release);
-    g_script_hotkey_count.store(0, std::memory_order_release);
     g_toast_count.store(0, std::memory_order_release);
-    g_toolbar_count.store(0, std::memory_order_release);
     g_ui_visible_atomic.store(true, std::memory_order_release);
     g_last_frame_in_menu.store(false, std::memory_order_release);
     mod_storage_shutdown();
@@ -2699,29 +3561,65 @@ ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
         ++result.hooks_matched;
         set_current_mod_table_locked(L, hook.mod_id, hook.mod_name);
 
-        lua_rawgeti(L, LUA_REGISTRYINDEX, hook.callback_ref);
-        lua_newtable(L);
-        lua_pushlstring(L, path_utf8.data(), path_utf8.size());
-        lua_setfield(L, -2, "path");
-        lua_pushlstring(L, bytes.data(), bytes.size());
-        lua_setfield(L, -2, "text");
         std::string mod_id_utf8;
         std::string mod_name_utf8;
         wide_to_utf8(hook.mod_id, mod_id_utf8);
         wide_to_utf8(hook.mod_name, mod_name_utf8);
-        lua_pushlstring(L, mod_id_utf8.data(), mod_id_utf8.size());
-        lua_setfield(L, -2, "mod_id");
-        lua_pushlstring(L, mod_name_utf8.data(), mod_name_utf8.size());
-        lua_setfield(L, -2, "mod_name");
+
+        ActiveNativeTomlDoc native_doc{};
+        native_doc.bytes = &bytes;
+        native_doc.alive = true;
+
+        auto push_toml_doc = [L, &native_doc]() {
+            auto* ud = static_cast<TomlDocUserdata*>(lua_newuserdatauv(L, sizeof(TomlDocUserdata), 0));
+            ud->doc = &native_doc;
+            luaL_setmetatable(L, kTomlDocMetatable);
+        };
+
+        lua_rawgeti(L, LUA_REGISTRYINDEX, hook.callback_ref);
+        int nargs = 1;
+        if (hook.native_toml) {
+            push_toml_doc();
+            lua_pushlstring(L, path_utf8.data(), path_utf8.size());
+            nargs = 2;
+        } else {
+            lua_createtable(L, 0, 4);
+            lua_pushlstring(L, path_utf8.data(), path_utf8.size());
+            lua_setfield(L, -2, "path");
+            lua_pushlstring(L, mod_id_utf8.data(), mod_id_utf8.size());
+            lua_setfield(L, -2, "mod_id");
+            lua_pushlstring(L, mod_name_utf8.data(), mod_name_utf8.size());
+            lua_setfield(L, -2, "mod_name");
+            push_toml_doc();
+            lua_setfield(L, -2, "toml");
+            luaL_setmetatable(L, kResourceCtxMetatable);
+            nargs = 1;
+        }
 
         lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerCall);
-        const int status = lua_pcall(L, 1, 1, 0);
+        const int status = lua_pcall(L, nargs, 1, 0);
         lua_sethook(L, nullptr, 0, 0);
 
+        // Invalidate handle immediately so scripts cannot retain dangling pointers past the callback.
+        native_doc.alive = false;
+
         if (status != LUA_OK) {
-            const char* err = lua_tostring(L, -1);
-            std::string err_text = err ? err : "Lua callback error";
+            const char* err = (status == LUA_ERRMEM) ? nullptr : lua_tostring(L, -1);
+            std::string err_text = err ? err : (status == LUA_ERRMEM ? "not enough memory" : "Lua callback error");
             lua_pop(L, 1);
+
+            const bool is_oom = (status == LUA_ERRMEM) ||
+                                (err_text.find("not enough memory") != std::string::npos);
+            if (is_oom) {
+                // Reclaim temporary large buffers immediately so subsequent hooks stay healthy.
+                lua_gc(L, LUA_GCCOLLECT, 0);
+                const size_t cap_mib = kMaxLuaMemoryBytes / (1024 * 1024);
+                err_text += " (resource '" + path_utf8 + "' is " + std::to_string(bytes.size()) +
+                            " bytes vs " + std::to_string(cap_mib) +
+                            " MiB Lua VM cap; use dt.on_toml(pattern, function(doc) doc:set(...) end) "
+                            "or ctx.toml:set(...) to patch large TOML files without copying them into Lua memory)";
+            }
+
             const std::string full_err = mod_name_utf8 + " (" + path_utf8 + "): " + err_text;
             record_script_error_locked(full_err);
             emit_lua_log("ERROR", mod_id_utf8, "Resource callback failed (" + path_utf8 + "): " + err_text);
@@ -2729,7 +3627,8 @@ ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
             continue;
         }
 
-        if (lua_isstring(L, -1)) {
+        bool hook_changed = false;
+        if (!hook.native_toml && lua_isstring(L, -1)) {
             size_t out_len = 0;
             const char* out_ptr = lua_tolstring(L, -1, &out_len);
             if (out_len > kMaxScriptOutputBytes) {
@@ -2740,14 +3639,33 @@ ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
             } else if (out_len != bytes.size() ||
                        (out_len > 0 && std::memcmp(out_ptr, bytes.data(), out_len) != 0)) {
                 bytes.assign(out_ptr, out_ptr + out_len);
-                result.modified = true;
-                ++result.hooks_modified;
-                ++g_host.patches_applied;
-                result.last_mod_id = hook.mod_id;
-                result.last_mod_name = hook.mod_name;
+                hook_changed = true;
+            }
+        } else {
+            std::string flush_err;
+            if (!native_doc.flush(flush_err)) {
+                const std::string full_err = mod_name_utf8 + " (" + path_utf8 + "): " + flush_err;
+                record_script_error_locked(full_err);
+                emit_lua_log("ERROR", mod_id_utf8, "Resource callback rejected (" + path_utf8 + "): " + flush_err);
+                if (result.error.empty()) result.error = full_err;
+            } else if (native_doc.modified) {
+                hook_changed = true;
             }
         }
         lua_pop(L, 1);
+
+        if (native_doc.text_materialized && bytes.size() >= 512 * 1024) {
+            // Release materialized large strings promptly before the next hook runs.
+            lua_gc(L, LUA_GCCOLLECT, 0);
+        }
+
+        if (hook_changed) {
+            result.modified = true;
+            ++result.hooks_modified;
+            ++g_host.patches_applied;
+            result.last_mod_id = hook.mod_id;
+            result.last_mod_name = hook.mod_name;
+        }
     }
     return result;
 }
@@ -2773,6 +3691,9 @@ const char* lifecycle_event_name(LifecycleEventType ev) {
     case LifecycleEventType::StateChange:  return "state_change";
     case LifecycleEventType::FocusLost:    return "focus_lost";
     case LifecycleEventType::FocusGained:  return "focus_gained";
+    case LifecycleEventType::MapLoaded:    return "map_loaded";
+    case LifecycleEventType::MapUnloading: return "map_unloading";
+    case LifecycleEventType::MapUnloaded:  return "map_unloaded";
     }
     return "event";
 }
@@ -3078,6 +3999,55 @@ void script_host_dispatch_frame(const FrameContext& frame) {
     lua_pop(L, 1);  // pop cached frame table
 }
 
+void script_host_dispatch_map_event(MapLifecycleEvent ev, const MapCurrentSnapshot& map_info) {
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    if (!g_host.L || g_host.event_hooks.empty()) return;
+    lua_State* L = g_host.L;
+
+    LifecycleEventType target = LifecycleEventType::MapLoaded;
+    switch (ev) {
+    case MapLifecycleEvent::Loaded:    target = LifecycleEventType::MapLoaded;    break;
+    case MapLifecycleEvent::Unloading: target = LifecycleEventType::MapUnloading; break;
+    case MapLifecycleEvent::Unloaded:  target = LifecycleEventType::MapUnloaded;  break;
+    }
+
+    DispatchDepthGuard depth_guard;
+    const size_t initial_count = g_host.event_hooks.size();
+    for (size_t i = 0; i < initial_count; ++i) {
+        if (g_host.event_hooks[i].removed || g_host.event_hooks[i].disabled ||
+            g_host.event_hooks[i].event != target || g_host.event_hooks[i].callback_ref == LUA_NOREF) {
+            continue;
+        }
+        set_current_mod_utf8_locked(L, g_host.event_hooks[i].mod_id, g_host.event_hooks[i].mod_name,
+                                    g_host.event_hooks[i].mod_id_utf8, g_host.event_hooks[i].mod_name_utf8);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, g_host.event_hooks[i].callback_ref);
+        push_map_current_table(L, map_info);
+        lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
+        const int status = lua_pcall(L, 1, 0, 0);
+        lua_sethook(L, nullptr, 0, 0);
+
+        if (status != LUA_OK) {
+            const char* err = lua_tostring(L, -1);
+            std::string err_text = err ? err : "Lua map event error";
+            lua_pop(L, 1);
+            RegisteredEventHook& hook = g_host.event_hooks[i];
+            ++hook.consecutive_errors;
+            const std::string ev_name = lifecycle_event_name(target);
+            const std::string full_err = hook.mod_name_utf8 + " (on " + ev_name + "): " + err_text;
+            record_script_error_locked(full_err);
+            emit_lua_log("ERROR", hook.mod_id_utf8, "Event '" + ev_name + "' callback failed: " + err_text);
+            if (hook.consecutive_errors >= kMaxConsecutiveCallbackErrors) {
+                hook.disabled = true;
+                emit_lua_log("ERROR", hook.mod_id_utf8,
+                             "Disabled '" + ev_name + "' listener after " +
+                             std::to_string(hook.consecutive_errors) + " consecutive errors");
+            }
+        } else {
+            g_host.event_hooks[i].consecutive_errors = 0;
+        }
+    }
+}
+
 void script_host_dispatch_tick(float dt_seconds, unsigned long long tick_number) {
     // Snapshot and clear latched tick edges even when no tick hooks are registered so latches stay fresh.
     {
@@ -3363,6 +4333,98 @@ void script_host_render_ui_panels(const UiDrawBridge& bridge) {
             panel.consecutive_errors = 0;
         }
     }
+}
+
+namespace {
+
+bool hud_slot_enabled(const std::atomic<uint32_t>& mask, int slot) {
+    return slot >= 0 && slot < 32 && (mask.load(std::memory_order_acquire) & (1u << slot)) != 0;
+}
+
+bool hud_callback_active(const RegisteredHudCallback& callback, int slot) {
+    return callback.slot == slot && !callback.removed && !callback.disabled &&
+        callback.callback_ref != LUA_NOREF;
+}
+
+} // namespace
+
+bool script_host_hud_is_visible(int slot) {
+    return !script_host_is_ui_visible() || !hud_slot_enabled(g_hud_hidden_mask, slot);
+}
+
+bool script_host_hud_has_replace(int slot) {
+    return script_host_is_ui_visible() && hud_slot_enabled(g_hud_replace_mask, slot);
+}
+
+bool script_host_hud_has_extend(int slot) {
+    return script_host_is_ui_visible() && hud_slot_enabled(g_hud_extend_mask, slot);
+}
+
+bool script_host_hud_get_pos_override(int slot, NativeHudPosOverride& out) {
+    if (!script_host_is_ui_visible() || !hud_slot_enabled(g_hud_pos_mask, slot)) return false;
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    for (auto it = g_host.hud_pos.rbegin(); it != g_host.hud_pos.rend(); ++it) {
+        if (it->slot == slot && it->pos.active) {
+            out = it->pos;
+            return true;
+        }
+    }
+    return false;
+}
+
+void script_host_render_hud_extensions(int slot, const UiDrawBridge& bridge) {
+    if (!script_host_hud_has_extend(slot)) return;
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    if (!g_host.L || g_host.ui_table_ref == LUA_NOREF) return;
+    DispatchDepthGuard depth_guard;
+    const size_t count = g_host.hud_extends.size();
+    for (size_t i = 0; i < count; ++i) {
+        if (hud_callback_active(g_host.hud_extends[i], slot)) {
+            invoke_hud_callback_locked(g_host.L, g_host.hud_extends, i, bridge, "extend");
+        }
+    }
+}
+
+bool script_host_render_hud_replacement(int slot, const UiDrawBridge& bridge,
+                                        uint8_t anchor, float x, float y, float width) {
+    if (!script_host_hud_has_replace(slot) || !bridge.begin_panel || !bridge.end_panel) return false;
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    if (!g_host.L || g_host.ui_table_ref == LUA_NOREF) return false;
+    DispatchDepthGuard depth_guard;
+    for (auto it = g_host.hud_pos.rbegin(); it != g_host.hud_pos.rend(); ++it) {
+        if (it->slot == slot && it->pos.active) {
+            anchor = static_cast<uint8_t>(it->pos.anchor);
+            x = it->pos.x;
+            y = it->pos.y;
+            break;
+        }
+    }
+    for (size_t i = g_host.hud_replaces.size(); i > 0; --i) {
+        const auto& callback = g_host.hud_replaces[i - 1];
+        if (!hud_callback_active(callback, slot)) continue;
+        bool open = true;
+        const bool begun = bridge.begin_panel(bridge.user, callback.draw_key.c_str(), world_hud_slot_name(slot),
+                                              x, y, width, true, anchor, &open);
+        const bool ok = !begun || invoke_hud_callback_locked(g_host.L, g_host.hud_replaces, i - 1,
+                                                             bridge, "replace");
+        bridge.end_panel(bridge.user);
+        return ok;
+    }
+    return false;
+}
+
+std::vector<MapMarkerEntry> script_host_list_map_markers() {
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    std::vector<MapMarkerEntry> markers;
+    markers.reserve(g_host.map_markers.size());
+    for (const auto& marker : g_host.map_markers) {
+        markers.push_back({marker.key, marker.label, marker.x, marker.z, marker.rgba});
+    }
+    return markers;
+}
+
+unsigned int script_host_map_marker_count() {
+    return script_host_is_ui_visible() ? g_map_marker_count.load(std::memory_order_acquire) : 0;
 }
 
 bool script_host_is_ui_visible() {

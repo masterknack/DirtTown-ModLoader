@@ -4,6 +4,25 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+## [0.8.8] - 2026-12-04
+
+### Added
+
+- **World, Camera, Map/Minimap & Native HUD Lua APIs (`world_api`, `camera_api`, `map_api`, `native_hud_api`):**
+  - `dt.world.time()`, `dt.world.weather()`, and live terrain queries via `dt.world.height_at(x, z)` during simulation ticks.
+  - `dt.camera.get()` returning `{ pos, dir, fov, yaw, pitch, roll, near, mode }`.
+  - `dt.map.current()` returning `{ id, name, resource?, bounds?, loaded }` during active gameplay (`nil` in menus, loading screens, or unsupported builds), plus reserved lifecycle events `map_loaded`, `map_unloading`, and `map_unloaded` with isolated deep-copied context tables.
+  - `dt.map.is_open()`, `dt.map.minimap_visible()`, `dt.map.bounds()`, and mod-owned map markers (`dt.map.set_marker`, `dt.map.remove_marker`, `dt.map.clear_markers`) projected onto both the minimap and full site map.
+  - Native game HUD overrides via `dt.hud.list()`, `dt.hud.set_visible()`, `dt.hud.is_visible()`, `dt.hud.set_pos()` (accepting `x`/`y` and `offset_x`/`offset_y`), `dt.hud.extend()`, `dt.hud.replace()`, and `dt.hud.clear()` across 6 verified slots (`vehicle_hud`, `mission_note`, `minimap`, `stick_card`, `brief`, `site_map`).
+- **Zero-copy native TOML patching (`toml_doc` capability):**
+  - Added `dt.on_toml(pattern, function(doc, path) ... end)` and lazy `ctx.text` + `ctx.toml` / `ctx.size` on `dt.on_resource` (`doc:get / set / mul / add / size`) operating in C++ outside the 8 MiB Lua VM heap so multi-megabyte TOML files (e.g. `sites/demo2/demo2.toml`, ~4.3 MiB) patch cleanly without raising global sandbox limits.
+  - Added actionable OOM diagnostics (resource path, byte size, 8 MiB VM limit, and `dt.on_toml` / `ctx.toml` hint) and automatic GC recovery when legacy `ctx.text` callbacks hit the VM cap.
+- **SDK docs & runnable example:** added `sdk/docs/WORLD_MAP_HUD.md`, `sdk/examples/lua_world_map_hud/`, updated `sdk/lua/dt.lua`, `sdk/docs/LUA_SCRIPTING.md`, and `sdk/DESIGN.md`.
+
+### Fixed
+
+- Allow dotted versioned mod/ZIP names (e.g. `FlowerHillMap-1.1.1`) in CLI `--enable-mod`, `--disable-mod`, `--set-order`, and `--create-profile` while still rejecting `..` and trailing dots.
+
 ## [0.8.7] - 2026-12-03
 
 ### Added

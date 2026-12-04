@@ -50,7 +50,7 @@ Copy [`../templates/mod.toml`](../templates/mod.toml) and [`../templates/init.lu
 - `dt.overlay_mode` (`"DYNAMIC" | "ARCHIVE"`) — Active launch mode.
 - `dt.mod` (`{ id: string, name: string }`) — Metadata of the currently executing mod.
 - `dt.has(capability) -> boolean` — Probe optional SDK capabilities before calling them.
-  - Available in `v0.8.7`: `"logging"`, `"resource_patch"`, `"toml_patch"`, `"storage"`, `"frame_events"`, `"in_game_ui"`, `"hud_api"`, `"tick_events"`, `"input_api"`.
+  - Available in `v0.8.8`: `"logging"`, `"resource_patch"`, `"toml_patch"`, `"toml_doc"`, `"storage"`, `"frame_events"`, `"in_game_ui"`, `"hud_api"`, `"tick_events"`, `"input_api"`, `"world_api"`, `"camera_api"`, `"map_api"`, `"native_hud_api"`.
 
 ### Logging
 
@@ -65,12 +65,26 @@ Per-mod log output is rate-limited (32-message burst, 10 messages/sec refill, 51
 ```lua
 dt.on_resource(pattern, function(ctx)
     -- ctx.path     : normalized resource path (e.g. "machines/truck.toml")
-    -- ctx.text     : current resource contents as a Lua string
+    -- ctx.text     : resource contents loaded lazily into Lua memory on access
+    -- ctx.size     : current byte size
+    -- ctx.toml     : zero-copy native TOML document handle (works on >4 MiB files)
     -- ctx.mod_id   : your mod ID
     -- ctx.mod_name : your mod folder name
-    return updated_text -- or nil to keep unchanged
+    return updated_text -- or mutate ctx.toml and return nil
 end)
 ```
+
+For large TOML files (such as `sites/demo2/demo2.toml`, ~4.3 MiB), use **`dt.on_toml`** (or `ctx.toml` inside `dt.on_resource` without reading `ctx.text`). Both edit the TOML document natively in C++ outside the 8 MiB Lua VM heap:
+
+```lua
+if dt.has("toml_doc") then
+    dt.on_toml("sites/demo2/demo2.toml", function(doc, path)
+        doc:set("minimap", true)
+    end)
+end
+```
+
+`DtTomlDoc` methods: `doc:get(key)`, `doc:set(key, value)`, `doc:mul(key, factor)`, `doc:add(key, delta)`, and `doc:size()`. Mutating methods return `doc` for chaining (`doc:set("a", 1):mul("b", 1.5)`). The handle is valid only inside its callback.
 
 `pattern` is case-insensitive and supports:
 - Exact paths: `"machines/truck.toml"`

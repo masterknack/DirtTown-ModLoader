@@ -52,5 +52,17 @@ extern const char* const kInputActiveCheckAobPattern;
 extern const char* const kInputFrameCallsiteAobPattern;
 extern const char* const kMouseGrabGateAobPattern;
 extern const char* const kMouseFocusGateAobPattern;
+extern const char* const kCameraDumpAobPattern;
+extern const char* const kHeightAtGridAobPattern;
+extern const char* const kHudMinimapAobPattern;
+extern const char* const kHudSiteMapAobPattern;
+extern const char* const kHudMissionAobPattern;
+extern const char* const kHudSeatAobPattern;
+extern const char* const kHudStickCardAobPattern;
+extern const char* const kHudBriefAobPattern;
+extern const char* const kImGuiSetNextWindowPosAobPattern;
+extern const char* const kImGuiEndAobPattern;
+extern const char* const kImGuiImageAobPattern;
+extern const char* const kImGuiAddImageAobPattern;
 
 } // namespace dt_hook

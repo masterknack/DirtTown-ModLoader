@@ -273,6 +273,32 @@ static bool read_game_bytes(void** output, std::vector<char>& bytes_out) {
     return true;
 }
 
+static void note_site_resource_from_output(const std::wstring& relative, void** output) {
+    if (relative.size() < 12) return;
+    const std::wstring lower = lower_key(relative);
+    if (!lower.starts_with(L"sites/") || !lower.ends_with(L".toml")) return;
+    if (!output || !memory_range_accessible(output, sizeof(GameByteString), false)) return;
+    auto* target = reinterpret_cast<const GameByteString*>(output);
+    GameByteString current{};
+    std::memcpy(&current, target, sizeof(current));
+    const char* const inline_pointer = target->storage.inline_data;
+    const bool is_inline = current.data == inline_pointer;
+    if (is_inline) {
+        if (current.size <= 15) {
+            world_hud_note_site_resource(relative, current.storage.inline_data, current.size);
+        }
+        return;
+    }
+    if (!current.data || current.size > current.storage.capacity ||
+        current.storage.capacity > kMaxDynamicResourceBytes) {
+        return;
+    }
+    const size_t inspect_bytes = std::min<size_t>(current.size, 8192);
+    if (inspect_bytes > 0 && memory_range_accessible(current.data, inspect_bytes, false)) {
+        world_hud_note_site_resource(relative, current.data, inspect_bytes);
+    }
+}
+
 static uintptr_t __fastcall resource_open_detour(const void* game_path, void** output) {
     uintptr_t result = g_original_resource_open(game_path, output);
     g_resource_open_calls.fetch_add(1, std::memory_order_release);
@@ -314,6 +340,9 @@ static uintptr_t __fastcall resource_open_detour(const void* game_path, void** o
                 wide_to_utf8(relative, path_utf8);
                 emit_lua_log("ERROR", "lua", "Exception applying Lua patch for " + path_utf8);
             }
+        }
+        if (archive_success) {
+            note_site_resource_from_output(relative, output);
         }
         return result;
     }
@@ -365,6 +394,9 @@ static uintptr_t __fastcall resource_open_detour(const void* game_path, void** o
                 event_bytes = 0;
             }
         }
+    }
+    if (final_success) {
+        note_site_resource_from_output(relative, output);
     }
     record_resource_open(found->second, final_success, event_result, event_source,
                          event_bytes, event_detail);

@@ -12,6 +12,8 @@ Guides, starter templates, LuaLS type definitions, examples, and architecture re
   Read [`docs/IN_GAME_UI.md`](docs/IN_GAME_UI.md).
 - **Want fixed-timestep simulation ticks and live action input (`dt.events.on_tick`, `dt.input.*`)?**
   Read [`docs/TICK_AND_INPUT.md`](docs/TICK_AND_INPUT.md).
+- **Trying the `v0.8.8-dev1` world, camera, map, or native HUD APIs?**
+  Read [`docs/WORLD_MAP_HUD.md`](docs/WORLD_MAP_HUD.md).
 - **Curious about upcoming SDK APIs (`v0.9.0`)?**
   Read [`DESIGN.md`](DESIGN.md).
 
@@ -58,6 +60,7 @@ Each release ships two SDK archives:
 - [`examples/lua_patch/`](examples/lua_patch/) — conflict-free Lua 5.4 TOML patch example *(in `SDK-Examples` ZIP)*.
 - [`examples/lua_ui_panel/`](examples/lua_ui_panel/) — live FPS telemetry HUD & interactive native UI panel example *(in `SDK-Examples` ZIP)*.
 - [`examples/lua_tick_input/`](examples/lua_tick_input/) — fixed-step simulation tick & live input monitor HUD example *(in `SDK-Examples` ZIP)*.
+- [`examples/lua_world_map_hud/`](examples/lua_world_map_hud/) — world data, map markers, and native vehicle HUD example *(in `SDK-Examples` ZIP)*.
 
 ---
 

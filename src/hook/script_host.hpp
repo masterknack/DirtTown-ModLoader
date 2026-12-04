@@ -47,6 +47,77 @@ struct UiToolbarEntry {
     bool active = false;
 };
 
+struct WorldTimeSnapshot {
+    bool valid = false;
+    int32_t tick = 0;
+    double seconds = 0.0;
+    float dt = 1.0f / 60.0f;
+};
+
+struct WorldWeatherSnapshot {
+    bool valid = false;
+    float temp_c = 0.0f;
+    float rain_mm_h = 0.0f;
+    float snow_m_h = 0.0f;
+};
+
+struct CameraSnapshot {
+    bool valid = false;
+    double eye_x = 0.0;
+    double eye_y = 0.0;
+    double eye_z = 0.0;
+    float dir_x = 0.0f;
+    float dir_y = 0.0f;
+    float dir_z = -1.0f;
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    float roll = 0.0f;
+    float fov_deg = 60.0f;
+    float z_near = 0.1f;
+    int32_t mode_code = 0; // 0=chase, 1=cab, else=free
+};
+
+struct MapBoundsSnapshot {
+    bool valid = false;
+    float min_x = 0.0f;
+    float min_z = 0.0f;
+    float max_x = 0.0f;
+    float max_z = 0.0f;
+    float size_x = 0.0f;
+    float size_z = 0.0f;
+    float cell_size = 0.0f;
+};
+
+struct MapCurrentSnapshot {
+    bool valid = false;
+    bool loaded = false;
+    std::string id;
+    std::string name;
+    std::string resource;
+    MapBoundsSnapshot bounds{};
+};
+
+enum class MapLifecycleEvent : uint8_t {
+    Loaded = 0,
+    Unloading = 1,
+    Unloaded = 2,
+};
+
+struct MapMarkerEntry {
+    std::string key;
+    std::string label;
+    float x = 0.0f;
+    float z = 0.0f;
+    uint32_t rgba = 0xFF2882E0u;
+};
+
+struct NativeHudPosOverride {
+    bool active = false;
+    UiAnchor anchor = UiAnchor::None;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
 struct UiDrawBridge {
     void* user = nullptr;
     bool (*begin_panel)(void* user, const char* id, const char* title,
@@ -95,6 +166,7 @@ ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
                                              std::vector<char>& bytes);
 void script_host_dispatch_frame(const FrameContext& frame);
 void script_host_dispatch_tick(float dt_seconds, unsigned long long tick_number);
+void script_host_dispatch_map_event(MapLifecycleEvent ev, const MapCurrentSnapshot& map_info);
 void script_host_poll_panel_hotkeys(bool game_focused, bool in_menu, bool text_input_active);
 bool script_host_trigger_hotkey_for_test(uint16_t vk, uint8_t modifiers, bool in_menu);
 void script_host_render_ui_panels(const UiDrawBridge& bridge);
@@ -116,6 +188,16 @@ unsigned int script_host_toolbar_count();
 std::vector<UiToolbarEntry> script_host_list_toolbar_items();
 bool script_host_click_toolbar_item(const std::string& key);
 std::string script_host_game_state();
+bool script_host_hud_is_visible(int slot);
+bool script_host_hud_has_replace(int slot);
+bool script_host_hud_has_extend(int slot);
+bool script_host_hud_get_pos_override(int slot, NativeHudPosOverride& out);
+void script_host_render_hud_extensions(int slot, const UiDrawBridge& bridge);
+bool script_host_render_hud_replacement(int slot, const UiDrawBridge& bridge,
+                                        uint8_t default_anchor, float default_x, float default_y,
+                                        float default_width);
+std::vector<MapMarkerEntry> script_host_list_map_markers();
+unsigned int script_host_map_marker_count();
 ScriptHostSummary script_host_summary();
 
 } // namespace dt_hook

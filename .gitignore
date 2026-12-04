@@ -10,6 +10,7 @@ dist/
 
 # Reverse-engineering notes, experiments, databases, and temporary files
 /docs/
+/reports/
 experimental/
 tools/
 *.i64

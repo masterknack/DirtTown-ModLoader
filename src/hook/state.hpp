@@ -31,7 +31,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.7"
+#define MODLOADER_VERSION "0.8.8"
 #endif
 
 namespace dt_hook {
@@ -237,6 +237,10 @@ extern std::atomic<bool> g_in_game_ui_active;
 extern std::atomic<bool> g_tick_hook_active;
 extern std::atomic<bool> g_input_api_active;
 extern std::atomic<bool> g_cursor_hook_active;
+extern std::atomic<bool> g_world_api_active;
+extern std::atomic<bool> g_camera_api_active;
+extern std::atomic<bool> g_map_api_active;
+extern std::atomic<bool> g_native_hud_api_active;
 extern std::atomic<bool> g_ui_cursor_mode;
 extern std::atomic<unsigned long long> g_mod_list_presses;
 extern int g_panel_tab;
@@ -341,11 +345,52 @@ std::vector<int> filtered_snapshot_rows(const LiveUiSnapshot& snapshot, int filt
 bool install_native_menu();
 bool install_frame_ui_hook();
 bool ui_is_imgui_capturing_input();
+bool ui_get_cursor_screen_pos(float& x_out, float& y_out);
+void* ui_get_window_draw_list();
+void ui_draw_map_marker(void* draw_list, float px, float py, uint32_t rgba, const char* label);
+void ui_run_native_hud_extend(int slot, float view_w, float view_h);
+bool ui_run_native_hud_replace(int slot, float view_w, float view_h,
+                               uint8_t default_anchor, float default_x, float default_y, float default_width);
 
 // Simulation tick & input layer hooks (sim_input_hook.cpp)
 bool install_tick_hook();
 bool install_input_hook();
 bool install_cursor_mode_hook();
 void sim_input_on_frame_begin(bool in_menu);
+
+// World, camera, map/minimap, and native HUD hooks (world_hud_hook.cpp)
+struct WorldTimeSnapshot;
+struct WorldWeatherSnapshot;
+struct CameraSnapshot;
+struct MapBoundsSnapshot;
+struct MapCurrentSnapshot;
+bool install_world_camera_hooks();
+bool install_map_and_hud_hooks();
+void world_hud_note_site_resource(const std::wstring& relative_path, const char* data, size_t size);
+void world_hud_capture_sim_snapshot(const void* sim, float sim_dt);
+void world_hud_end_sim_tick();
+void world_hud_on_frame_begin(bool in_menu, float view_w, float view_h);
+bool world_hud_get_time(WorldTimeSnapshot& out);
+bool world_hud_get_weather(WorldWeatherSnapshot& out);
+bool world_hud_get_camera(CameraSnapshot& out);
+bool world_hud_get_map_bounds(MapBoundsSnapshot& out);
+bool world_hud_get_map_current(MapCurrentSnapshot& out);
+bool world_hud_query_height_at(float x, float z, float& height_out);
+bool world_hud_is_map_open();
+bool world_hud_is_minimap_visible();
+std::vector<std::string> world_hud_list_slots();
+bool world_hud_is_known_slot(const std::string& name);
+int world_hud_slot_index(const std::string& name);
+const char* world_hud_slot_name(int index);
+bool world_hud_slot_active(int index);
+void world_hud_set_test_state(const WorldTimeSnapshot* time_snap,
+                              const WorldWeatherSnapshot* weather_snap,
+                              const CameraSnapshot* cam_snap,
+                              const MapBoundsSnapshot* bounds_snap,
+                              bool map_open, bool minimap_visible,
+                              const float* height_grid, int32_t grid_nx, int32_t grid_nz,
+                              int32_t grid_ox, int32_t grid_oz, float cell_size, float fallback_h);
+void world_hud_set_test_map(const MapCurrentSnapshot* map_snap, bool emit_lifecycle_events = true);
+void world_hud_reset_test_state();
 
 } // namespace dt_hook

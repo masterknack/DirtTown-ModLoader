@@ -199,8 +199,12 @@ def _discover_mod_entries(mods_folder):
 
 def _safe_mod_entry(root, name):
     """Locate a single mod directory or .zip archive by canonical name."""
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', name or ''):
-        raise ValueError('Mod names must start with a letter or number and contain only letters, numbers, _ or - (max 64 characters)')
+    if (
+        not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', name or '')
+        or '..' in name
+        or name.endswith('.')
+    ):
+        raise ValueError('Mod names must start with a letter or number and contain only letters, numbers, _, -, or . (no "..", max 64 characters)')
     folder = Path(root) / 'mods'
     if folder.is_symlink():
         raise ValueError('mods must not be a symlink')

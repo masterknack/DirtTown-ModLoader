@@ -82,10 +82,12 @@ void __fastcall sim_step_detour(void* sim) {
         }
         const unsigned long long tick_num =
             g_gameplay_tick_counter.fetch_add(1, std::memory_order_relaxed) + 1;
+        world_hud_capture_sim_snapshot(sim, dt);
         script_host_dispatch_tick(dt, tick_num);
     } catch (...) {
         // Keep the simulation loop resilient to any unexpected failure.
     }
+    world_hud_end_sim_tick();
     in_tick_detour = false;
 }
 

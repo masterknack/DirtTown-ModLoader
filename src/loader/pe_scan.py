@@ -142,6 +142,94 @@ MOUSE_FOCUS_GATE_AOB = (
     'E9 ?? ?? ?? ??'
 )
 
+IMGUI_RENDER_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 '
+    '48 81 EC B8 00 00 00 0F 11 B4 24 A0 00 00 00 '
+    '48 8B 1D ?? ?? ?? ?? 8B 43 04 39 43 08 74 08 E8 ?? ?? ?? ??'
+)
+
+CAMERA_DUMP_AOB = (
+    'C5 7A 10 93 ?? ?? ?? ?? '
+    '4C 8D 84 24 ?? ?? ?? ?? '
+    '48 8D 94 24 ?? ?? ?? ?? '
+    'C5 78 11 D0 '
+    'E8 ?? ?? ?? ?? '
+    'C5 7A 10 AB ?? ?? ?? ??'
+)
+
+HEIGHT_AT_GRID_AOB = (
+    'C5 FA 10 81 ?? ?? ?? ?? '
+    'C5 EA 5E D0 C5 F2 5E C8 '
+    'C4 E3 69 0A D2 09 C5 FA 2C D2 '
+    '2B 91 ?? ?? ?? ?? '
+    '41 89 D1 '
+    'C4 E3 71 0A C9 09 C5 FA 2C C1 '
+    '2B 81 ?? ?? ?? ?? '
+    '41 09 C1 78 ?? '
+    '44 8B 81 ?? ?? ?? ?? '
+    '41 39 C0 7E'
+)
+
+HUD_MINIMAP_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC D8 01 00 00 '
+    'C5 F8 11 B4 24 ?? ?? ?? ?? C5 F8 11 BC 24 ?? ?? ?? ?? '
+    'C5 78 11 84 24 ?? ?? ?? ?? C5 78 11 8C 24 ?? ?? ?? ?? '
+    'C5 78 11 94 24 ?? ?? ?? ?? C5 78 11 9C 24 ?? ?? ?? ?? '
+    'C5 78 11 A4 24 ?? ?? ?? ?? C5 78 11 AC 24 ?? ?? ?? ?? '
+    'C5 78 11 B4 24 ?? ?? ?? ?? C5 78 11 BC 24 ?? ?? ?? ?? '
+    'C5 C0 57 FF'
+)
+
+HUD_SITE_MAP_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC A8 04 00 00 '
+    'C5 F8 11 B4 24 ?? ?? ?? ?? C5 F8 11 BC 24 ?? ?? ?? ?? '
+    'C5 78 11 84 24 ?? ?? ?? ?? C5 78 11 8C 24 ?? ?? ?? ?? '
+    'C5 78 11 94 24 ?? ?? ?? ?? C5 78 11 9C 24 ?? ?? ?? ?? '
+    'C5 78 11 A4 24 ?? ?? ?? ?? C5 78 11 AC 24 ?? ?? ?? ?? '
+    'C5 78 11 B4 24 ?? ?? ?? ?? C5 78 11 BC 24 ?? ?? ?? ?? '
+    'C5 C8 57 F6'
+)
+
+HUD_MISSION_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC 98 02 00 00 '
+    'C5 F8 11 B4 24 ?? ?? ?? ?? C5 F8 11 BC 24 ?? ?? ?? ?? '
+    'C5 78 11 84 24 ?? ?? ?? ?? C5 78 11 8C 24 ?? ?? ?? ?? '
+    'C5 78 11 94 24 ?? ?? ?? ?? C5 78 11 9C 24 ?? ?? ?? ?? '
+    'C5 78 11 A4 24 ?? ?? ?? ?? C5 78 11 AC 24 ?? ?? ?? ?? '
+    'C5 78 11 B4 24 ?? ?? ?? ?? C5 78 11 BC 24 ?? ?? ?? ?? '
+    '48 8B 9C 24 ?? ?? ?? ?? 0F B6 AC 24'
+)
+
+HUD_SEAT_AOB = '41 57 41 56 55 57 56 53 48 81 EC 98 07 00 00'
+
+HUD_STICK_CARD_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC 78 02 00 00 '
+    'C5 F8 11 B4 24 ?? ?? ?? ?? C5 F8 11 BC 24 ?? ?? ?? ?? '
+    'C5 78 11 84 24 ?? ?? ?? ?? C5 78 11 8C 24 ?? ?? ?? ?? '
+    'C5 78 11 94 24 ?? ?? ?? ?? C5 78 11 9C 24 ?? ?? ?? ?? '
+    'C5 78 11 A4 24 ?? ?? ?? ?? C5 78 11 AC 24 ?? ?? ?? ?? '
+    'C5 78 11 B4 24 ?? ?? ?? ?? C5 78 11 BC 24 ?? ?? ?? ?? '
+    '89 D3'
+)
+
+HUD_BRIEF_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC 38 01 00 00 '
+    'C5 F8 11 B4 24 ?? ?? ?? ?? C5 F8 11 BC 24 ?? ?? ?? ?? '
+    'C5 78 11 84 24 ?? ?? ?? ?? C5 78 11 8C 24 ?? ?? ?? ?? '
+    'C5 78 11 94 24 ?? ?? ?? ?? C5 78 11 9C 24 ?? ?? ?? ?? '
+    'C5 78 11 A4 24 ?? ?? ?? ?? C5 78 11 AC 24 ?? ?? ?? ?? '
+    '48 89 CD'
+)
+
+IMGUI_SET_NEXT_WINDOW_POS_AOB = (
+    '48 8B 05 ?? ?? ?? ?? 48 8B 09 83 88 ?? ?? ?? ?? ?? 48 89 88 ?? ?? ?? ?? 49 8B 08'
+)
+IMGUI_END_AOB = '57 56 53 48 83 EC 30 48 8B 1D ?? ?? ?? ?? 48 63 B3'
+IMGUI_IMAGE_AOB = (
+    '41 57 41 56 55 57 56 53 48 81 EC D8 00 00 00 0F 11 B4 24 ?? ?? ?? ?? 0F 11 BC 24'
+)
+IMGUI_ADD_IMAGE_AOB = '41 56 41 55 41 54 55 57 56 53 48 83 EC 40 8B B4 24'
+
 
 def parse_aob_pattern(pattern_text: str) -> list[int | None]:
     tokens = pattern_text.split()
@@ -279,6 +367,10 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         'tick_events_supported': False,
         'input_api_supported': False,
         'cursor_mode_supported': False,
+        'world_api_supported': False,
+        'camera_api_supported': False,
+        'map_api_supported': False,
+        'native_hud_api_supported': False,
         'method': 'unsupported',
         'sha256': '',
         'resource_open_rva': None,
@@ -303,6 +395,10 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         result['tick_events_supported'] = True
         result['input_api_supported'] = True
         result['cursor_mode_supported'] = True
+        result['world_api_supported'] = True
+        result['camera_api_supported'] = True
+        result['map_api_supported'] = True
+        result['native_hud_api_supported'] = True
         result['method'] = 'verified-hash'
         result['resource_open_rva'] = VERIFIED_RESOURCE_OPEN_RVA
         result['sim_step_rva'] = VERIFIED_SIM_STEP_RVA
@@ -355,4 +451,21 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         focus_off, focus_cnt = scan_unique_aob(text_bytes, parse_aob_pattern(MOUSE_FOCUS_GATE_AOB))
         if grab_cnt == 1 and grab_off is not None and focus_cnt == 1 and focus_off is not None:
             result['cursor_mode_supported'] = True
+
+        _, render_count = scan_unique_aob(text_bytes, parse_aob_pattern(IMGUI_RENDER_AOB))
+        if result['tick_events_supported'] and render_count == 1:
+            height, _ = scan_unique_aob(text_bytes, parse_aob_pattern(HEIGHT_AT_GRID_AOB))
+            if height is not None and height + 112 <= len(text_bytes):
+                result['world_api_supported'] = (
+                    text_bytes[height + 68:height + 70] == bytes.fromhex('39 91')
+                    and text_bytes[height + 82:height + 85] == bytes.fromhex('48 8B 81')
+                    and text_bytes[height + 104:height + 108] == bytes.fromhex('C5 FA 10 81')
+                )
+
+            camera, _ = scan_unique_aob(text_bytes, parse_aob_pattern(CAMERA_DUMP_AOB))
+            if camera is not None and camera + 0x7A <= len(text_bytes):
+                yaw = struct.unpack_from('<I', text_bytes, camera + 4)[0]
+                pitch = struct.unpack_from('<I', text_bytes, camera + 37)[0]
+                result['camera_api_supported'] = yaw >= 0x20 and pitch == yaw + 4
+        # Map bounds and native ImGui drawing helpers need the verified executable hash.
     return result

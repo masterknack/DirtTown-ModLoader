@@ -73,34 +73,53 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
   - **Direct `.zip` mod loading**: players can drop mod `.zip` archives straight into `mods/` alongside folders, with Zip-Slip/symlink/zip-bomb validation and a verified runtime staging root under `modloader/.runtime/zip-mods/` (`@zip/` containment + SHA-256 verification in `dt_hook.dll`).
 
 ### Phase 5 — v0.8.8: World, Camera, Map / Minimap & Native HUD Editing
-- **Planned capabilities**: `world_api`, `camera_api`, `map_api`, `native_hud_api`.
-- **Reverse engineering targets**:
-  - World/session time, camera transform/FOV/mode (`0x00C61690`, `0x002C3270`), and retail availability of editor command dispatch (`0x0030BD30`).
-  - Map & minimap state (`player.map`, `player.minimap`, `player.grid`), terrain bounds/height query, and safe marker/waypoint rendering.
-  - Native HUD widget entry points / ImGui window targets (vehicle speed/range HUD, mission note card, minimap, etc.) with fail-closed AOB.
-- **Planned simple Lua API**:
-  - `dt.world.time()`, `dt.world.height_at(x, z)`
-  - `dt.camera.get()` (returns `{ pos, dir, fov, mode }`)
-  - `dt.map.is_open()`, `dt.map.minimap_visible()`, `dt.map.bounds()`, `dt.map.set_marker(id, { x, z, label, color })`, `dt.map.remove_marker(id)`
-  - `dt.hud.list()`, `dt.hud.set_visible(name, bool)`, `dt.hud.is_visible(name)`, `dt.hud.set_pos(name, opts)`, `dt.hud.extend(name, draw_fn)`, `dt.hud.replace(name, draw_fn)` — hide, reposition, extend, or replace native game HUD elements (e.g. `"vehicle_hud"`, `"mission_note"`, `"minimap"`) in 1 line of Lua.
+- **Development capabilities**: `toml_doc`, `world_api`, `camera_api`, `map_api`, `native_hud_api`.
+- Simulation snapshots come from the gameplay tick. Terrain reads are scoped to the live simulation thread. World time, weather, map identity/bounds, and native HUD drawing depend on a verified executable layout.
+- **Reverse engineering completed**:
+  - World/session time, weather, terrain heightmap, camera transform/FOV/mode, active site identity (`Sim + 0x3B70` correlated with `sites/<id>/<id>.toml` in `resource_open`), and native HUD / map hooks with fail-closed AOB.
+  - Confirmed `0x0030BD30` (editor command dispatcher) is reachable only from the editor loop (`0x002EE220`) and not from live gameplay (`0x00264540`); `v0.8.9` feature toggles will target verified reversible `Sim` state directly.
+  - Confirmed real networking transport exists in the binary (`SteamNetworkingSockets v012`, `SteamMatchmaking v009`, `0x005DF6E0`, `data/net.toml`); discovery-only in `v0.8.8` (no `dt.net.*` or physics-sync claims).
+- **Implemented Lua API (`v0.8.8-dev2`)**:
+  - `dt.on_toml(pattern, function(doc, path) ... end)` and lazy `ctx.text` + `ctx.toml` / `ctx.size` on `dt.on_resource` — zero-copy native TOML patching outside the 8 MiB Lua VM heap (handles >4 MiB site files cleanly) plus actionable OOM diagnostics.
+  - `dt.world.time()`, `dt.world.weather()`, `dt.world.height_at(x, z)`
+  - `dt.camera.get()` (returns `{ pos, dir, fov, yaw, pitch, roll, near, mode }`)
+  - `dt.map.current()` (`{ id, name, resource?, bounds?, loaded }` or `nil`), `dt.map.is_open()`, `dt.map.minimap_visible()`, `dt.map.bounds()`, `dt.map.set_marker(id, { x, z, label, color })`, `dt.map.remove_marker(id)`, `dt.map.clear_markers()`, plus reserved lifecycle events `map_loaded`, `map_unloading`, `map_unloaded`.
+  - `dt.hud.list()`, `dt.hud.set_visible(name, bool)`, `dt.hud.is_visible(name)`, `dt.hud.set_pos(name, opts)`, `dt.hud.extend(name, draw_fn)`, `dt.hud.replace(name, draw_fn)`, `dt.hud.clear(name?)`.
+- See the [API guide](docs/WORLD_MAP_HUD.md) and [example mod](examples/lua_world_map_hud/) for contracts and gameplay entry points.
 
 ### Phase 6 — v0.8.9: Vehicles & Jolt Physics SDK
-- **Planned capabilities**: `vehicle_api`.
+- **Planned capabilities**: `vehicle_api`; read-only `entity_api` only if a shared registry and lifecycle are verified.
 - **Reverse engineering targets**:
   - Machine class registry (`0x00A3AC50`) and safe `spawn` pipeline (`0x00A77150`) with lifecycle validation and rollback.
-  - Safe read/write wrappers for active Jolt `VehicleController`, `Engine`, `Transmission`, speed, position, and attachments.
+  - Safe read/write wrappers for active Jolt `VehicleController`, `Engine`, `Transmission`, speed, position, and attachments; confirm ownership, thread affinity, stale-handle behavior, and cleanup on despawn/map change.
 - **Planned simple Lua API**:
   - `dt.vehicle.list()` — active machines (`{ id, class, pos, speed, ... }`)
   - `dt.vehicle.active()` — player's current vehicle telemetry and safe runtime parameter tuning
-  - `dt.vehicle.spawn(class_name, pos)` — validated spawn on the safe simulation thread point
+  - `dt.vehicle.get(id)`, `dt.vehicle.set(id, property, value)`, and `dt.vehicle.spawn(class_name, pos)` — only RE-confirmed operations, validated on the safe simulation thread point; no raw engine pointers in Lua.
+- Add `dt.game.features()/feature(id)/set_feature_enabled(id, enabled, scope)` only for an explicit allowlist of reversible game mechanics. Default to session scope and restore prior state on mod unload. Keep campaign/progression unlocks and achievements separate; do not expose arbitrary dispatcher commands.
 
-### Phase 7 — v0.9.0: Contract Freeze & Full Modding SDK Release
-- Freeze versioned API contract across all capabilities (`logging` through `vehicle_api`).
+### Phase 7 — v0.8.10: Additive Content Vertical Slice
+- Verify whether the game registries support adding a new entry. Ship one end-to-end addon content type only if a real extensible registry is confirmed; otherwise record the blocker and mark the capability deferred.
+- Connect ZIP addon install, manifest/ID/dependency/conflict validation, registration, in-game discoverability/use, and safe disable/removal. Test rollback and save compatibility. This is a bounded vertical slice, not a promise of arbitrary new machines or assets.
+
+### Phase 8 — v0.8.11: Network API MVP (Gated on Game Support)
+- Confirm transport, session lifecycle, peer identity/roles, host authority, protocol compatibility, and supported message path before designing `dt.net.*`.
+- If supported, expose bounded, validated mod messages and session/peer lifecycle through Lua; gameplay mutations remain host-authoritative and allowlisted.
+- Verify with a real host and client. If the game has no safe transport integration point, mark `net_api` unsupported/deferred; do not imply physics or object replication.
+
+### Phase 9 — v0.8.12: SDK Stabilization & API Freeze Preparation
+- Reconcile runtime capabilities, `dt.has(...)`, LuaLS stubs, docs, and examples; define errors, lifecycle, thread rules, permissions, and compatibility for each API.
+- Verify unload/rollback, map transitions, malformed inputs, unknown builds, VM memory limits, and end-to-end examples. Freeze the contract only for implemented and verified capabilities.
+
+### Phase 10 — v0.9.0: Contract Freeze & Full Modding SDK Release
+- Freeze the versioned API contract after v0.8.12 stabilization. Mark unimplemented capabilities explicitly unsupported/deferred; API freeze does not imply feature readiness.
+- Include map context, verified vehicle/entity APIs, reversible allowlisted feature toggles, and the additive-content vertical slice only to the extent they pass their acceptance criteria.
+- Include `dt.net.*` only if transport and host/client behavior pass the gated E2E test; otherwise document it as unsupported/deferred and make no synchronization claims.
 - Ship beginner-friendly "5-minute quickstart" docs, 10-line starter recipes, multi-mod examples (headless logic + HUD/Toolbar via `dt.storage` and `dt.events.emit`), complete LuaLS stubs, and E2E verification across `DirtTown-ModLoader-v0.9.0-win64.zip`, `DirtTown-ModLoader-SDK-v0.9.0.zip`, and `DirtTown-ModLoader-SDK-Examples-v0.9.0.zip`.
 
 ### Post-0.9.0 (`v0.9.x` / `v1.0+`): Native Plugin SDK & Long-Term Extensions
 - **Native C/C++ Plugin DLLs (`v0.9.x`, opt-in)**: once the `v0.9.0` API surface stabilizes, expose a versioned C ABI header (`dt_plugin_api.h` — `dt_plugin_init(const DtPluginApiV1*)` / `dt_plugin_shutdown()`) so advanced mods can load external `.dll` plugins (`mods/<ModName>/plugins/*.dll`) for CPU-heavy work or hardware/network integrations. Disabled by default (`allow_native_plugins = false` in `modloader/config.toml`), flagged clearly as `[NATIVE DLL]` in CLI and **MODS**, SHA-256 verified, and wrapped in SEH fault isolation.
-- **Long-term ideas (tracked in Trello *Ideas*)**: additive content addons beyond file overrides, offline `.save` inspection CLI, and ongoing AOB/IAT maintenance for future game patches and full release.
+- **Long-term ideas (tracked in Trello *Ideas*)**: generalized content/addon support beyond the v0.8.10 slice, offline `.save` inspection CLI, and ongoing AOB/IAT maintenance for future game patches and full release.
 
 ---
 
@@ -117,8 +136,9 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 | `input_api` | `v0.8.6` | `dt.input.is_down / just_pressed / axis / is_captured` and standalone `on_hotkey` |
 | `storage` | `v0.8.7` | Sandboxed per-mod JSON persistence (`dt.storage.get / set`) |
 | `hud_api` | `v0.8.7` | Anchored HUD helpers, `dt.notify(...)` toasts, and opt-in Mod Toolbar |
-| `world_api` | `v0.8.8` (planned) | World time and terrain queries (`dt.world.*`) |
-| `camera_api` | `v0.8.8` (planned) | Camera transform, FOV, and mode queries (`dt.camera.*`) |
-| `map_api` | `v0.8.8` (planned) | Map/minimap state, bounds, and custom mod markers (`dt.map.*`) |
-| `native_hud_api` | `v0.8.8` (planned) | Hide, reposition, extend, or replace native game HUD elements (`dt.hud.*`) |
+| `world_api` | `v0.8.8-dev1` | World time, weather, terrain queries (`dt.world.*`), and active map identity (`dt.map.current()`) |
+| `camera_api` | `v0.8.8-dev1` | Camera transform, FOV, and mode queries (`dt.camera.*`) |
+| `map_api` | `v0.8.8-dev1` | Map/minimap state, bounds, and custom mod markers (`dt.map.*`) |
+| `native_hud_api` | `v0.8.8-dev1` | Hide, reposition, extend, or replace native game HUD elements (`dt.hud.*`) |
+| `toml_doc` | `v0.8.8-dev2` | Zero-copy native TOML patching (`dt.on_toml` / `ctx.toml`) outside the 8 MiB Lua VM heap |
 | `vehicle_api` | `v0.8.9` (planned) | Runtime vehicle inspection, tuning, and safe spawning (`dt.vehicle.*`) |

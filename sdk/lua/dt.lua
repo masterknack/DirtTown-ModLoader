@@ -6,9 +6,44 @@
 ---@field id string Mod identifier from mod.toml (or folder name)
 ---@field name string Mod folder name
 
+---@class DtTomlDoc
+---Zero-copy native TOML document handle allocated outside the 8 MiB Lua VM heap.
+---Valid only during the `dt.on_toml` or `dt.on_resource` callback that received it.
+local dt_toml_doc = {}
+
+---Read a scalar value (number, boolean, string) or flat array from the native TOML document.
+---@param key string Top-level key ("minimap") or dotted section key ("drive.max_speed")
+---@return number|boolean|string|(number|boolean|string)[]|nil
+function dt_toml_doc:get(key) end
+
+---Set `key` to `value` in-place (preserving comments and formatting; inserts key/section if missing).
+---Returns `self` for method chaining.
+---@param key string
+---@param value number|boolean|string|(number|boolean|string)[]
+---@return DtTomlDoc self
+function dt_toml_doc:set(key, value) end
+
+---Multiply an existing numeric TOML value in-place by `factor`. Returns `self`.
+---@param key string
+---@param factor number
+---@return DtTomlDoc self
+function dt_toml_doc:mul(key, factor) end
+
+---Add `delta` to an existing numeric TOML value in-place. Returns `self`.
+---@param key string
+---@param delta number
+---@return DtTomlDoc self
+function dt_toml_doc:add(key, delta) end
+
+---Return the current byte size of the native TOML document.
+---@return integer bytes
+function dt_toml_doc:size() end
+
 ---@class DtResourceContext
 ---@field path string Normalized resource path inside data.pack (e.g. "machines/truck.toml")
----@field text string Current resource text/bytes before this script runs
+---@field text string Current resource text/bytes (loaded lazily into Lua memory on access; for >4 MiB TOML use `ctx.toml` or `dt.on_toml`)
+---@field size integer Current resource size in bytes
+---@field toml DtTomlDoc Zero-copy native TOML document handle (works on multi-megabyte TOML without using Lua VM heap)
 ---@field mod_id string ID of the mod owning this callback
 ---@field mod_name string Folder name of the mod owning this callback
 
@@ -16,7 +51,7 @@
 ---@alias DtUiScope "gameplay"|"menu"|"loading"|"all"
 ---@alias DtUiAnchor "top_left"|"top_center"|"top_right"|"bottom_left"|"bottom_center"|"bottom_right"|"tl"|"tc"|"tr"|"bl"|"bc"|"br"
 ---@alias DtNotifyKind "info"|"ok"|"warn"|"error"
----@alias DtLifecycleEvent "loading_enter"|"loading_exit"|"menu_enter"|"game_enter"|"pause_enter"|"pause_exit"|"state_change"|"focus_lost"|"focus_gained"
+---@alias DtLifecycleEvent "loading_enter"|"loading_exit"|"menu_enter"|"game_enter"|"pause_enter"|"pause_exit"|"state_change"|"focus_lost"|"focus_gained"|"map_loaded"|"map_unloading"|"map_unloaded"
 
 ---@class DtFrameContext
 ---@field dt number Seconds since the previous frame (ImGuiIO::DeltaTime)
@@ -157,7 +192,7 @@ function dt_events.on_frame(callback) end
 function dt_events.on_tick(callback) end
 
 ---Subscribe to a game lifecycle event or custom mod event:
----Built-in lifecycle events: `"loading_enter"`, `"loading_exit"`, `"menu_enter"`, `"game_enter"`, `"pause_enter"`, `"pause_exit"`, `"state_change"` (`fn(new_state, prev_state)`), `"focus_lost"`, `"focus_gained"`.
+---Built-in lifecycle events: `"loading_enter"`, `"loading_exit"`, `"menu_enter"`, `"game_enter"`, `"pause_enter"`, `"pause_exit"`, `"state_change"` (`fn(new_state, prev_state)`), `"focus_lost"`, `"focus_gained"`, `"map_loaded"` (`fn(map)`), `"map_unloading"` (`fn(map)`), `"map_unloaded"` (`fn(map)`).
 ---Custom events: any 1..64 char name matching `[A-Za-z0-9_.:-]` (e.g. `"economy:payout"`), emitted via `dt.events.emit(name, payload)`.
 ---Returns a handle ID that can be passed to `dt.events.off(id)`.
 ---@param event DtLifecycleEvent|string
@@ -346,6 +381,145 @@ function dt_storage.clear() end
 ---@return boolean ok
 function dt_storage.save() end
 
+---@class DtVec3
+---@field x number
+---@field y number
+---@field z number
+
+---@class DtWorldTime
+---@field tick integer
+---@field seconds number
+---@field dt number
+
+---@class DtWeather
+---@field temp_c number
+---@field rain_mm_h number
+---@field snow_m_h number
+---@field raining boolean
+---@field snowing boolean
+
+---@class DtWorldApi
+local dt_world = {}
+
+---@return DtWorldTime?
+function dt_world.time() end
+
+---@param x number World x in meters
+---@param z number World z in meters
+---@return number? height Terrain elevation in meters during a gameplay tick callback
+function dt_world.height_at(x, z) end
+
+---@return DtWeather?
+function dt_world.weather() end
+
+---@class DtCameraSnapshot
+---@field pos DtVec3 Camera position in meters
+---@field dir DtVec3 Unit forward vector
+---@field fov number Field of view in degrees
+---@field yaw number Radians
+---@field pitch number Radians
+---@field roll number Radians
+---@field near number Near plane distance
+---@field mode "chase"|"cab"|"free"|"unknown"
+
+---@class DtCameraApi
+local dt_camera = {}
+
+---@return DtCameraSnapshot?
+function dt_camera.get() end
+
+---@class DtMapBounds
+---@field min_x number
+---@field min_z number
+---@field max_x number
+---@field max_z number
+---@field size_x number
+---@field size_z number
+---@field cell_size number
+
+---@class DtMapInfo
+---@field id string Stable site/map identifier (e.g. "demo2")
+---@field name string Display name from the site TOML (e.g. "Flower Hill")
+---@field resource? string Normalized resource path when loaded from data.pack (e.g. "sites/demo2/demo2.toml")
+---@field loaded boolean True while the map is loaded in active gameplay; false in unloading/unloaded events
+---@field bounds? DtMapBounds Active map bounds in world meters when available
+
+---@class DtMapMarker
+---@field x number World x in meters
+---@field z number World z in meters
+---@field label? string
+---@field color? DtUiColor
+
+---@class DtMapApi
+local dt_map = {}
+
+---@return boolean
+function dt_map.is_open() end
+
+---@return boolean
+function dt_map.minimap_visible() end
+
+---@return DtMapBounds?
+function dt_map.bounds() end
+
+---Return metadata for the active loaded map, or `nil` in menus, loading screens, or unsupported builds.
+---@return DtMapInfo?
+function dt_map.current() end
+
+---@param id string 1–64 ASCII letters, digits, or characters in `_.:-`
+---@param marker DtMapMarker
+---@return boolean registered
+function dt_map.set_marker(id, marker) end
+
+---@param id string
+---@return boolean removed
+function dt_map.remove_marker(id) end
+
+---@return integer removed
+function dt_map.clear_markers() end
+
+---@alias DtNativeHudSlot "vehicle_hud"|"mission_note"|"minimap"|"stick_card"|"brief"|"site_map"
+
+---@class DtNativeHudPosition
+---@field anchor? DtUiAnchor
+---@field x? number Horizontal offset from the anchor (alias: `offset_x`)
+---@field y? number Vertical offset from the anchor (alias: `offset_y`)
+---@field offset_x? number Alias for `x` (matches `dt.ui.panel` options)
+---@field offset_y? number Alias for `y` (matches `dt.ui.panel` options)
+
+---@class DtNativeHudApi
+local dt_hud = {}
+
+---@return DtNativeHudSlot[]
+function dt_hud.list() end
+
+---@param name DtNativeHudSlot
+---@param visible boolean
+---@return boolean applied
+function dt_hud.set_visible(name, visible) end
+
+---@param name DtNativeHudSlot
+---@return boolean visible
+function dt_hud.is_visible(name) end
+
+---@param name DtNativeHudSlot
+---@param position? DtNativeHudPosition Pass nil to release this mod's position override
+---@return boolean applied
+function dt_hud.set_pos(name, position) end
+
+---@param name DtNativeHudSlot
+---@param draw fun(ui: DtUiDrawContext)
+---@return integer? handle Remove the callback with dt.events.off(handle)
+function dt_hud.extend(name, draw) end
+
+---@param name DtNativeHudSlot
+---@param draw? fun(ui: DtUiDrawContext) Pass nil to release this mod's replacement
+---@return integer|boolean|nil handle_or_cleared
+function dt_hud.replace(name, draw) end
+
+---@param name? DtNativeHudSlot Defaults to all slots owned by this mod
+function dt_hud.clear(name) end
+
 ---@class DtApi
 ---@field api_version string ModLoader script API version (e.g. "0.8.7")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
@@ -356,10 +530,14 @@ function dt_storage.save() end
 ---@field time DtTimeApi Session and simulation elapsed clocks
 ---@field input DtInputApi Safe gameplay action/axis queries and standalone hotkeys
 ---@field ui DtUiApi Native in-game Dear ImGui panel, HUD, toast, and toolbar API
+---@field world DtWorldApi Simulation time, terrain, and weather
+---@field camera DtCameraApi Camera pose and optics
+---@field map DtMapApi Map and minimap state and markers
+---@field hud DtNativeHudApi Native game HUD overrides
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"vehicle_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|string
 ---@return boolean
 function dt.has(capability) end
 
@@ -385,7 +563,14 @@ function dt.error(message) end
 
 ---Register a resource patch callback invoked when the game opens a matching resource in Dynamic Overlay mode.
 ---`pattern` may be an exact path ("machines/truck.toml") or wildcard ("machines/*.toml").
----Return a string to replace the resource contents, or return nil to leave it unchanged.
+---Return a string to replace the resource contents, mutate `ctx.toml` in-place, or return nil to leave it unchanged.
 ---@param pattern string
 ---@param callback fun(ctx: DtResourceContext): string|nil
 function dt.on_resource(pattern, callback) end
+
+---Register a zero-copy native TOML patch callback invoked when the game opens a matching resource in Dynamic Overlay mode.
+---Ideal for large TOML files (>4 MiB such as `sites/demo2/demo2.toml`) because edits happen outside the 8 MiB Lua VM heap.
+---Requires capability `"toml_doc"`.
+---@param pattern string
+---@param callback fun(doc: DtTomlDoc, path: string)
+function dt.on_toml(pattern, callback) end

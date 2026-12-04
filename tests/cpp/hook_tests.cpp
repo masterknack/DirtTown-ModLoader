@@ -1167,6 +1167,262 @@ int main() {
     if (!script_host_set_panel_open_by_key("auto-mod:auto_open", false)) return 165;
     if (g_ui_cursor_mode.load(std::memory_order_acquire)) return 166;
 
+    script_host_shutdown();
+    const WorldTimeSnapshot world_time{true, 120, 2.0, 1.0f / 60.0f};
+    const WorldWeatherSnapshot weather{true, 14.5f, 4.0f, 0.0f};
+    CameraSnapshot camera{};
+    camera.valid = true;
+    camera.mode_code = 1;
+    camera.eye_x = 6.0;
+    const MapBoundsSnapshot bounds{true, -4.0f, -2.0f, 0.0f, 2.0f, 4.0f, 4.0f, 2.0f};
+    const float height_grid[]{8.0f, 9.0f, 10.0f, 11.0f};
+    world_hud_set_test_state(&world_time, &weather, &camera, &bounds, true, true,
+                            height_grid, 2, 2, -2, -1, 2.0f, -3.0f);
+    g_world_api_active.store(true);
+    g_camera_api_active.store(true);
+    g_map_api_active.store(true);
+    g_native_hud_api_active.store(true);
+    const std::string world_hud_lua = R"LUA(
+        assert(dt.has("world_api") and dt.has("camera_api") and dt.has("map_api") and dt.has("native_hud_api"))
+        assert(dt.world.time().tick == 120 and dt.world.time().seconds == 2)
+        assert(dt.world.weather().raining and not dt.world.weather().snowing)
+        assert(dt.world.height_at(-3, -1) == 8 and dt.world.height_at(-1, 1) == 11)
+        assert(dt.world.height_at(-4.01, -1) == -3 and dt.world.height_at(1e30, 0) == -3)
+        assert(dt.camera.get().pos.x == 6 and dt.camera.get().mode == "cab")
+        assert(dt.map.is_open() and dt.map.minimap_visible() and dt.map.bounds().min_x == -4)
+        assert(dt.map.set_marker("same-id", { x = -2, z = 0, label = "First" }))
+        assert(dt.map.set_marker("same-id", { x = -1, z = 1, label = "Updated" }))
+        assert(not pcall(dt.map.set_marker, "bad", { x = 1e100, z = 0 }))
+        assert(#dt.hud.list() == 6)
+        assert(dt.hud.set_pos("vehicle_hud", { anchor = "top_right", x = -16, y = 20 }))
+        assert(not pcall(dt.hud.set_pos, "vehicle_hud", { anchor = "invalid" }))
+        assert(dt.hud.set_visible("mission_note", false) and not dt.hud.is_visible("mission_note"))
+        local extension
+        extension = dt.hud.extend("vehicle_hud", function(ui)
+            ui.text("extension")
+            assert(dt.events.off(extension))
+        end)
+        assert(dt.hud.replace("vehicle_hud", function(ui) ui.text("replacement") end))
+        assert(not pcall(dt.hud.replace, "vehicle_hud", false))
+        assert(dt.hud.replace("stick_card", function() error("broken HUD callback") end))
+    )LUA";
+    if (!script_host_load_source(L"world-test", L"WorldTest", L"WorldTest/scripts/a.lua", world_hud_lua, lua_err)) return 167;
+    const std::string second_marker_lua = R"LUA(
+        assert(not dt.map.remove_marker("same-id"))
+        assert(dt.map.set_marker("same-id", { x = 0, z = 0 }))
+        assert(dt.map.clear_markers() == 1)
+    )LUA";
+    if (!script_host_load_source(L"other-test", L"OtherTest", L"OtherTest/scripts/a.lua", second_marker_lua, lua_err)) return 168;
+    auto markers = script_host_list_map_markers();
+    if (markers.size() != 1 || markers.front().label != "Updated" || markers.front().x != -1) return 169;
+    const int vehicle_slot = world_hud_slot_index("vehicle_hud");
+    const int mission_slot = world_hud_slot_index("mission_note");
+    const int stick_slot = world_hud_slot_index("stick_card");
+    if (script_host_hud_is_visible(mission_slot)) return 170;
+    anchor_probe.text.clear();
+    script_host_render_hud_extensions(vehicle_slot, anchor_bridge);
+    if (anchor_probe.text != "extension" || script_host_hud_has_extend(vehicle_slot)) return 171;
+    if (!script_host_render_hud_replacement(vehicle_slot, anchor_bridge, 0, 0, 0, 240) ||
+        anchor_probe.text != "replacement" || anchor_probe.anchor != static_cast<uint8_t>(UiAnchor::TopRight) ||
+        anchor_probe.x != -16 || anchor_probe.y != 20) return 172;
+    for (int i = 0; i < 3; ++i) {
+        if (script_host_render_hud_replacement(stick_slot, anchor_bridge, 0, 0, 0, 240)) return 173;
+    }
+    if (script_host_hud_has_replace(stick_slot)) return 174;
+    // Regression: offset_x / offset_y aliases in dt.hud.set_pos, collapsed begin_panel not falling back,
+    // and dt.hud.is_visible reflecting global Ctrl+F11 visibility toggle.
+    const std::string hud_regress_lua = R"LUA(
+        assert(dt.hud.set_pos("vehicle_hud", { anchor = "bottom_right", offset_x = -24, offset_y = -12 }))
+        assert(not dt.hud.is_visible("mission_note"))
+    )LUA";
+    if (!script_host_load_source(L"world-test", L"WorldTest", L"WorldTest/scripts/b.lua", hud_regress_lua, lua_err)) return 177;
+    if (!script_host_render_hud_replacement(vehicle_slot, anchor_bridge, 0, 0, 0, 240) ||
+        anchor_probe.anchor != static_cast<uint8_t>(UiAnchor::BottomRight) ||
+        anchor_probe.x != -24 || anchor_probe.y != -12) return 178;
+    UiDrawBridge collapsed_bridge = anchor_bridge;
+    collapsed_bridge.begin_panel = [](void*, const char*, const char*, float, float, float, bool, uint8_t, bool*) -> bool {
+        return false;
+    };
+    if (!script_host_render_hud_replacement(vehicle_slot, collapsed_bridge, 0, 0, 0, 240)) return 179;
+    script_host_set_ui_visible(false);
+    if (!script_host_hud_is_visible(mission_slot) || script_host_map_marker_count() != 0) return 175;
+    const std::string hud_ctrl_f11_lua = R"LUA(
+        assert(dt.hud.is_visible("mission_note"))
+    )LUA";
+    if (!script_host_load_source(L"world-test", L"WorldTest", L"WorldTest/scripts/c.lua", hud_ctrl_f11_lua, lua_err)) return 180;
+    script_host_shutdown();
+    if (script_host_map_marker_count() != 0 || !script_host_hud_is_visible(mission_slot) ||
+        script_host_hud_has_replace(vehicle_slot)) return 176;
+    world_hud_reset_test_state();
+    g_world_api_active.store(false);
+    g_camera_api_active.store(false);
+    g_map_api_active.store(false);
+    g_native_hud_api_active.store(false);
+
+    // v0.8.8-dev2 regression: >4.5 MiB TOML zero-copy patching (dt.on_toml + ctx.toml)
+    // without raising the 8 MiB Lua VM cap, plus actionable OOM diagnostics & VM recovery.
+    script_host_shutdown();
+    {
+        std::string large_toml = "name = \"Flower Hill\"\n# preserve this comment\n[build]\ncost = 100\n\n[[ops]]\n";
+        const std::string filler_line = "data = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n";
+        large_toml.reserve(4700000);
+        while (large_toml.size() < 4600000) {
+            large_toml += filler_line;
+        }
+        large_toml += "# tail sentinel marker\n";
+
+        const std::string on_toml_lua = R"LUA(
+            assert(dt.has("toml_doc"))
+            local leaked_doc = nil
+            dt.on_toml("sites/demo2/demo2.toml", function(doc, path)
+                assert(path == "sites/demo2/demo2.toml")
+                assert(doc:get("name") == "Flower Hill")
+                assert(doc:get("minimap") == nil)
+                assert(doc:size() > 4500000)
+                doc:set("minimap", true):mul("build.cost", 1.5)
+                assert(doc:get("minimap") == true)
+                assert(doc:get("build.cost") == 150)
+                leaked_doc = doc
+            end)
+            dt.events.on("check_leaked_doc", function()
+                assert(leaked_doc ~= nil)
+                local ok = pcall(function() return leaked_doc:get("name") end)
+                assert(not ok, "expired TomlDoc handle must fail closed outside callback")
+            end)
+        )LUA";
+        if (!script_host_load_source(L"large-toml", L"LargeToml", L"LargeToml/scripts/init.lua", on_toml_lua, lua_err)) return 181;
+
+        std::vector<char> large_bytes(large_toml.begin(), large_toml.end());
+        const ScriptTransformResult res_native = apply_resource_scripts(L"sites/demo2/demo2.toml", large_bytes);
+        if (!res_native.modified || res_native.hooks_modified != 1 || !res_native.error.empty()) return 182;
+        const std::string patched_str(large_bytes.begin(), large_bytes.end());
+        const size_t minimap_pos = patched_str.find("minimap = true");
+        const size_t build_pos = patched_str.find("[build]");
+        if (minimap_pos == std::string::npos || build_pos == std::string::npos || minimap_pos > build_pos) return 183;
+        if (patched_str.find("# preserve this comment") == std::string::npos) return 184;
+        if (patched_str.find("cost = 150") == std::string::npos) return 185;
+        if (patched_str.find("# tail sentinel marker") == std::string::npos) return 186;
+        if (patched_str.size() <= 4600000) return 187;
+
+        // Verify expired TomlDoc userdata fails closed outside the callback.
+        const std::string emit_check_lua = R"LUA(assert(dt.events.emit("check_leaked_doc") == 1))LUA";
+        if (!script_host_load_source(L"large-toml-check", L"LargeTomlCheck", L"LargeTomlCheck/scripts/init.lua", emit_check_lua, lua_err)) return 188;
+
+        // Verify dt.on_resource + ctx.toml works on >4.5 MiB without copying ctx.text into Lua heap.
+        script_host_shutdown();
+        const std::string ctx_toml_lua = R"LUA(
+            dt.on_resource("sites/demo2/demo2.toml", function(ctx)
+                assert(ctx.size > 4500000)
+                ctx.toml:set("minimap", true)
+            end)
+        )LUA";
+        if (!script_host_load_source(L"ctx-toml", L"CtxToml", L"CtxToml/scripts/init.lua", ctx_toml_lua, lua_err)) return 189;
+        std::vector<char> ctx_bytes(large_toml.begin(), large_toml.end());
+        const ScriptTransformResult res_ctx = apply_resource_scripts(L"sites/demo2/demo2.toml", ctx_bytes);
+        if (!res_ctx.modified || !res_ctx.error.empty()) return 190;
+        const std::string ctx_patched(ctx_bytes.begin(), ctx_bytes.end());
+        if (ctx_patched.find("minimap = true") == std::string::npos ||
+            ctx_patched.find("# tail sentinel marker") == std::string::npos) return 191;
+
+        // Verify legacy ctx.text + dt.toml.set on >4.5 MiB fails cleanly under the 8 MiB cap
+        // with actionable diagnostics and leaves the Lua VM healthy for subsequent hooks.
+        script_host_shutdown();
+        const std::string oom_lua = R"LUA(
+            dt.on_resource("sites/demo2/demo2.toml", function(ctx)
+                return dt.toml.set(ctx.text, "minimap", true)
+            end)
+            dt.on_resource("small.toml", function(ctx)
+                return dt.toml.set(ctx.text, "ok", true)
+            end)
+        )LUA";
+        if (!script_host_load_source(L"oom-mod", L"OomMod", L"OomMod/scripts/init.lua", oom_lua, lua_err)) return 192;
+        std::vector<char> oom_bytes(large_toml.begin(), large_toml.end());
+        const ScriptTransformResult res_oom = apply_resource_scripts(L"sites/demo2/demo2.toml", oom_bytes);
+        if (res_oom.modified || res_oom.error.empty()) return 193;
+        if (res_oom.error.find("not enough memory") == std::string::npos ||
+            res_oom.error.find("8 MiB") == std::string::npos ||
+            res_oom.error.find("dt.on_toml") == std::string::npos) return 194;
+        // Ensure original bytes remained untouched on OOM.
+        if (oom_bytes.size() != large_toml.size()) return 195;
+        // Subsequent small resource patch must still succeed after GC recovery.
+        const std::string small_src = "ok = false\n";
+        std::vector<char> small_bytes(small_src.begin(), small_src.end());
+        const ScriptTransformResult res_small = apply_resource_scripts(L"small.toml", small_bytes);
+        if (!res_small.modified || !res_small.error.empty() ||
+            std::string(small_bytes.begin(), small_bytes.end()).find("ok = true") == std::string::npos) return 196;
+    }
+
+    // v0.8.8-dev2 regression: dt.map.current() and map_loaded / map_unloading / map_unloaded lifecycle.
+    script_host_shutdown();
+    world_hud_reset_test_state();
+    {
+        const std::string map_lifecycle_lua = R"LUA(
+            assert(dt.map.current() == nil)
+            assert(not pcall(dt.events.emit, "map_loaded"))
+            assert(not pcall(dt.events.emit, "map_unloading"))
+            assert(not pcall(dt.events.emit, "map_unloaded"))
+
+            local log = {}
+            dt.events.on("map_loaded", function(m)
+                log[#log + 1] = "loaded:" .. m.id .. ":" .. m.name .. ":" .. tostring(m.loaded) .. ":" .. tostring(m.resource)
+                local cur = dt.map.current()
+                assert(cur ~= nil and cur.id == m.id and cur.name == m.name and cur.loaded == true)
+                assert(cur.bounds ~= nil and cur.bounds.min_x == -4)
+            end)
+            dt.events.on("map_unloading", function(m)
+                log[#log + 1] = "unloading:" .. m.id .. ":" .. tostring(m.loaded)
+            end)
+            dt.events.on("map_unloaded", function(m)
+                log[#log + 1] = "unloaded:" .. m.id .. ":" .. tostring(m.loaded)
+            end)
+            dt.events.on("verify_map_log", function(expected)
+                assert(#log == #expected, "log length mismatch: " .. tostring(#log) .. " vs " .. tostring(#expected))
+                for i = 1, #expected do
+                    assert(log[i] == expected[i], "mismatch at " .. i .. ": " .. tostring(log[i]) .. " vs " .. tostring(expected[i]))
+                end
+            end)
+            dt.events.on("verify_map_nil", function()
+                assert(dt.map.current() == nil, "expected dt.map.current() == nil outside active world")
+            end)
+        )LUA";
+        if (!script_host_load_source(L"map-life", L"MapLife", L"MapLife/scripts/init.lua", map_lifecycle_lua, lua_err)) return 197;
+
+        MapCurrentSnapshot map_a{};
+        map_a.valid = true;
+        map_a.loaded = true;
+        map_a.id = "demo2";
+        map_a.name = "Flower Hill";
+        map_a.resource = "sites/demo2/demo2.toml";
+        map_a.bounds = MapBoundsSnapshot{true, -4.0f, -2.0f, 4.0f, 6.0f, 8.0f, 8.0f, 1.0f};
+        world_hud_set_test_map(&map_a, true);
+
+        MapCurrentSnapshot map_b{};
+        map_b.valid = true;
+        map_b.loaded = true;
+        map_b.id = "crossroads";
+        map_b.name = "Crossroads";
+        map_b.resource = "sites/crossroads/crossroads.toml";
+        map_b.bounds = MapBoundsSnapshot{true, -4.0f, -2.0f, 10.0f, 10.0f, 14.0f, 12.0f, 1.0f};
+        world_hud_set_test_map(&map_b, true);
+
+        // Return to menu -> unloads Crossroads, dt.map.current() becomes nil.
+        world_hud_set_test_map(nullptr, true);
+
+        const std::string verify_lua = R"LUA(
+            assert(dt.events.emit("verify_map_nil") == 1)
+            assert(dt.events.emit("verify_map_log", {
+                "loaded:demo2:Flower Hill:true:sites/demo2/demo2.toml",
+                "unloading:demo2:false",
+                "unloaded:demo2:false",
+                "loaded:crossroads:Crossroads:true:sites/crossroads/crossroads.toml",
+                "unloading:crossroads:false",
+                "unloaded:crossroads:false",
+            }) == 1)
+        )LUA";
+        if (!script_host_load_source(L"map-life-verify", L"MapLifeVerify", L"MapLifeVerify/scripts/init.lua", verify_lua, lua_err)) return 198;
+    }
+    world_hud_reset_test_state();
+
     // Clean up test storage file & folder.
     script_host_shutdown();
     const std::wstring storage_dir = test_dir + L"\\mod-data";

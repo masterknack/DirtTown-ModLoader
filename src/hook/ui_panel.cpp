@@ -1588,6 +1588,7 @@ void imgui_render_detour() {
         script_host_poll_panel_hotkeys(game_fg, frame.in_menu, want_text_input);
 
         sim_input_on_frame_begin(frame.in_menu);
+        world_hud_on_frame_begin(frame.in_menu, view_w, view_h);
         script_host_dispatch_frame(frame);
 
         const bool ui_active = g_in_game_ui_active.load(std::memory_order_acquire);
@@ -1624,7 +1625,91 @@ void imgui_render_detour() {
     g_original_imgui_render();
 }
 
+bool native_hud_ui_ready() {
+    return g_in_game_ui_active.load(std::memory_order_acquire) &&
+        g_ui.get_cursor_screen_pos && g_ui.get_window_draw_list && g_ui.add_rect_filled &&
+        g_ui.draw_text && g_ui.measure_text && g_ui.get_font_size && g_ui.dummy &&
+        g_ui.get_content_region_avail && g_ui.panel_theme_kind;
+}
+
+void fill_native_hud_bridge(UiDrawBridge& bridge, LuaUiRenderContext& ctx, bool with_panel) {
+    bridge.user = &ctx;
+    bridge.begin_panel = with_panel ? &lua_ui_begin_panel : nullptr;
+    bridge.end_panel = with_panel ? &lua_ui_end_panel : nullptr;
+    bridge.text = &lua_ui_text;
+    bridge.header = &lua_ui_header;
+    bridge.button = &lua_ui_button;
+    bridge.progress = &lua_ui_progress;
+    bridge.separator = &lua_ui_separator;
+    bridge.same_line = &lua_ui_same_line;
+    bridge.spacer = &lua_ui_spacer;
+}
+
 } // namespace
+
+bool ui_get_cursor_screen_pos(float& x_out, float& y_out) {
+    if (!g_in_game_ui_active.load(std::memory_order_acquire) || !g_ui.get_cursor_screen_pos) return false;
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    if (!std::isfinite(pos.x) || !std::isfinite(pos.y)) return false;
+    x_out = pos.x;
+    y_out = pos.y;
+    return true;
+}
+
+void* ui_get_window_draw_list() {
+    if (!g_in_game_ui_active.load(std::memory_order_acquire) || !g_ui.get_window_draw_list) return nullptr;
+    return g_ui.get_window_draw_list();
+}
+
+void ui_draw_map_marker(void* draw_list, float px, float py, uint32_t rgba, const char* label) {
+    if (!draw_list || !g_ui.add_rect_filled) return;
+    const float r = 5.0f;
+    const float o = r + 1.5f;
+    const ImVec2 out_min{px - o, py - o};
+    const ImVec2 out_max{px + o, py + o};
+    g_ui.add_rect_filled(draw_list, &out_min, &out_max, im_col32(18, 20, 24, 230), o, 0);
+    const ImVec2 dot_min{px - r, py - r};
+    const ImVec2 dot_max{px + r, py + r};
+    g_ui.add_rect_filled(draw_list, &dot_min, &dot_max, rgba, r, 0);
+    if (!label || !*label || !g_ui.measure_text || !g_ui.draw_text) return;
+    const ImVec2 sz = unpack_vec2(g_ui.measure_text(4, label, 220.0f));
+    if (!std::isfinite(sz.x) || !std::isfinite(sz.y)) return;
+    const float pad_x = 4.0f;
+    const float pad_y = 1.5f;
+    const ImVec2 pill_min{px + o + 3.0f, py - sz.y * 0.5f - pad_y};
+    const ImVec2 pill_max{pill_min.x + sz.x + pad_x * 2.0f, pill_min.y + sz.y + pad_y * 2.0f};
+    g_ui.add_rect_filled(draw_list, &pill_min, &pill_max, im_col32(238, 232, 212, 225), 3.0f, 0);
+    g_ui.draw_text(4, pack_vec2({pill_min.x + pad_x, pill_min.y + pad_y}), label, 220.0f, im_col32(24, 28, 36));
+}
+
+void ui_run_native_hud_extend(int slot, float view_w, float view_h) {
+    if (!native_hud_ui_ready()) return;
+    LuaUiRenderContext ctx{};
+    ctx.view_w = view_w;
+    ctx.view_h = view_h;
+    ctx.is_hud = true;
+    ctx.font_sz = std::max(12.0f, g_ui.get_font_size());
+    ctx.theme_kind = g_ui.panel_theme_kind();
+    const ImVec2 avail = unpack_vec2(g_ui.get_content_region_avail());
+    ctx.content_w = std::isfinite(avail.x) ? std::clamp(avail.x, 180.0f, 420.0f) : 240.0f;
+    UiDrawBridge bridge{};
+    fill_native_hud_bridge(bridge, ctx, false);
+    script_host_render_hud_extensions(slot, bridge);
+}
+
+bool ui_run_native_hud_replace(int slot, float view_w, float view_h,
+                               uint8_t default_anchor, float default_x, float default_y, float default_width) {
+    if (!native_hud_ui_ready() || !g_ui.imgui_begin || !g_ui.imgui_end ||
+        !g_ui.panel_frame_begin || !g_ui.panel_frame_end || !g_ui.panel_header) {
+        return false;
+    }
+    LuaUiRenderContext ctx{};
+    ctx.view_w = view_w;
+    ctx.view_h = view_h;
+    UiDrawBridge bridge{};
+    fill_native_hud_bridge(bridge, ctx, true);
+    return script_host_render_hud_replacement(slot, bridge, default_anchor, default_x, default_y, default_width);
+}
 
 const RuntimeEvent* latest_resource_event_locked(const ActiveResource& resource) {
     for (auto event = g_api_events.rbegin(); event != g_api_events.rend(); ++event) {

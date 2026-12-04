@@ -186,6 +186,18 @@ class TestDirectZipMods(unittest.TestCase):
             _ov, rows, _conf = analyze_mods(root, names, profile='zip_prof')
             self.assertEqual(rows[0]['status'], 'active')
 
+            # Dotted versioned ZIP stems (e.g. FlowerHillMap-1.1.1.zip) must work across CLI ops,
+            # while path-traversal or trailing dots remain rejected.
+            with zipfile.ZipFile(root / 'mods' / 'FlowerHillMap-1.1.1.zip', 'w') as zf:
+                zf.writestr('audio.toml', 'master_volume = 0.7\n')
+            set_mod_enabled(root, 'FlowerHillMap-1.1.1', False)
+            set_load_order_cli(root, ['FlowerHillMap-1.1.1', 'ZipAlpha'])
+            create_profile(root, 'dotted_prof', ['FlowerHillMap-1.1.1'])
+            with self.assertRaises(ValueError):
+                set_mod_enabled(root, 'Bad..Mod', False)
+            with self.assertRaises(ValueError):
+                set_mod_enabled(root, 'BadMod.', False)
+
     def test_preflight_blocks_active_and_flags_inactive_bad_toml(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

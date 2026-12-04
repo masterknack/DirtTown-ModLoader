@@ -166,7 +166,8 @@ try {
         (Join-Path $hookSrcRoot 'resource_hook.cpp'),
         (Join-Path $hookSrcRoot 'parser_hook.cpp'),
         (Join-Path $hookSrcRoot 'ui_panel.cpp'),
-        (Join-Path $hookSrcRoot 'sim_input_hook.cpp')
+        (Join-Path $hookSrcRoot 'sim_input_hook.cpp'),
+        (Join-Path $hookSrcRoot 'world_hud_hook.cpp')
     )
     $dllSources = @((Join-Path $hookSrcRoot 'main.cpp')) + $hookLibSources
 
