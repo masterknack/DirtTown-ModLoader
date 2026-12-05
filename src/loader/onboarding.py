@@ -4,6 +4,11 @@ import os
 from .config import VERSION, read_config
 
 RELEASE_HIGHLIGHTS = {
+    '0.8.10': [
+        'Mods can read the local player, manage credits and control more native HUD elements.',
+        'Workshop Teal adds a custom swatch to the forward station paint shop on the supported Steam build.',
+        'Report an issue from MODS, or opt in to updates from GitHub Releases.',
+    ],
     '0.8.9': [
         'Full Steam build 27140130 supports ZIP mods, Dynamic Overlay, Lua mods, and the in-game MODS panel.',
         'Try the speedometer and tachometer in the SDK Examples. Supported vehicles also expose live engine and transmission tuning.',
@@ -64,12 +69,14 @@ def compute_onboarding_payload(root, *, no_telemetry=False, version=VERSION):
         if env_or_cli_off:
             return {
                 'telemetry_enabled': False,
+                'telemetry_blocked': True,
                 'mode': None,
                 'version': version,
                 'bullets': [],
             }
         return {
             'telemetry_enabled': False,
+            'telemetry_blocked': False,
             'mode': 'FIRST_RUN',
             'version': version,
             'bullets': get_release_highlights(version),
@@ -78,6 +85,7 @@ def compute_onboarding_payload(root, *, no_telemetry=False, version=VERSION):
     if last_seen != version:
         return {
             'telemetry_enabled': effective_telemetry,
+            'telemetry_blocked': env_or_cli_off,
             'mode': 'WHATS_NEW',
             'version': version,
             'bullets': get_release_highlights(version),
@@ -85,6 +93,7 @@ def compute_onboarding_payload(root, *, no_telemetry=False, version=VERSION):
 
     return {
         'telemetry_enabled': effective_telemetry,
+        'telemetry_blocked': env_or_cli_off,
         'mode': None,
         'version': version,
         'bullets': [],

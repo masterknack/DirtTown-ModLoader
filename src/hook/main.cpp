@@ -1,5 +1,6 @@
 #include "state.hpp"
 #include "script_host.hpp"
+#include "paint_shop.hpp"
 
 namespace dt_hook {
 
@@ -27,6 +28,7 @@ DWORD WINAPI hook_thread(void*) {
         install_world_camera_hooks();
         install_map_and_hud_hooks();
         if (g_overlay_mode == "DYNAMIC" && !g_scripts.empty()) {
+            log_line("DEBUG", "paint shop hook: %s", install_paint_shop_hook() ? "ACTIVE" : "INACTIVE");
             script_host_initialize_from_session();
         }
     } else {

@@ -80,6 +80,21 @@ FORBIDDEN_PREFIXES_BY_PROFILE = {
     "sdk": ("sdk/examples/",),
 }
 
+REQUIRED_ENTRIES_SINCE_0_8_10 = {
+    "sdk": {"sdk/docs/PLAYER_AND_ECONOMY.md"},
+    "sdk-examples": {
+        "sdk/docs/PLAYER_AND_ECONOMY.md",
+        "sdk/examples/lua_credit_manager/mod.toml",
+        "sdk/examples/lua_credit_manager/scripts/init.lua",
+        "sdk/examples/lua_credit_manager/README.md",
+    },
+}
+
+PAINT_EXAMPLE_ENTRIES = {
+    "sdk/examples/lua_workshop_teal/mod.toml",
+    "sdk/examples/lua_workshop_teal/scripts/init.lua",
+    "sdk/examples/lua_workshop_teal/README.md",
+}
 
 def verify_release_bundle(
     archive_path: Path,
@@ -103,6 +118,14 @@ def verify_release_bundle(
         raise ValueError(f"Cannot read release ZIP: {exc}") from exc
 
     required = REQUIRED_ENTRIES_BY_PROFILE[profile]
+    version = re.search(r"-v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?\.zip$", archive_path.name)
+    if version:
+        version_number = tuple(map(int, version.groups()[:3]))
+        if version_number >= (0, 8, 10):
+            required = required | REQUIRED_ENTRIES_SINCE_0_8_10.get(profile, set())
+        early_0_8_10 = version_number == (0, 8, 10) and version[4] in {"dev1", "dev2", "dev3", "dev4"}
+        if profile == "sdk-examples" and version_number >= (0, 8, 10) and not early_0_8_10:
+            required = required | PAINT_EXAMPLE_ENTRIES
     missing = sorted(required - set(names))
     if missing:
         raise ValueError(f"Release ZIP ({profile}) is missing required entries: {', '.join(missing)}")

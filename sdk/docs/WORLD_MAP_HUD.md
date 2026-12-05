@@ -2,7 +2,7 @@
 
 These Lua APIs are available in Dynamic Overlay on Steam build `27140130`. Check each capability with `dt.has()` before using it. A supported capability can still have no current simulation data, such as at the main menu.
 
-On full Steam build `27140130`, snapshots include map identity, map bounds, terrain height, simulation time and camera. Map rendering integration covers the minimap. The native HUD slots reported by `dt.hud.list()` are the minimap and vehicle panel. This build also supports live weather and sky control.
+On full Steam build `27140130`, snapshots include map identity, map bounds, terrain height, simulation time and camera. Map rendering integration covers the minimap. This build also supports live weather and sky control.
 
 ```lua
 if dt.has("camera_api") and dt.has("world_api") then
@@ -48,7 +48,13 @@ An explicit `dt.game.set_feature_enabled` override takes precedence for the `wea
 
 ## Native game HUD
 
-`dt.hud.list()` gives the available slots. Steam build `27140130` exposes `vehicle_hud` and `minimap`.
+`dt.hud.list()` gives the control slots whose hooks installed for the current session. The Steam build `27140130` profile includes `vehicle_hud`, `minimap`, `mission_note`, `stick_card`, `brief`, `balance`, `truck_card`, and `track_card`.
+
+Use v0.8.10-dev4 or newer for `balance`. Earlier development builds could observe the balance window in `dt.hud.windows()` even when its control hook failed.
+
+v0.8.10-dev3 adds `tool_belt` for the numbered tool icons and `debug_dump` for the panel showing the Debug dump button and F8 hint. You can hide or replace the tool belt. The game draws it directly, so `set_pos` returns false and `extend` returns nil for that slot. The debug dump control applies to the whole diagnostics panel when the game shows the dump button. Native keyboard bindings are handled separately.
+
+Check `dt.has("native_hud_windows")` to use `dt.hud.windows()`. It returns the stable names of tracked native HUD elements drawn in the last rendered frame, including the tool belt. Duplicate draws appear once. The result can also include `station_board`, `pause_card`, `pause_menu`, `controls`, `keys`, `time_sheet`, `sell`, `notice`, `respawn`, and `recover`. Use `dt.hud.list()` before passing a name to a control function. A hidden or replaced original disappears from `dt.hud.windows()` when the next frame is sampled. The launcher logs each installed slot and any hook installation failures.
 
 - `dt.hud.set_visible(name, visible)` changes this mod's visibility override. Any active hide request hides the element. `dt.hud.is_visible(name)` reports the effective override for a supported slot. The game controls when it draws the element.
 - `dt.hud.set_pos(name, { anchor = "top_right", x = -16, y = 16 })` moves an element by offsets from the chosen screen anchor (`offset_x` / `offset_y` are accepted as aliases for `x` / `y`). Pass `nil` to remove this mod's offset. The most recently registered position wins.

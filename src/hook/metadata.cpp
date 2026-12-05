@@ -37,6 +37,7 @@ bool g_debug_mode = false;
 bool g_draft_debug_mode = false;
 bool g_saved_debug_mode = false;
 bool g_telemetry_enabled = false;
+bool g_telemetry_blocked = false;
 std::string g_onboarding_mode;
 std::string g_onboarding_version;
 std::vector<std::string> g_onboarding_bullets;
@@ -712,6 +713,7 @@ bool read_session_metadata() {
     std::string parsed_overlay_mode = "ARCHIVE";
     bool parsed_debug = false;
     bool parsed_telemetry = false;
+    bool parsed_telemetry_blocked = false;
     bool have_session = false;
     bool have_archive = false;
     bool have_mode = false;
@@ -775,8 +777,9 @@ bool read_session_metadata() {
         }
         if (fields[0] == "TELEMETRY") {
             if (!manifest_v6 || have_telemetry || fields.size() != 2 ||
-                (fields[1] != "0" && fields[1] != "1")) return false;
+                (fields[1] != "0" && fields[1] != "1" && fields[1] != "BLOCKED")) return false;
             parsed_telemetry = fields[1] == "1";
+            parsed_telemetry_blocked = fields[1] == "BLOCKED";
             have_telemetry = true;
             continue;
         }
@@ -1066,6 +1069,7 @@ bool read_session_metadata() {
     g_draft_debug_mode = parsed_debug;
     g_saved_debug_mode = parsed_debug;
     g_telemetry_enabled = parsed_telemetry;
+    g_telemetry_blocked = parsed_telemetry_blocked;
     g_onboarding_mode = std::move(parsed_onboarding_mode);
     g_onboarding_version = std::move(parsed_onboarding_version);
     g_onboarding_bullets = std::move(parsed_onboarding_bullets);
@@ -1300,7 +1304,7 @@ bool write_pending_mod_config(const std::wstring& directory, const std::string& 
     return true;
 }
 
-bool write_onboarding_choice_file(bool telemetry_enabled) {
+bool write_onboarding_choice_file(bool telemetry_enabled, bool acknowledge_only) {
     if (g_runtime_directory.empty() || g_session_id.size() != 32) return false;
     const DWORD pid = GetCurrentProcessId();
     if (pid == 0) return false;
@@ -1311,7 +1315,7 @@ bool write_onboarding_choice_file(bool telemetry_enabled) {
         "\nSESSION\t" + g_session_id +
         "\nPID\t" + std::to_string(pid) +
         "\nVERSION\t" + encode_hex(ver) +
-        "\nTELEMETRY\t" + (telemetry_enabled ? "1" : "0") + "\n";
+        "\nTELEMETRY\t" + (acknowledge_only ? "KEEP" : telemetry_enabled ? "1" : "0") + "\n";
 
     const std::wstring destination = g_runtime_directory + L"\\onboarding-choice." + std::to_wstring(pid) + L".tsv";
     static std::atomic<unsigned long long> write_seq{0};

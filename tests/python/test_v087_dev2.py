@@ -6,7 +6,7 @@ import zipfile
 from pathlib import Path
 
 from loader.archive import build, entries, pack_directory
-from loader.bridge import read_active_mods_manifest, read_onboarding_choice, write_active_mods
+from loader.bridge import ResourceApiWatcher, read_active_mods_manifest, read_onboarding_choice, write_active_mods
 from loader.config import VERSION, cleanup_runtime_dir, digest, read_config, save_config
 from loader.mods import (
     analyze_mods,
@@ -345,6 +345,49 @@ class TestNativeOnboardingAndConsent(unittest.TestCase):
             )
             choice = read_onboarding_choice(choice_file, 'a' * 32, 1234)
             self.assertEqual(choice, {'telemetry': True, 'version': VERSION})
+
+    def test_apply_restart_drains_consent_before_next_session_and_preserves_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_fake_game(root)
+            save_config(root, [], crash_reporting=False)
+            archive_hash = digest(root / 'data.pack')
+            session = 'b' * 32
+
+            def prepare(blocked):
+                payload = compute_onboarding_payload(root, no_telemetry=blocked)
+                manifest = write_active_mods(
+                    root, {}, root / 'modloader' / 'last.log', session_id=session,
+                    mod_ids={}, file_hashes={}, archive_hash=archive_hash,
+                    native_menu=True, catalog=[], telemetry_enabled=payload['telemetry_enabled'],
+                    onboarding=payload,
+                )
+                return manifest, read_active_mods_manifest(manifest)
+
+            def finish_session(manifest, value, blocked):
+                choice = manifest.parent / 'onboarding-choice.1234.tsv'
+                choice.write_text(
+                    f'DIRTTOWN_ONBOARDING_V1\nSESSION\t{session}\nPID\t1234\n'
+                    f'VERSION\t{VERSION.encode().hex()}\nTELEMETRY\t{value}\n', encoding='ascii',
+                )
+                ResourceApiWatcher(
+                    manifest.parent / 'resource-api.1234.tsv', 1234, session, archive_hash, {}, {},
+                    on_telemetry_choice=_make_telemetry_choice_handler(root, no_telemetry=blocked),
+                ).stop()
+
+            manifest, before = prepare(False)
+            self.assertFalse(before['telemetry_enabled'])
+            finish_session(manifest, '1', False)
+            _, after = prepare(False)
+            self.assertTrue(after['telemetry_enabled'])
+
+            manifest, forced = prepare(True)
+            self.assertTrue(forced['telemetry_blocked'])
+            self.assertFalse(forced['telemetry_enabled'])
+            finish_session(manifest, 'KEEP', True)
+            self.assertTrue(read_config(root)['crash_reporting'])
+            finish_session(manifest, '0', True)
+            self.assertTrue(read_config(root)['crash_reporting'])
 
 
 if __name__ == '__main__':

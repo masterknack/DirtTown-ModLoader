@@ -45,7 +45,7 @@ from .config import (
 )
 from .mods import _discover_mod_entries, _parse_zip_mod_entries, mods, stage_zip_mods_for_dynamic
 from .monitor import DEFAULT_STARTUP_TIMEOUT, matching_process_state, snapshot, stamp, supervise
-from .onboarding import compute_onboarding_payload
+from .onboarding import _is_env_no_telemetry, compute_onboarding_payload
 from .pe_scan import probe_game_executable
 from .report import _save_final_mod_report
 from .telemetry import (
@@ -86,7 +86,7 @@ def _make_telemetry_choice_handler(root, *, no_telemetry=False, telemetry_ctx=No
     root = Path(root)
 
     def _on_choice(enabled, version):
-        enabled = bool(enabled)
+        telemetry_choice = enabled if not no_telemetry and not _is_env_no_telemetry() else None
         try:
             cfg = read_config(root)
         except (OSError, ValueError):
@@ -96,12 +96,14 @@ def _make_telemetry_choice_handler(root, *, no_telemetry=False, telemetry_ctx=No
             save_config(
                 root,
                 existing_mods,
-                crash_reporting=enabled,
+                crash_reporting=_UNSET if telemetry_choice is None else bool(telemetry_choice),
                 last_seen_version=version or None,
             )
         except (OSError, ValueError) as exc:
             LOG.warning('Could not save telemetry preference to config.toml: %s', exc)
-        if enabled and not no_telemetry:
+        if telemetry_choice is None:
+            return
+        if telemetry_choice:
             if init_telemetry(enabled=True):
                 if isinstance(telemetry_ctx, dict):
                     set_telemetry_context(**telemetry_ctx)

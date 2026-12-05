@@ -1,6 +1,6 @@
 # DirtTown ModLoader SDK
 
-Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.9` targets the full Windows x64 game (App ID `5275590`, build `27140130`) through Dynamic Overlay. Check optional capabilities with `dt.has(...)` after a game update.
+Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.10` targets the full Windows x64 game (App ID `5275590`, build `27140130`) through Dynamic Overlay. Check optional capabilities with `dt.has(...)` after a game update.
 
 ## Start Here
 
@@ -26,7 +26,10 @@ Each release ships two SDK archives:
 - **`DirtTown-ModLoader-SDK-vX.Y.Z.zip`** — guides (`sdk/docs/`), architecture spec (`DESIGN.md`), LuaLS stubs (`sdk/lua/`), and starter templates (`sdk/templates/`), without example mod folders.
 - **`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`** — full SDK including runnable example mods under `sdk/examples/`.
 
-## What is Available in `v0.8.9`
+## What is Available in `v0.8.10`
+
+- **Player and credits**: read the local walker or occupied vehicle and use the native credit balance during gameplay. See [Player and Economy](docs/PLAYER_AND_ECONOMY.md) and the [Credit Manager](examples/lua_credit_manager/) example.
+- **Experimental paint shop swatches**: [Workshop Teal](examples/lua_workshop_teal/) demonstrates [append-only native palette registration](docs/LUA_SCRIPTING.md#experimental-paint-shop-swatches) through `dt.paint.add`.
 
 - **Current map, environment, and native HUD**: read the map identity, place minimap markers, or change supported native HUD slots with [World, Map & HUD](docs/WORLD_MAP_HUD.md).
 - **Vehicle telemetry, delivery, and entity snapshots**: read active-vehicle speed and RPM, select a drive range, tune a supported wheel drivetrain, or spawn mod-owned vehicles at the delivery point, ahead of the player, or at map coordinates. See [Vehicles & Reversible Game Features](docs/VEHICLES_AND_FEATURES.md).

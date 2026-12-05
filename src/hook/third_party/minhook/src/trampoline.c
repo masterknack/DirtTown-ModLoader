@@ -119,15 +119,20 @@ BOOL CreateTrampolineFunction(PTRAMPOLINE ct)
 
     do
     {
-        HDE       hs;
-        UINT      copySize;
+        HDE       hs = {0};
+        UINT      copySize = 0;
         LPVOID    pCopySrc;
         ULONG_PTR pOldInst = (ULONG_PTR)ct->pTarget     + oldPos;
         ULONG_PTR pNewInst = (ULONG_PTR)ct->pTrampoline + newPos;
 
-        copySize = HDE_DISASM((LPVOID)pOldInst, &hs);
-        if (hs.flags & F_ERROR)
-            return FALSE;
+        // Decode only the instructions relocated into the trampoline. Once we
+        // can jump back, the CPU executes the next instruction in place.
+        if (oldPos < sizeof(JMP_REL))
+        {
+            copySize = HDE_DISASM((LPVOID)pOldInst, &hs);
+            if (hs.flags & F_ERROR)
+                return FALSE;
+        }
 
         pCopySrc = (LPVOID)pOldInst;
         if (oldPos >= sizeof(JMP_REL))

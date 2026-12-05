@@ -22,7 +22,7 @@
 - `resource_hook.cpp` — DIGP resource-open hook, `GameByteString` replacement, Lua resource patching, and V4 status publisher (`.runtime/resource-api.<PID>.tsv`).
 - `parser_hook.cpp` — `__stdio_common_vfprintf` hook for path-attributed `fatal:` messages.
 - `ui_panel.cpp` — native Dear ImGui main menu **MODS** button, redesigned Player/Expert **MODS** panel, Welcome / opt-in telemetry modal, and `ImGui::Render()` frame/UI/HUD/toast/toolbar hook.
-- `third_party/minhook/` — vendored MinHook 1.3.4 sources (BSD 2-Clause).
+- `third_party/minhook/` — vendored MinHook 1.3.4 sources (BSD 2-Clause). The local trampoline patch skips decoding the first instruction after the copied prologue, which the CPU executes at its original address.
 - `third_party/lua/` — vendored Lua 5.4.7 core sources (MIT, without `io`/`os`/`package`/`debug`).
 
 ## Supported executable

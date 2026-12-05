@@ -540,7 +540,8 @@ function dt_map.remove_marker(id) end
 ---@return integer removed
 function dt_map.clear_markers() end
 
----@alias DtNativeHudSlot "vehicle_hud"|"mission_note"|"minimap"|"stick_card"|"brief"|"site_map"
+---@alias DtNativeHudSlot "vehicle_hud"|"mission_note"|"minimap"|"stick_card"|"brief"|"site_map"|"balance"|"truck_card"|"track_card"|"tool_belt"|"debug_dump"
+---@alias DtNativeHudWindow DtNativeHudSlot|"station_board"|"pause_card"|"pause_menu"|"controls"|"keys"|"time_sheet"|"sell"|"notice"|"respawn"|"recover"
 
 ---@class DtNativeHudPosition
 ---@field anchor? DtUiAnchor
@@ -554,6 +555,10 @@ local dt_hud = {}
 
 ---@return DtNativeHudSlot[]
 function dt_hud.list() end
+
+---List tracked native windows drawn in the last rendered frame. Check native_hud_windows first.
+---@return DtNativeHudWindow[]
+function dt_hud.windows() end
 
 ---@param name DtNativeHudSlot
 ---@param visible boolean
@@ -710,8 +715,55 @@ function dt_game.set_feature_enabled(id, enabled, scope) end
 ---@return boolean removed
 function dt_game.clear_feature(id) end
 
+---@class DtPlayerSnapshot : DtVehicleSnapshot
+---@field mode "on_foot"|"seated" The transform belongs to the walker or occupied machine respectively
+
+---@class DtPlayerApi
+local dt_player = {}
+
+---Read the local player's current gameplay transform and movement mode.
+---@return DtPlayerSnapshot|nil
+function dt_player.current() end
+
+---@class DtEconomyApi
+local dt_economy = {}
+
+---Read the local game's last sampled native credit balance.
+---@return number|nil balance
+function dt_economy.balance() end
+
+---Add positive credits during a gameplay tick. Normal game saves can retain this change.
+---@param amount number
+---@return number|nil balance
+---@return string? reason
+function dt_economy.add(amount) end
+
+---Spend positive credits during a gameplay tick. Rejects amounts above the current balance.
+---@param amount number
+---@return number|nil balance
+---@return string? reason
+function dt_economy.spend(amount) end
+
+---Set the native credit balance during a gameplay tick. Accepts 0 through 1,000,000,000.
+---@param amount number
+---@return number|nil balance
+---@return string? reason
+function dt_economy.set_balance(amount) end
+
+---@class DtPaintApi
+local dt_paint = {}
+
+---Register a native paint-shop swatch during script initialization. Requires `paint_shop_api`.
+---@param id string Mod-local ID of 1–32 letters, digits, dots, underscores or hyphens
+---@param r number Red in [0, 1]
+---@param g number Green in [0, 1]
+---@param b number Blue in [0, 1]
+---@return boolean ok
+---@return string? reason
+function dt_paint.add(id, r, g, b) end
+
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.9")
+---@field api_version string ModLoader script API version (e.g. "0.8.10")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers
@@ -726,11 +778,14 @@ function dt_game.clear_feature(id) end
 ---@field hud DtNativeHudApi Native game HUD overrides
 ---@field vehicle DtVehicleApi Live vehicle/machine snapshots and active seat telemetry
 ---@field entity DtEntityApi Read-only snapshots of the game's shared machine roster
+---@field player DtPlayerApi Local player movement mode and transform
+---@field economy DtEconomyApi Native credit balance for local gameplay
+---@field paint DtPaintApi Native paint-shop swatches
 ---@field game DtGameApi Allowlisted reversible session feature toggles
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"vehicle_api"|"vehicle_tuning"|"vehicle_lifecycle"|"entity_api"|"game_features"|"weather_control"|"env_control"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_lifecycle"|"vehicle_placement"|"entity_api"|"game_features"|"weather_control"|"env_control"|"player_api"|"economy_api"|"paint_shop_api"|string
 ---@return boolean
 function dt.has(capability) end
 

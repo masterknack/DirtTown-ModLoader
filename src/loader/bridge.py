@@ -292,7 +292,9 @@ def write_active_mods(root, overlay, log_path, session_id=None, mod_ids=None,
         rows.append('NATIVE_MENU\tMOD_LIST')
     if catalog is not None:
         rows.append(f'DEBUG\t{1 if debug_mode else 0}')
-        rows.append(f'TELEMETRY\t{1 if telemetry_enabled else 0}')
+        telemetry_state = ('BLOCKED' if onboarding and onboarding.get('telemetry_blocked')
+                           else '1' if telemetry_enabled else '0')
+        rows.append(f'TELEMETRY\t{telemetry_state}')
         if isinstance(onboarding, dict) and onboarding.get('mode') in {'FIRST_RUN', 'WHATS_NEW'}:
             onb_ver = str(onboarding.get('version') or VERSION)[:48]
             rows.append(f'ONBOARDING\t{onboarding["mode"]}\t{_hex_text(onb_ver)}')
@@ -386,6 +388,7 @@ def read_active_mods_manifest(path):
     debug_mode = False
     telemetry_seen = False
     telemetry_enabled = False
+    telemetry_blocked = False
     onboarding_seen = False
     onboarding_mode = None
     onboarding_version = None
@@ -433,10 +436,11 @@ def read_active_mods_manifest(path):
             debug_seen = True
             debug_mode = fields[1] == '1'
         elif fields[0] == 'TELEMETRY':
-            if manifest_version < 6 or telemetry_seen or len(fields) != 2 or fields[1] not in {'0', '1'}:
+            if manifest_version < 6 or telemetry_seen or len(fields) != 2 or fields[1] not in {'0', '1', 'BLOCKED'}:
                 raise ValueError('Invalid TELEMETRY declaration in active mod manifest')
             telemetry_seen = True
             telemetry_enabled = fields[1] == '1'
+            telemetry_blocked = fields[1] == 'BLOCKED'
         elif fields[0] == 'ONBOARDING':
             if (manifest_version < 6 or onboarding_seen or len(fields) != 3 or
                     fields[1] not in {'FIRST_RUN', 'WHATS_NEW'}):
@@ -647,6 +651,7 @@ def read_active_mods_manifest(path):
         'native_menu': native_menu,
         'debug': debug_mode,
         'telemetry_enabled': telemetry_enabled,
+        'telemetry_blocked': telemetry_blocked,
         'onboarding': (
             {'mode': onboarding_mode, 'version': onboarding_version, 'bullets': onboarding_bullets}
             if onboarding_seen else None
@@ -1190,13 +1195,13 @@ def read_onboarding_choice(path, session_id, pid):
     if fields.get('SESSION') != session_id or fields.get('PID') != str(pid):
         raise ValueError('Onboarding choice belongs to a different session or PID')
     tel_raw = fields.get('TELEMETRY')
-    if tel_raw not in {'0', '1'}:
+    if tel_raw not in {'0', '1', 'KEEP'}:
         raise ValueError('Invalid TELEMETRY value in onboarding choice')
     ver_hex = fields.get('VERSION', '')
     if not re.fullmatch(r'(?:[0-9A-Fa-f]{2})+', ver_hex):
         raise ValueError('Invalid VERSION field in onboarding choice')
     version = bytes.fromhex(ver_hex).decode('utf-8')
-    return {'telemetry': tel_raw == '1', 'version': version}
+    return {'telemetry': None if tel_raw == 'KEEP' else tel_raw == '1', 'version': version}
 
 
 class ResourceApiWatcher:

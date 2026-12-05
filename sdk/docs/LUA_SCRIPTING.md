@@ -46,11 +46,15 @@ Copy [`../templates/mod.toml`](../templates/mod.toml) and [`../templates/init.lu
 
 ### Metadata & Capabilities
 
-- `dt.api_version` (`string`) — ModLoader script API version (e.g. `"0.8.7"`).
+- `dt.api_version` (`string`) — ModLoader script API version (e.g. `"0.8.9"`).
 - `dt.overlay_mode` (`"DYNAMIC" | "ARCHIVE"`) — Active launch mode.
 - `dt.mod` (`{ id: string, name: string }`) — Metadata of the currently executing mod.
 - `dt.has(capability) -> boolean` — Probe optional SDK capabilities before calling them.
-  - Available in `v0.8.8`: `"logging"`, `"resource_patch"`, `"toml_patch"`, `"toml_doc"`, `"storage"`, `"frame_events"`, `"in_game_ui"`, `"hud_api"`, `"tick_events"`, `"input_api"`, `"world_api"`, `"camera_api"`, `"map_api"`, `"native_hud_api"`.
+  - In `v0.8.9`, the core capabilities are `"logging"`, `"resource_patch"`, `"toml_patch"`, `"toml_doc"`, and `"storage"`. Runtime capabilities are gated independently by build and hook availability: `"frame_events"`, `"in_game_ui"`, `"hud_api"`, `"tick_events"`, `"input_api"`, `"world_api"`, `"camera_api"`, `"map_api"`, and `"native_hud_api"`.
+  - Full Steam build `27140130` also supports `"vehicle_api"`, `"vehicle_tuning"`, `"vehicle_physics"`, `"vehicle_lifecycle"`, `"vehicle_placement"`, `"entity_api"`, `"game_features"`, `"weather_control"`, and `"env_control"` when their corresponding runtime hooks resolve. Check each capability before using its API; a listed capability is not guaranteed on another game build.
+  - There is no `"net_api"` capability in `v0.8.9`.
+  - `v0.8.10-dev1` adds `"player_api"` and `"economy_api"` for the supported full Steam build. See [Player and Economy](PLAYER_AND_ECONOMY.md).
+  - `v0.8.10-dev2` adds `"native_hud_windows"` to query drawn native windows in the supported full Steam build. See [World, Map & HUD](WORLD_MAP_HUD.md#native-game-hud).
 
 ### Logging
 
@@ -89,6 +93,10 @@ end
 `pattern` is case-insensitive and supports:
 - Exact paths: `"machines/truck.toml"`
 - Wildcards: `*` (any sequence of characters) and `?` (single character), e.g. `"machines/*.toml"`.
+
+### Experimental paint shop swatches
+
+[Workshop Teal](../examples/lua_workshop_teal/) uses `dt.paint.add(id, r, g, b)` during script initialization. The ID is scoped to the calling mod. Use 1–32 ASCII letters, digits, dots, underscores or hyphens, and RGB components from `0.0` to `1.0`. The native grid on build `27140130` has room for a shared row of two extra swatches. Registrations use script load order. A successful call returns `true`. Failure returns `false` and a reason (`unsupported`, `initialization_only`, `invalid_id`, `invalid_color`, `duplicate_id`, or `palette_full`). Gate scripts on `dt.has("paint_shop_api")`. Extra swatches are drawn only in local gameplay. The shop's 24 stock entries are compiled into the game, and overriding `paints.toml` has no effect on them.
 
 ### Comment-Preserving TOML Helpers (`dt.toml`)
 

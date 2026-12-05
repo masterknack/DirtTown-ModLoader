@@ -1,6 +1,7 @@
 #include "state.hpp"
 #include "mod_storage.hpp"
 #include "script_host.hpp"
+#include "paint_shop.hpp"
 
 extern "C" {
 #include "third_party/lua/src/lua.h"
@@ -312,6 +313,7 @@ struct ScriptHostState {
     GameState game_state = GameState::Unknown;
     bool focus_initialized = false;
     bool last_focused = true;
+    bool loading_script = false;
     std::wstring current_mod_id;
     std::wstring current_mod_name;
     std::string active_lua_mod_id_utf8;
@@ -750,6 +752,10 @@ int lua_dt_has(lua_State* L) {
         supported = g_map_api_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "native_hud_api") == 0) {
         supported = g_native_hud_api_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "native_hud_windows") == 0) {
+        supported = world_hud_windows_available();
+    } else if (!supported && std::strcmp(cap, "paint_shop_api") == 0) {
+        supported = paint_shop_available();
     } else if (!supported && std::strcmp(cap, "vehicle_api") == 0) {
         supported = g_vehicle_api_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "vehicle_tuning") == 0) {
@@ -767,6 +773,11 @@ int lua_dt_has(lua_State* L) {
         supported = g_weather_control_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "env_control") == 0) {
         supported = g_env_control_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "player_api") == 0) {
+        supported = world_hud_local_context_available() &&
+            g_vehicle_api_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "economy_api") == 0) {
+        supported = world_hud_local_context_available();
     }
     lua_pushboolean(L, supported ? 1 : 0);
     return 1;
@@ -3092,6 +3103,53 @@ void push_entity_table(lua_State* L, const VehicleSnapshot& snapshot) {
     lua_setfield(L, -2, "kind");
 }
 
+int lua_dt_player_current(lua_State* L) {
+    VehicleSnapshot snapshot;
+    if (g_host.game_state == GameState::Menu || g_host.game_state == GameState::Loading ||
+        !world_hud_get_local_player(snapshot)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    push_vehicle_table(L, snapshot);
+    lua_pushstring(L, snapshot.active ? "seated" : "on_foot");
+    lua_setfield(L, -2, "mode");
+    return 1;
+}
+
+int lua_dt_economy_balance(lua_State* L) {
+    double balance = 0.0;
+    if (g_host.game_state == GameState::Menu || g_host.game_state == GameState::Loading ||
+        !world_hud_get_balance(balance)) {
+        lua_pushnil(L);
+    } else {
+        lua_pushnumber(L, balance);
+    }
+    return 1;
+}
+
+template <bool Absolute, bool Spend = false>
+int lua_dt_economy_change(lua_State* L) {
+    const double amount = lua_type(L, 1) == LUA_TNUMBER ? lua_tonumber(L, 1) : -1.0;
+    const char* error = nullptr;
+    double balance = 0.0;
+    if (!std::isfinite(amount) || (Absolute ? amount < 0.0 : amount <= 0.0)) {
+        error = "invalid_amount";
+    } else if (!world_hud_local_context_available()) {
+        error = "unsupported_build";
+    } else if (!tl_in_tick_dispatch || g_host.game_state != GameState::Gameplay) {
+        error = "tick_required";
+    } else {
+        error = world_hud_change_balance(Spend ? -amount : amount, Absolute, balance);
+    }
+    if (error) {
+        lua_pushnil(L);
+        lua_pushstring(L, error);
+        return 2;
+    }
+    lua_pushnumber(L, balance);
+    return 1;
+}
+
 int lua_dt_entity_list(lua_State* L) {
     if (!world_hud_vehicle_lifecycle_available()) {
         lua_newtable(L);
@@ -3342,14 +3400,40 @@ int check_hud_slot(lua_State* L, int idx) {
     return slot;
 }
 
-int lua_dt_hud_list(lua_State* L) {
-    const std::vector<std::string> slots = world_hud_list_slots();
+int push_hud_names(lua_State* L, const std::vector<std::string>& slots) {
     lua_createtable(L, static_cast<int>(slots.size()), 0);
     for (size_t i = 0; i < slots.size(); ++i) {
         lua_pushlstring(L, slots[i].data(), slots[i].size());
         lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
     }
     return 1;
+}
+
+int lua_dt_paint_add(lua_State* L) {
+    size_t length = 0;
+    const char* id = luaL_checklstring(L, 1, &length);
+    const double rgb[]{luaL_checknumber(L, 2), luaL_checknumber(L, 3), luaL_checknumber(L, 4)};
+    const char* error = nullptr;
+    if (!paint_shop_available()) {
+        error = "unsupported";
+    } else if (!g_host.loading_script) {
+        error = "initialization_only";
+    } else if (length == 0 || length > 32) {
+        error = "invalid_id";
+    } else {
+        error = paint_shop_add(g_host.active_lua_mod_id_utf8 + "." + std::string(id, length), rgb);
+    }
+    lua_pushboolean(L, error == nullptr);
+    if (error) lua_pushstring(L, error);
+    return error ? 2 : 1;
+}
+
+int lua_dt_hud_list(lua_State* L) {
+    return push_hud_names(L, world_hud_list_slots());
+}
+
+int lua_dt_hud_windows(lua_State* L) {
+    return push_hud_names(L, world_hud_list_drawn_windows());
 }
 
 int lua_dt_hud_set_visible(lua_State* L) {
@@ -3381,7 +3465,7 @@ int lua_dt_hud_is_visible(lua_State* L) {
 
 int lua_dt_hud_set_pos(lua_State* L) {
     const int slot = check_hud_slot(L, 1);
-    if (!world_hud_slot_active(slot)) {
+    if (!world_hud_slot_active(slot) || !world_hud_slot_has_window(slot)) {
         lua_pushboolean(L, 0);
         return 1;
     }
@@ -3461,7 +3545,7 @@ RegisteredHudCallback make_hud_callback_locked(int slot, int ref, const char* ki
 int lua_dt_hud_extend(lua_State* L) {
     const int slot = check_hud_slot(L, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
-    if (!world_hud_slot_active(slot)) {
+    if (!world_hud_slot_active(slot) || !world_hud_slot_has_window(slot)) {
         lua_pushnil(L);
         return 1;
     }
@@ -3753,13 +3837,18 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "map");
 
     static const luaL_Reg hud_api[] = {
-        {"list", lua_dt_hud_list}, {"set_visible", lua_dt_hud_set_visible},
+        {"list", lua_dt_hud_list}, {"windows", lua_dt_hud_windows},
+        {"set_visible", lua_dt_hud_set_visible},
         {"is_visible", lua_dt_hud_is_visible}, {"set_pos", lua_dt_hud_set_pos},
         {"extend", lua_dt_hud_extend}, {"replace", lua_dt_hud_replace},
         {"clear", lua_dt_hud_clear}, {nullptr, nullptr},
     };
     luaL_newlib(L, hud_api);
     lua_setfield(L, -2, "hud");
+
+    static const luaL_Reg paint_api[] = {{"add", lua_dt_paint_add}, {nullptr, nullptr}};
+    luaL_newlib(L, paint_api);
+    lua_setfield(L, -2, "paint");
 
     static const luaL_Reg vehicle_api[] = {
         {"list", lua_dt_vehicle_list}, {"active", lua_dt_vehicle_active},
@@ -3777,6 +3866,22 @@ bool ensure_lua_vm_locked() {
     };
     luaL_newlib(L, entity_api);
     lua_setfield(L, -2, "entity");
+
+    static const luaL_Reg player_api[] = {
+        {"current", lua_dt_player_current}, {nullptr, nullptr},
+    };
+    luaL_newlib(L, player_api);
+    lua_setfield(L, -2, "player");
+
+    static const luaL_Reg economy_api[] = {
+        {"balance", lua_dt_economy_balance},
+        {"add", lua_dt_economy_change<false>},
+        {"spend", lua_dt_economy_change<false, true>},
+        {"set_balance", lua_dt_economy_change<true>},
+        {nullptr, nullptr},
+    };
+    luaL_newlib(L, economy_api);
+    lua_setfield(L, -2, "economy");
 
     static const luaL_Reg game_api[] = {
         {"features", lua_dt_game_features}, {"feature", lua_dt_game_feature},
@@ -3952,7 +4057,10 @@ bool load_source_locked(const std::wstring& mod_id, const std::wstring& mod_name
     }
 
     lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerCall);
+    const size_t paint_count_before = paint_shop_count();
+    g_host.loading_script = true;
     const int status = lua_pcall(L, 0, 0, 0);
+    g_host.loading_script = false;
     lua_sethook(L, nullptr, 0, 0);
     if (status != LUA_OK) {
         const char* err = lua_tostring(L, -1);
@@ -3960,6 +4068,7 @@ bool load_source_locked(const std::wstring& mod_id, const std::wstring& mod_name
         lua_pop(L, 1);
         ++g_host.failed_scripts;
         record_script_error_locked(chunk_name + ": " + error_out);
+        paint_shop_truncate(paint_count_before);
         std::string mod_utf8;
         wide_to_utf8(mod_id, mod_utf8);
         emit_lua_log("ERROR", mod_utf8, "Init error (" + chunk_name + "): " + error_out);
@@ -3978,6 +4087,7 @@ void script_host_shutdown() {
         g_host.L = nullptr;
     }
     g_host = ScriptHostState{};
+    paint_shop_truncate(0);
     update_active_counts_locked();
     g_panel_count.store(0, std::memory_order_release);
     g_panel_hotkey_count.store(0, std::memory_order_release);

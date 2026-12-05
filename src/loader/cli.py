@@ -42,6 +42,7 @@ from .mods import (
 from .monitor import ConsoleCloseGuard, DEFAULT_STARTUP_TIMEOUT
 from .report import show_mod_report, show_runtime_status, show_status
 from .session import _resolve_default_overlay_mode, launch, launch_dynamic
+from . import updates
 from .telemetry import (
     capture_exception,
     flush_telemetry,
@@ -179,6 +180,11 @@ def main(argv=None):
     g.add_argument('--archive-mode', action='store_true',
                    help='Force archive replacement mode instead of auto-selecting dynamic overlay')
     g.add_argument('--check-mods', action='store_true', help='Preview mods, load order, overrides, and conflicts')
+    g.add_argument('--check-update', action='store_true', help='Check GitHub for a newer ModLoader release')
+    g.add_argument('--update', action='store_true', help='Install a verified ModLoader update after exiting')
+    g.add_argument('--auto-update', choices=('on', 'off'), help='Change automatic updates after exiting the game')
+    g.add_argument('--update-channel', choices=('stable', 'dev'), help='Choose the ModLoader release channel')
+    g.add_argument('--apply-staged-update', metavar='ID', help=argparse.SUPPRESS)
     g.add_argument('--recover', action='store_true', help='Restore data.pack from backup after an interrupted archive session')
     g.add_argument('--status', action='store_true', help='Show game, archive, and recovery status')
     g.add_argument('--runtime-status', action='store_true', help='Query live resource status from the running game')
@@ -215,7 +221,8 @@ def main(argv=None):
                    help='Disable Sentry crash and error reporting for this run')
     a = p.parse_args(argv)
 
-    maintenance = (a.status or a.runtime_status or a.mod_report is not None or a.recover or a.accept_game_update or
+    update_command = a.check_update or a.update or a.auto_update or a.update_channel
+    maintenance = (update_command or a.status or a.runtime_status or a.mod_report is not None or a.recover or a.accept_game_update or
                    a.list_profiles or a.enable_mod is not None or a.disable_mod is not None or
                    a.set_order is not None or a.install_mod is not None or
                    a.create_profile is not None or a.create_mod is not None or a.unpack or a.pack or a.valid)
@@ -244,6 +251,12 @@ def main(argv=None):
 
     root = a.game_dir.resolve()
     _configure_console_logging(no_color=a.no_color)
+    if a.apply_staged_update:
+        try:
+            return updates.run_worker(root, a.apply_staged_update)
+        except (OSError, ValueError, KeyError) as exc:
+            LOG.error('ModLoader updater could not start: %s', exc)
+            return 1
     command_tag = (
         'runtime-status' if a.runtime_status else
         'mod-report' if a.mod_report is not None else
@@ -290,7 +303,21 @@ def main(argv=None):
             file_handler = setup_log_file(root, debug=debug_mode)
             LOG.addHandler(file_handler)
             LOG.info('DirtTown ModLoader v%s | %s%s', VERSION, root, ' [debug]' if debug_mode else '')
-            if a.status:
+            updates.recover_pending_update(root)
+            updates.show_previous_result(root)
+            if a.auto_update or a.update_channel:
+                settings = updates.save_settings(root, automatic=(a.auto_update == 'on') if a.auto_update else None,
+                                                 channel=a.update_channel)
+                LOG.info('Update channel: %s | automatic updates: %s', settings['channel'],
+                         'on' if settings['automatic'] else 'off')
+            elif a.check_update:
+                channel = updates.read_settings(root)['channel']
+                found = updates.check_release(channel)
+                LOG.info('ModLoader update available: %s' if found else 'No newer ModLoader release (%s)',
+                         found[1] if found else channel)
+            elif a.update:
+                updates.queue_update(root)
+            elif a.status:
                 show_status(root)
             elif a.recover:
                 recover(root)
@@ -369,6 +396,11 @@ def main(argv=None):
                               on_debug_change=_on_debug_change,
                               no_telemetry=a.no_telemetry)
                 keep_log = keep_log or rc != 0
+                if rc == 0 and not console_guard.shutdown_event.is_set():
+                    try:
+                        updates.queue_update(root, automatic=True)
+                    except (OSError, ValueError, KeyError) as exc:
+                        LOG.warning('Automatic ModLoader update unavailable: %s', exc)
                 return rc
         return 0
     except KeyboardInterrupt:

@@ -205,7 +205,12 @@ enum HudSlot : int {
     kHudStickCard = 3,
     kHudBrief = 4,
     kHudSiteMap = 5,
-    kHudSlotCount = 6,
+    kHudBalance = 6,
+    kHudTruck = 7,
+    kHudTrack = 8,
+    kHudToolBelt = 9,
+    kHudDebugDump = 10,
+    kHudSlotCount = 11,
 };
 
 struct HudSlotMeta {
@@ -223,7 +228,47 @@ constexpr HudSlotMeta kHudSlotMeta[kHudSlotCount] = {
     {"stick_card",   static_cast<uint8_t>(UiAnchor::BottomCenter),  0.0f, -16.0f, 260.0f},
     {"brief",        static_cast<uint8_t>(UiAnchor::TopCenter),     0.0f,  16.0f, 360.0f},
     {"site_map",     static_cast<uint8_t>(UiAnchor::TopLeft),      40.0f,  40.0f, 420.0f},
+    {"balance",      static_cast<uint8_t>(UiAnchor::TopRight),    -16.0f,  16.0f, 220.0f},
+    {"truck_card",   static_cast<uint8_t>(UiAnchor::BottomLeft),   16.0f, -16.0f, 280.0f},
+    {"track_card",   static_cast<uint8_t>(UiAnchor::BottomCenter),  0.0f, -16.0f, 260.0f},
+    {"tool_belt",    static_cast<uint8_t>(UiAnchor::BottomCenter),  0.0f, -16.0f, 360.0f},
+    {"debug_dump",   static_cast<uint8_t>(UiAnchor::TopLeft),      16.0f,  16.0f, 220.0f},
 };
+
+constexpr uintptr_t kFullToolBeltReturn = 0x0079B33D;
+constexpr uintptr_t kFullDebugDumpReturn = 0x0079B3D9;
+
+struct FullHudWindow {
+    uintptr_t begin_return;
+    const char* name;
+    int slot;
+};
+
+// Exact return addresses of native HUD draws in the verified Steam build.
+// Window titles can contain dynamic text, so publish only these fixed SDK names.
+constexpr std::array kFullHudWindows{
+    FullHudWindow{0x01256186, "vehicle_hud", kHudVehicle},
+    FullHudWindow{0x01231C41, "mission_note", kHudMissionNote},
+    FullHudWindow{0x009DAE50, "minimap", kHudMinimap},
+    FullHudWindow{0x0128FA37, "stick_card", kHudStickCard},
+    FullHudWindow{0x011C0DFC, "brief", kHudBrief},
+    FullHudWindow{0x011FC7CB, "balance", kHudBalance},
+    FullHudWindow{0x011FCBC8, "truck_card", kHudTruck},
+    FullHudWindow{0x012A0FB2, "track_card", kHudTrack},
+    FullHudWindow{kFullToolBeltReturn, "tool_belt", kHudToolBelt},
+    FullHudWindow{0x0076DAB1, "debug_dump", kHudDebugDump},
+    FullHudWindow{0x0127ED50, "station_board", kHudNone},
+    FullHudWindow{0x011EE544, "pause_card", kHudNone},
+    FullHudWindow{0x011F3B46, "pause_menu", kHudNone},
+    FullHudWindow{0x011E679C, "controls", kHudNone},
+    FullHudWindow{0x012980C2, "keys", kHudNone},
+    FullHudWindow{0x0129A992, "time_sheet", kHudNone},
+    FullHudWindow{0x0126524C, "sell", kHudNone},
+    FullHudWindow{0x0123EA18, "notice", kHudNone},
+    FullHudWindow{0x011F7B7B, "respawn", kHudNone},
+    FullHudWindow{0x011F893E, "recover", kHudNone},
+};
+static_assert(kFullHudWindows.size() <= 32 && kHudSlotCount <= 32);
 
 using HudMinimapFn = void(__fastcall*)(void*, const void*, uint64_t, int);
 using FullHudMinimapFn = float(__fastcall*)(void*, const void*, uint64_t, int);
@@ -233,7 +278,14 @@ using HudMissionFn = uint64_t(__fastcall*)(void*, uint8_t, void*, void*, uint64_
 using HudSeatFn = uint64_t(__fastcall*)(void*, void*, uint8_t, uint8_t, uint64_t);
 using HudStickCardFn = void(__fastcall*)(void*, uint8_t, float);
 using HudBriefFn = uint64_t(__fastcall*)(const char*, uint8_t);
+using FullBriefFn = void(__fastcall*)(const char*, uint8_t);
+using FullMissionFn = float(__fastcall*)(void*, uint8_t, void*, void*, void*, float, void*, void*, void*);
+using FullBalanceFn = void(__fastcall*)(double, float);
+using FullTruckCardFn = float(__fastcall*)(const void*, const void*, float);
+using FullToolBeltFn = void(__fastcall*)(int32_t);
+using FullDebugDumpFn = bool(__fastcall*)(uint8_t, int32_t, double, const void*, uint8_t);
 
+using ImGuiBeginHookFn = bool(*)(const char*, bool*, int);
 using ImGuiSetNextWindowPosHookFn = void(*)(const ImVec2Raw*, int, const ImVec2Raw*);
 using ImGuiEndHookFn = void(*)();
 using ImGuiImageHookFn = void(__fastcall*)(const void*, const ImVec2Raw*, const ImVec2Raw*, const ImVec2Raw*);
@@ -337,6 +389,11 @@ CameraSnapshot g_camera{};
 MapBoundsSnapshot g_map_bounds{};
 MapCurrentSnapshot g_map_current{};
 const void* g_active_sim_ptr = nullptr;
+constexpr uint32_t kFullCreditsOffset = 0x111E8;
+constexpr double kMaxCredits = 1'000'000'000.0;
+bool g_local_gameplay = false;
+bool g_balance_valid = false;
+double g_balance = 0.0;
 const void* g_vehicle_sim_ptr = nullptr;
 std::unordered_map<std::string, KnownSiteResource> g_known_sites;
 std::string g_last_opened_site_id;
@@ -391,6 +448,17 @@ HudMissionFn g_orig_mission = nullptr;
 HudSeatFn g_orig_seat = nullptr;
 HudStickCardFn g_orig_stick_card = nullptr;
 HudBriefFn g_orig_brief = nullptr;
+FullBriefFn g_orig_full_brief = nullptr;
+FullMissionFn g_orig_full_mission = nullptr;
+FullBalanceFn g_orig_full_balance = nullptr;
+FullTruckCardFn g_orig_full_truck = nullptr;
+HudStickCardFn g_orig_full_track = nullptr;
+FullToolBeltFn g_orig_full_tool_belt = nullptr;
+FullDebugDumpFn g_orig_full_debug_dump = nullptr;
+ImGuiBeginHookFn g_orig_hud_begin = nullptr;
+std::atomic<bool> g_native_windows_active{false};
+std::atomic<uint32_t> g_native_windows_current{0};
+std::atomic<uint32_t> g_native_windows_previous{0};
 bool g_hud_slot_hooked[kHudSlotCount] = {};
 
 ImGuiSetNextWindowPosHookFn g_orig_set_next_pos = nullptr;
@@ -400,6 +468,8 @@ ImGuiAddImageHookFn g_orig_imgui_add_image = nullptr;
 
 // Thread-local active native HUD context while executing inside one of the 6 HUD detours.
 thread_local int tl_active_hud_slot = kHudNone;
+thread_local int tl_hud_window_depth = 0;
+thread_local bool tl_hud_window_drawn = false;
 thread_local bool tl_pos_override_armed = false;
 thread_local NativeHudPosOverride tl_pos_override{};
 thread_local MapScreenRect tl_map_rect{};
@@ -952,13 +1022,19 @@ struct ActiveHudScopeGuard {
     bool prev_armed = false;
     NativeHudPosOverride prev_override{};
     MapScreenRect prev_rect{};
+    int prev_depth = 0;
+    bool prev_drawn = false;
 
     explicit ActiveHudScopeGuard(int slot)
         : prev_slot(tl_active_hud_slot),
           prev_armed(tl_pos_override_armed),
           prev_override(tl_pos_override),
-          prev_rect(tl_map_rect) {
+          prev_rect(tl_map_rect),
+          prev_depth(tl_hud_window_depth),
+          prev_drawn(tl_hud_window_drawn) {
         tl_active_hud_slot = slot;
+        tl_hud_window_depth = 0;
+        tl_hud_window_drawn = false;
         tl_map_rect = MapScreenRect{};
         NativeHudPosOverride ov{};
         if (script_host_hud_get_pos_override(slot, ov) && ov.active) {
@@ -975,6 +1051,8 @@ struct ActiveHudScopeGuard {
         tl_pos_override_armed = prev_armed;
         tl_pos_override = prev_override;
         tl_map_rect = prev_rect;
+        tl_hud_window_depth = prev_depth;
+        tl_hud_window_drawn = prev_drawn;
     }
 };
 
@@ -1007,10 +1085,21 @@ void imgui_set_next_window_pos_detour(const ImVec2Raw* pos, int cond, const ImVe
     g_orig_set_next_pos(pos, cond, pivot);
 }
 
+bool imgui_hud_begin_detour(const char* name, bool* open, int flags) {
+    const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    const bool drawn = g_orig_hud_begin(name, open, flags);
+    world_hud_note_native_window(caller - g_layout.module_base, drawn);
+    return drawn;
+}
+
 void imgui_end_detour() {
     if (!g_orig_imgui_end) return;
     static thread_local bool in_end_detour = false;
-    if (!in_end_detour && tl_active_hud_slot >= 0 && tl_active_hud_slot < kHudSlotCount) {
+    bool at_hud_end = tl_active_hud_slot >= 0 && tl_active_hud_slot < kHudSlotCount;
+    if (at_hud_end && g_native_windows_active.load(std::memory_order_relaxed)) {
+        at_hud_end = tl_hud_window_depth > 0 && --tl_hud_window_depth == 0 && tl_hud_window_drawn;
+    }
+    if (!in_end_detour && at_hud_end) {
         in_end_detour = true;
         const int slot = tl_active_hud_slot;
         const MapScreenRect rect_copy = tl_map_rect;
@@ -1130,11 +1219,72 @@ uint64_t __fastcall hud_brief_detour(const char* a1, uint8_t a2) {
     return g_orig_brief ? g_orig_brief(a1, a2) : 0;
 }
 
+void __fastcall full_hud_brief_detour(const char* text, uint8_t expand) {
+    if (try_handle_hud_hide_or_replace(kHudBrief)) return;
+    ActiveHudScopeGuard scope(kHudBrief);
+    g_orig_full_brief(text, expand);
+}
+
+float __fastcall full_hud_mission_detour(void* jobs, uint8_t expanded, void* a3, void* a4,
+                                         void* a5, float a6, void* a7, void* a8, void* a9) {
+    // The original returns zero layout height when no mission panel is drawn.
+    if (try_handle_hud_hide_or_replace(kHudMissionNote)) return 0.0f;
+    ActiveHudScopeGuard scope(kHudMissionNote);
+    return g_orig_full_mission(jobs, expanded, a3, a4, a5, a6, a7, a8, a9);
+}
+
+void __fastcall full_hud_balance_detour(double balance, float y) {
+    if (try_handle_hud_hide_or_replace(kHudBalance)) return;
+    ActiveHudScopeGuard scope(kHudBalance);
+    g_orig_full_balance(balance, y);
+}
+
+float __fastcall full_hud_truck_detour(const void* truck, const void* sales, float y) {
+    // The caller stacks cards using the returned offset. A hidden card consumes no space.
+    if (try_handle_hud_hide_or_replace(kHudTruck)) return y;
+    ActiveHudScopeGuard scope(kHudTruck);
+    return g_orig_full_truck(truck, sales, y);
+}
+
+void __fastcall full_hud_track_detour(void* sim, uint8_t mode, float scale) {
+    if (try_handle_hud_hide_or_replace(kHudTrack)) return;
+    ActiveHudScopeGuard scope(kHudTrack);
+    g_orig_full_track(sim, mode, scale);
+}
+
+void __fastcall full_hud_tool_belt_detour(int32_t selected) {
+    const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    if (caller - g_layout.module_base != kFullToolBeltReturn) {
+        g_orig_full_tool_belt(selected);
+        return;
+    }
+    if (try_handle_hud_hide_or_replace(kHudToolBelt)) return;
+    g_orig_full_tool_belt(selected);
+    // The belt uses a foreground draw list instead of a native ImGui window.
+    world_hud_note_native_window(kFullToolBeltReturn, true);
+}
+
+bool __fastcall full_hud_debug_dump_detour(uint8_t show_dump, int32_t recording, double elapsed,
+                                           const void* connection, uint8_t mode) {
+    const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    if (caller - g_layout.module_base != kFullDebugDumpReturn || !show_dump) {
+        return g_orig_full_debug_dump(show_dump, recording, elapsed, connection, mode);
+    }
+    if (try_handle_hud_hide_or_replace(kHudDebugDump)) return false;
+    ActiveHudScopeGuard scope(kHudDebugDump);
+    return g_orig_full_debug_dump(show_dump, recording, elapsed, connection, mode);
+}
+
 bool create_and_enable_hook(void* target, void* detour, void** original) {
     MH_STATUS status = MH_CreateHook(target, detour, original);
     if (status == MH_OK) {
         status = MH_EnableHook(target);
         if (status != MH_OK) MH_RemoveHook(target);
+    }
+    if (status != MH_OK) {
+        log_line("WARN", "native HUD hook at RVA 0x%llX failed: %s",
+                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(target) - g_layout.module_base),
+                 MH_StatusToString(status));
     }
     return status == MH_OK;
 }
@@ -1144,6 +1294,16 @@ bool try_write_mem_field(uint8_t* base_bytes, uint32_t offset, T val) {
     if (!base_bytes || !memory_writable(base_bytes + offset, sizeof(T))) return false;
     std::memcpy(base_bytes + offset, &val, sizeof(T));
     return true;
+}
+
+void capture_local_context_locked(const uint8_t* bytes) {
+    uint8_t network = 1, replay = 1, restricted = 1;
+    g_local_gameplay = bytes &&
+        try_read_sim_field(bytes, 0x157E8, network) && network == 0 &&
+        try_read_sim_field(bytes, 0x157EA, replay) && replay == 0 &&
+        try_read_sim_field(bytes, 0x10490, restricted) && restricted == 0;
+    g_balance_valid = g_local_gameplay &&
+        try_read_sim_field(bytes, kFullCreditsOffset, g_balance) && std::isfinite(g_balance);
 }
 
 float clamp_f(float v, float lo, float hi) {
@@ -1503,7 +1663,7 @@ bool install_map_and_hud_hooks() {
         g_hud_slot_hooked[kHudVehicle] = true;
         ++hooked_count;
     }
-    if (scan_module_text_unique(module, kHudMissionAobPattern, rva) &&
+    if (!g_layout.full_build && scan_module_text_unique(module, kHudMissionAobPattern, rva) &&
         create_and_enable_hook(base + rva, reinterpret_cast<void*>(&hud_mission_detour),
                                reinterpret_cast<void**>(&g_orig_mission))) {
         g_hud_slot_hooked[kHudMissionNote] = true;
@@ -1520,23 +1680,45 @@ bool install_map_and_hud_hooks() {
         g_hud_slot_hooked[kHudMinimap] = true;
         ++hooked_count;
     }
-    if (scan_module_text_unique(module, kHudStickCardAobPattern, rva) &&
+    if (!g_layout.full_build && scan_module_text_unique(module, kHudStickCardAobPattern, rva) &&
         create_and_enable_hook(base + rva, reinterpret_cast<void*>(&hud_stick_card_detour),
                                reinterpret_cast<void**>(&g_orig_stick_card))) {
         g_hud_slot_hooked[kHudStickCard] = true;
         ++hooked_count;
     }
-    if (scan_module_text_unique(module, kHudBriefAobPattern, rva) &&
+    if (!g_layout.full_build && scan_module_text_unique(module, kHudBriefAobPattern, rva) &&
         create_and_enable_hook(base + rva, reinterpret_cast<void*>(&hud_brief_detour),
                                reinterpret_cast<void**>(&g_orig_brief))) {
         g_hud_slot_hooked[kHudBrief] = true;
         ++hooked_count;
     }
-    if (scan_module_text_unique(module, kHudSiteMapAobPattern, rva) &&
+    if (!g_layout.full_build && scan_module_text_unique(module, kHudSiteMapAobPattern, rva) &&
         create_and_enable_hook(base + rva, reinterpret_cast<void*>(&hud_site_map_detour),
                                reinterpret_cast<void**>(&g_orig_site_map))) {
         g_hud_slot_hooked[kHudSiteMap] = true;
         ++hooked_count;
+    }
+
+    if (g_layout.full_build && create_and_enable_hook(base + 0x01790410,
+            reinterpret_cast<void*>(&imgui_hud_begin_detour), reinterpret_cast<void**>(&g_orig_hud_begin))) {
+        g_native_windows_active.store(true, std::memory_order_release);
+        const auto install_full_slot = [&](int slot, uintptr_t offset, auto detour, auto& original) {
+            if (create_and_enable_hook(base + offset, reinterpret_cast<void*>(detour),
+                                       reinterpret_cast<void**>(&original))) {
+                g_hud_slot_hooked[slot] = true;
+                ++hooked_count;
+            } else {
+                log_line("WARN", "native HUD slot unavailable: %s", kHudSlotMeta[slot].name);
+            }
+        };
+        install_full_slot(kHudMissionNote, 0x01231AD0, &full_hud_mission_detour, g_orig_full_mission);
+        install_full_slot(kHudStickCard, 0x0128EF10, &hud_stick_card_detour, g_orig_stick_card);
+        install_full_slot(kHudBrief, 0x011C0C40, &full_hud_brief_detour, g_orig_full_brief);
+        install_full_slot(kHudBalance, 0x011FC710, &full_hud_balance_detour, g_orig_full_balance);
+        install_full_slot(kHudTruck, 0x011FCA50, &full_hud_truck_detour, g_orig_full_truck);
+        install_full_slot(kHudTrack, 0x0129F8F0, &full_hud_track_detour, g_orig_full_track);
+        install_full_slot(kHudToolBelt, 0x012B2140, &full_hud_tool_belt_detour, g_orig_full_tool_belt);
+        install_full_slot(kHudDebugDump, 0x0076D9E0, &full_hud_debug_dump_detour, g_orig_full_debug_dump);
     }
 
     // Optional marker projection hooks for minimap & site_map.
@@ -1552,15 +1734,19 @@ bool install_map_and_hud_hooks() {
     }
 
     if (hooked_count > 0) {
+        for (int i = 0; i < kHudSlotCount; ++i) {
+            if (g_hud_slot_hooked[i]) log_line("INFO", "native HUD slot active: %s", kHudSlotMeta[i].name);
+        }
         g_native_hud_api_active.store(true, std::memory_order_release);
     }
     if (((g_hud_slot_hooked[kHudMinimap] && image_hooked) ||
          (g_hud_slot_hooked[kHudSiteMap] && add_image_hooked)) && g_layout.map_bounds_ready) {
         g_map_api_active.store(true, std::memory_order_release);
     }
-    log_line("INFO", "native_hud_api=%s (%u/6 slots), map_api=%s (image=%s, add_image=%s)",
+    log_line("INFO", "native_hud_api=%s (%u slots), native_hud_windows=%s, map_api=%s (image=%s, add_image=%s)",
              g_native_hud_api_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE",
              hooked_count,
+             world_hud_windows_available() ? "ACTIVE" : "INACTIVE",
              g_map_api_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE",
              image_hooked ? "ON" : "OFF",
              add_image_hooked ? "ON" : "OFF");
@@ -1809,6 +1995,9 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
             }
         }
 
+        capture_local_context_locked(
+            g_layout.full_build && g_map_current.loaded && g_active_sim_ptr == sim ? bytes : nullptr);
+
         // Snapshot all live vehicles & active player seat (verified build, simulation thread only).
         g_vehicles.clear();
         if (g_layout.vehicle_ready) {
@@ -2031,6 +2220,8 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
 void world_hud_on_frame_begin(bool in_menu, float view_w, float view_h) {
     if (view_w > 0.0f) g_view_w = view_w;
     if (view_h > 0.0f) g_view_h = view_h;
+    g_native_windows_previous.store(g_native_windows_current.exchange(0, std::memory_order_acq_rel),
+                                    std::memory_order_release);
 
     MapCurrentSnapshot unloaded_map{};
     bool had_active_map = false;
@@ -2042,6 +2233,8 @@ void world_hud_on_frame_begin(bool in_menu, float view_w, float view_h) {
         g_site_map_open_latched.store(in_menu ? false : sm_seen, std::memory_order_release);
         if (in_menu) {
             std::lock_guard<std::mutex> guard(g_world_mutex);
+            g_local_gameplay = false;
+            g_balance_valid = false;
             g_world_time.valid = false;
             g_world_weather.valid = false;
             g_weather_ctrl.sim = nullptr;
@@ -2467,6 +2660,58 @@ bool world_hud_get_active_vehicle(VehicleSnapshot& out) {
     return false;
 }
 
+bool world_hud_local_context_available() {
+    return g_world_api_active.load(std::memory_order_acquire) &&
+        (g_layout.full_build || g_test_override_active);
+}
+
+bool world_hud_local_gameplay_active() {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    return g_local_gameplay;
+}
+
+bool world_hud_get_local_player(VehicleSnapshot& out) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (!g_local_gameplay) return false;
+    const VehicleSnapshot* walker = nullptr;
+    bool multiple_walkers = false;
+    for (const VehicleSnapshot& vehicle : g_vehicles) {
+        if (vehicle.active) {
+            out = vehicle;
+            return true;
+        }
+        if (vehicle.name == "walker") {
+            multiple_walkers = walker != nullptr;
+            walker = &vehicle;
+        }
+    }
+    if (!walker || multiple_walkers) return false;
+    out = *walker;
+    return true;
+}
+
+bool world_hud_get_balance(double& out) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (!g_balance_valid) return false;
+    out = g_balance;
+    return true;
+}
+
+const char* world_hud_change_balance(double value, bool absolute, double& out) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (!g_local_gameplay || !tl_live_sim_ptr || tl_live_sim_ptr != g_active_sim_ptr) {
+        return "local_gameplay_required";
+    }
+    if (!g_balance_valid) return "balance_unavailable";
+    const double next = absolute ? value : g_balance + value;
+    if (!absolute && value < 0 && next < 0) return "insufficient_funds";
+    if (!std::isfinite(next) || next < 0 || next > kMaxCredits) return "balance_out_of_range";
+    auto* bytes = const_cast<uint8_t*>(static_cast<const uint8_t*>(tl_live_sim_ptr));
+    if (!try_write_mem_field(bytes, kFullCreditsOffset, next)) return "balance_unavailable";
+    out = g_balance = next;
+    return nullptr;
+}
+
 bool world_hud_get_vehicle_by_id(uint32_t id, VehicleSnapshot& out) {
     if (id == 0) return false;
     std::lock_guard<std::mutex> guard(g_world_mutex);
@@ -2865,11 +3110,40 @@ std::vector<std::string> world_hud_list_slots() {
         }
     }
     if (!any_hooked && g_test_override_active) {
-        for (int i = 0; i < kHudSlotCount; ++i) {
+        for (int i = 0; i <= kHudSiteMap; ++i) {
             out.emplace_back(kHudSlotMeta[i].name);
         }
     }
     return out;
+}
+
+bool world_hud_windows_available() {
+    return g_native_windows_active.load(std::memory_order_acquire);
+}
+
+void world_hud_note_native_window(uintptr_t begin_return_rva, bool drawn) {
+    if (tl_hud_window_depth > 0) ++tl_hud_window_depth;
+    for (size_t i = 0; i < kFullHudWindows.size(); ++i) {
+        const FullHudWindow& window = kFullHudWindows[i];
+        if (window.begin_return != begin_return_rva) continue;
+        if (window.slot == kHudDebugDump && tl_active_hud_slot != kHudDebugDump) return;
+        if (drawn) g_native_windows_current.fetch_or(1u << i, std::memory_order_relaxed);
+        if (tl_hud_window_depth == 0 && tl_active_hud_slot != kHudNone &&
+            tl_active_hud_slot == window.slot) {
+            tl_hud_window_depth = 1;
+            tl_hud_window_drawn = drawn;
+        }
+        return;
+    }
+}
+
+std::vector<std::string> world_hud_list_drawn_windows() {
+    std::vector<std::string> result;
+    const uint32_t mask = g_native_windows_previous.load(std::memory_order_acquire);
+    for (size_t i = 0; i < kFullHudWindows.size(); ++i) {
+        if (mask & (1u << i)) result.emplace_back(kFullHudWindows[i].name);
+    }
+    return result;
 }
 
 bool world_hud_is_known_slot(const std::string& name) {
@@ -2890,7 +3164,11 @@ const char* world_hud_slot_name(int index) {
 
 bool world_hud_slot_active(int index) {
     if (index < 0 || index >= kHudSlotCount) return false;
-    return g_hud_slot_hooked[index] || g_test_override_active;
+    return g_hud_slot_hooked[index] || (g_test_override_active && index <= kHudSiteMap);
+}
+
+bool world_hud_slot_has_window(int index) {
+    return index != kHudToolBelt;
 }
 
 void world_hud_set_test_state(const WorldTimeSnapshot* time_snap,
@@ -2978,6 +3256,14 @@ void world_hud_set_test_vehicles(const std::vector<VehicleSnapshot>& vehicles) {
     g_vehicles = vehicles;
 }
 
+void world_hud_set_test_local_context(void* sim) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    g_test_override_active = true;
+    g_active_sim_ptr = sim;
+    tl_live_sim_ptr = sim;
+    capture_local_context_locked(static_cast<const uint8_t*>(sim));
+}
+
 void world_hud_set_test_feature_defaults(bool weather_cycle, bool weather_precip,
                                          bool open_edge_water, bool drive_right, bool hide_native_hud) {
     std::lock_guard<std::mutex> guard(g_world_mutex);
@@ -3002,6 +3288,10 @@ void world_hud_set_test_env(const WorldEnvSnapshot* env_snap) {
 void world_hud_reset_test_state() {
     std::lock_guard<std::mutex> guard(g_world_mutex);
     g_test_override_active = false;
+    g_local_gameplay = false;
+    g_balance_valid = false;
+    g_native_windows_current.store(0, std::memory_order_release);
+    g_native_windows_previous.store(0, std::memory_order_release);
     tl_live_sim_ptr = nullptr;
     g_active_sim_ptr = nullptr;
     g_vehicle_sim_ptr = nullptr;

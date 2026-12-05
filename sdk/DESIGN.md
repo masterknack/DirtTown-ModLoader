@@ -79,7 +79,7 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
   - World/session time, weather, terrain heightmap, camera transform/FOV/mode, active site identity (`Sim + 0x3B70` correlated with `sites/<id>/<id>.toml` in `resource_open`), and native HUD / map hooks with fail-closed AOB.
   - Confirmed `0x0030BD30` (editor command dispatcher) is reachable only from the editor loop (`0x002EE220`) and not from live gameplay (`0x00264540`); `v0.8.9` feature toggles will target verified reversible `Sim` state directly.
   - Confirmed real networking transport exists in the binary (`SteamNetworkingSockets v012`, `SteamMatchmaking v009`, `0x005DF6E0`, `data/net.toml`); discovery-only in `v0.8.8` (no `dt.net.*` or physics-sync claims).
-- **Implemented Lua API (`v0.8.8-dev2`)**:
+- **Implemented Lua API (`v0.8.8`)**:
   - `dt.on_toml(pattern, function(doc, path) ... end)` and lazy `ctx.text` + `ctx.toml` / `ctx.size` on `dt.on_resource` — zero-copy native TOML patching outside the 8 MiB Lua VM heap (handles >4 MiB site files cleanly) plus actionable OOM diagnostics.
   - `dt.world.time()`, `dt.world.weather()`, `dt.world.height_at(x, z)`
   - `dt.camera.get()` (returns `{ pos, dir, fov, yaw, pitch, roll, near, mode }`)
@@ -96,14 +96,50 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 - **Reversible features**: `dt.game.features()`, `feature(id)`, and `set_feature_enabled(id, enabled, scope)` expose an allowlist of session-scoped game mechanics. Their original state is restored when overrides clear.
 - **Local engine and transmission tuning**: `dt.vehicle.set(id, property, value)` supports `engine_torque`, `engine_max_rpm` and `gear_ratio_scale` for active vehicles using the supported wheel-drive solver. That solver consumes per-step settings and supplies forces to Jolt. `dt.vehicle.active().physics` reports baseline and applied values.
 
-### Phase 7 — v0.8.10: Additive Content Vertical Slice
-- Verify whether the game registries support adding a new entry. Ship one end-to-end addon content type only if a real extensible registry is confirmed; otherwise record the blocker and mark the capability deferred.
+## Full-Game API Coverage and Target
+
+The target build for this assessment is the installed Steam executable `0.1.0-32f1c090b71d`, build `27140130`, App ID `5275590` (SHA-256 `2c00bcf74f0c00ba3afa26fb5290cf8ffe9e77e64d12885ad0e3b2d5cff731ee`). Its current `data.pack` contains 752 resources. Resource families include 104 machine files, 29 site/map files, 80 UI files, 71 terrain brushes, 35 avatar files, 11 props, 356 sounds, language data, and top-level controls, world, shop, race, achievements, loadout, and network configuration. These counts establish what data domains exist; they do not prove that every file is extensible or that a native runtime API exists for it.
+
+| Game domain | Available to Lua in v0.8.9 | Coverage boundary |
+| :--- | :--- | :--- |
+| Mod loading and game resources | `dt.on_resource`, `dt.on_toml`, `dt.toml.*`, direct folder/ZIP mods | Replaces or transforms a resource when the game opens it. It is not hot reload, arbitrary asset registration, or proof that every edited field changes gameplay. |
+| Runtime, events, and controls | `dt.events.*`, `dt.time.*`, `dt.input.*`, `dt.storage.*`, `dt.events.emit` | Fixed-step and frame callbacks, lifecycle, player-configured action reads, mod messaging, and isolated persistence. There is no general game-command injection API. |
+| World and map | `dt.world.time/weather/height_at`, `dt.map.current/bounds/is_open/minimap_visible`, map markers | Current site identity and selected terrain/environment reads are exposed. Arbitrary terrain sculpting, water/material simulation control, and general world-object access are not. |
+| Camera and native UI | `dt.camera.get`, `dt.ui.*`, `dt.hud.*`, `dt.notify` | Camera is read-only. Lua panels are separate mod UI. Native HUD editing is limited to resolved game slots; it is not a general menu/page/widget replacement API. |
+| Weather, sky, and game switches | `dt.world.set_weather/clear_weather`, `dt.world.set_env/clear_env`, `dt.game.*` | Session-scoped, allowlisted, reversible changes only. This does not grant campaign unlocks, achievement edits, arbitrary editor commands, or permanent save changes. |
+| Vehicles and machine roster | `dt.vehicle.*`, `dt.entity.*` | Snapshots, active-seat telemetry, allowlisted local drivetrain changes, native delivery/placement, and safe removal of mod-owned vehicles. The entity roster is machine-focused; it is not a universal entity/component API. Jolt is reached through the game's verified wheel-drive path, not exposed as raw physics objects. |
+| Gameplay data domains | Resource overrides can edit supported data files such as machines, sites, controls, shop, race, and mission data | There are no general Lua APIs yet for player state/position, jobs/contracts/economy, cargo/materials, attachments, construction, or save-game mutation. Data presence alone does not establish a safe extension point. |
+| Multiplayer | Game binary contains Steam matchmaking/network transport and network configuration | No `dt.net.*` API is implemented. No supported host/client mod-message contract, authority model, compatibility handshake, or replicated entity/physics API has been established. |
+
+The product goal is to make the full game's meaningful systems observable and safely extendable from Lua, rather than exposing arbitrary pointers or unrestricted memory writes. A domain becomes an SDK feature only when its user-facing entry point, supported build, data contract, thread/lifecycle rules, failure behavior, rollback, `dt.has` capability, stubs, guide, example, and verification path are all defined. Read APIs should generally precede mutations; mutations should be validated, scoped, ownership-aware, and reversible wherever the game permits.
+
+### Highest-Value API Gaps
+
+1. **Player and session context:** a stable `dt.player` snapshot for on-foot position/orientation, current interaction/seat, and lifecycle transitions. The current entity snapshot can identify the walker as `kind = "player"` and expose its transform; what is missing is a dedicated player contract for movement mode, interaction target, and consistent on-foot versus seated state.
+2. **World interaction:** audited terrain/material/water reads and then narrowly scoped actions for the game's core earthmoving loop. Terrain mutation needs explicit cell/material bounds, simulation-thread execution, save behavior, and rollback semantics before it is exposed.
+3. **Machines and attachments:** classify entities and attachment relationships, expose supported machine state (cargo, damage/condition, fuel where present), and provide native actions through validated requests. Do not equate the current machine roster or vehicle spawner with a full ECS.
+4. **Gameplay systems:** read-only mission/job, contract, shop, and progression context first. Any mutation must distinguish session sandbox changes from campaign/save changes and must not silently alter achievements or player progression.
+5. **UI extension points:** extend the current mod panel and verified native HUD slots with stable game/menu lifecycle context. Native menu injection remains gated on discovering and testing the actual click/dispatch contract.
+6. **Multiplayer:** investigate Steam session lifecycle and message dispatch, then define host/client roles, mod compatibility, size/rate limits, and authority. Ship only after a real two-process host/client test; never imply physics synchronization from transport presence alone.
+7. **Additive content:** machine/site/asset registries may be data-driven, but arbitrary registration is unproven. Keep the v0.8.10 content slice conditional on a validated registry and an end-to-end in-game consumer.
+
+### Phase 7 — v0.8.10: SDK Coverage, Player Context, Economy & Conditional Additive Content
+- `v0.8.10-dev1` adds `dt.player.current()` for the local walker or occupied machine and `dt.economy` for native credits. Balance writes run on the gameplay tick in local sessions and can persist through normal game saves. See [Player and Economy](docs/PLAYER_AND_ECONOMY.md).
+- `v0.8.10-dev2` adds six native HUD control slots on the full Steam build and `dt.hud.windows()` to observe selected native windows that actually rendered in the last frame.
+- `v0.8.10-dev3` adds the tool belt and debug dump HUD panel, per-slot hook diagnostics, and direct visibility controls for the belt, balance and debug panel in the World & HUD example.
+- `v0.8.10-dev4` fixes installation of the balance slot. MinHook decodes only the instructions it relocates, then jumps back to the original AVX instruction.
+- `v0.8.10-dev5` adds the experimental [Workshop Teal](examples/lua_workshop_teal/) resource-patching example. A live session confirmed the patch reached `paints.toml`. The forward station paint shop still displayed the same 24 stock swatches.
+- `v0.8.10-dev6` adds a build-gated paint shop hook that extends the existing native swatch grid by one row. The updated Workshop Teal ZIP registers a color through `dt.paint.add` during initialization. Verify positioning, selection, paint purchase and persistence in the real shop before promoting the capability.
+- `v0.8.10-dev6` adds the MODS issue preview and GitHub draft handoff, plus the opt-in GitHub Releases updater. Check both player-facing entry points in a packaged installation before the stable release.
+- Before the stable release, verify player and balance behavior across save reloads, seat changes and map transitions. Interaction targets, shop transactions and mission APIs remain open.
+- Verify whether game registries support adding an entry. Ship one end-to-end addon content type only if a real extensible registry is confirmed; otherwise record the blocker and defer it.
+- On Steam build `27140130`, the forward station paint shop draws 24 RGB entries from a fixed executable table. Adding a `[[paint]]` record in `paints.toml` leaves that palette unchanged. A paint-shop addon needs a separately validated native extension point and a save/load test. ZIP resources outside the original archive still need their own registration path.
 - Connect ZIP addon install, manifest/ID/dependency/conflict validation, registration, in-game discoverability/use, and safe disable/removal. Test rollback and save compatibility. This is a bounded vertical slice, not a promise of arbitrary new machines or assets.
 
 ### Phase 8 — v0.8.11: Network API MVP (Gated on Game Support)
-- Confirm transport, session lifecycle, peer identity/roles, host authority, protocol compatibility, and supported message path before designing `dt.net.*`.
+- The binary contains Steam transport and matchmaking, but that is not yet a mod API. Confirm transport and lobby lifecycle, peer identity/roles, host authority, protocol compatibility, and a message path before designing `dt.net.*`.
 - If supported, expose bounded, validated mod messages and session/peer lifecycle through Lua; gameplay mutations remain host-authoritative and allowlisted.
-- Verify with a real host and client. If the game has no safe transport integration point, mark `net_api` unsupported/deferred; do not imply physics or object replication.
+- Verify with a real host and client. If there is no safe integration point or testable authority model, leave `net_api` deferred and do not imply physics or object replication.
 
 ### Phase 9 — v0.8.12: SDK Stabilization & API Freeze Preparation
 - Reconcile runtime capabilities, `dt.has(...)`, LuaLS stubs, docs, and examples; define errors, lifecycle, thread rules, permissions, and compatibility for each API.
@@ -134,11 +170,12 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 | `input_api` | `v0.8.6` | `dt.input.is_down / just_pressed / axis / is_captured` and standalone `on_hotkey` |
 | `storage` | `v0.8.7` | Sandboxed per-mod JSON persistence (`dt.storage.get / set`) |
 | `hud_api` | `v0.8.7` | Anchored HUD helpers, `dt.notify(...)` toasts, and opt-in Mod Toolbar |
-| `world_api` | `v0.8.8-dev1` | World time, weather, terrain queries (`dt.world.*`), and active map identity (`dt.map.current()`) |
-| `camera_api` | `v0.8.8-dev1` | Camera transform, FOV, and mode queries (`dt.camera.*`) |
-| `map_api` | `v0.8.8-dev1` | Map/minimap state, bounds, and custom mod markers (`dt.map.*`) |
-| `native_hud_api` | `v0.8.8-dev1` | Hide, reposition, extend, or replace native game HUD elements (`dt.hud.*`) |
-| `toml_doc` | `v0.8.8-dev2` | Zero-copy native TOML patching (`dt.on_toml` / `ctx.toml`) outside the 8 MiB Lua VM heap |
+| `world_api` | `v0.8.8` | World time, weather, terrain queries (`dt.world.*`), and active map identity (`dt.map.current()`) |
+| `camera_api` | `v0.8.8` | Camera transform, FOV, and mode queries (`dt.camera.*`) |
+| `map_api` | `v0.8.8` | Map/minimap state, bounds, and custom mod markers (`dt.map.*`) |
+| `native_hud_api` | `v0.8.8` | Hide, reposition, extend, or replace resolved native game HUD elements (`dt.hud.*`) |
+| `native_hud_windows` | `v0.8.10-dev2` | Report which tracked native windows were drawn in the last frame via `dt.hud.windows()`. |
+| `toml_doc` | `v0.8.8` | Zero-copy native TOML patching (`dt.on_toml` / `ctx.toml`) outside the 8 MiB Lua VM heap |
 | `vehicle_api` | `v0.8.9` | Live vehicle snapshots and active-seat speed, engine RPM, and available drive-range telemetry (`dt.vehicle.*`). |
 | `vehicle_tuning` | `v0.8.9` | Reversible local drive range selection with `dt.vehicle.set` on full Steam build `27140130`. |
 | `vehicle_physics` | `v0.8.9` | Reversible local engine and gear-ratio tuning for supported wheel-driven vehicles on full Steam build `27140130`. |
@@ -148,3 +185,7 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 | `game_features` | `v0.8.9` | Allowlisted reversible session feature toggles (`dt.game.features / feature / set_feature_enabled / clear_feature`) |
 | `weather_control` | `v0.8.9` | Reversible live session weather control (`dt.world.set_weather`, `dt.world.clear_weather`). Supported on Steam build `27140130`. |
 | `env_control` | `v0.8.9` | Reversible live sky/sun/cloud/night environment control (`dt.world.env`, `dt.world.set_env`, `dt.world.clear_env`). Supported on Steam build `27140130`. |
+| `player_api` | `v0.8.10-dev1` | Local walker or occupied machine snapshot through `dt.player.current`. |
+| `economy_api` | `v0.8.10-dev1` | Read and change native credits in local gameplay through `dt.economy`. |
+| `paint_shop_api` | `v0.8.10-dev6` | Register a swatch during script initialization on Steam build `27140130`. Colors appear in a shared extra row during local gameplay. |
+| `net_api` | Deferred | No mod-facing network API; Steam transport discovery does not establish a safe message or replication contract. |

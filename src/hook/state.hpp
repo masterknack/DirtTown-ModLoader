@@ -31,7 +31,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.9"
+#define MODLOADER_VERSION "0.8.10"
 #endif
 
 namespace dt_hook {
@@ -206,10 +206,11 @@ extern bool g_debug_mode;
 extern bool g_draft_debug_mode;
 extern bool g_saved_debug_mode;
 extern bool g_telemetry_enabled;
+extern bool g_telemetry_blocked;
 extern std::string g_onboarding_mode;
 extern std::string g_onboarding_version;
 extern std::vector<std::string> g_onboarding_bullets;
-bool write_onboarding_choice_file(bool telemetry_enabled);
+bool write_onboarding_choice_file(bool telemetry_enabled, bool acknowledge_only = false);
 extern std::vector<ActiveMod> g_mods;
 extern std::vector<ActiveResource> g_resources;
 extern std::vector<ActiveScript> g_scripts;
@@ -396,6 +397,11 @@ bool world_hud_get_map_bounds(MapBoundsSnapshot& out);
 bool world_hud_get_map_current(MapCurrentSnapshot& out);
 std::vector<VehicleSnapshot> world_hud_get_vehicles();
 bool world_hud_get_active_vehicle(VehicleSnapshot& out);
+bool world_hud_local_context_available();
+bool world_hud_local_gameplay_active();
+bool world_hud_get_local_player(VehicleSnapshot& out);
+bool world_hud_get_balance(double& out);
+const char* world_hud_change_balance(double value, bool absolute, double& out);
 bool world_hud_get_vehicle_by_id(uint32_t id, VehicleSnapshot& out);
 size_t world_hud_vehicle_count();
 bool world_hud_vehicle_tuning_available();
@@ -432,10 +438,14 @@ bool world_hud_query_height_at(float x, float z, float& height_out);
 bool world_hud_is_map_open();
 bool world_hud_is_minimap_visible();
 std::vector<std::string> world_hud_list_slots();
+bool world_hud_windows_available();
+std::vector<std::string> world_hud_list_drawn_windows();
+void world_hud_note_native_window(uintptr_t begin_return_rva, bool drawn);
 bool world_hud_is_known_slot(const std::string& name);
 int world_hud_slot_index(const std::string& name);
 const char* world_hud_slot_name(int index);
 bool world_hud_slot_active(int index);
+bool world_hud_slot_has_window(int index);
 void world_hud_set_test_state(const WorldTimeSnapshot* time_snap,
                               const WorldWeatherSnapshot* weather_snap,
                               const CameraSnapshot* cam_snap,
@@ -445,6 +455,7 @@ void world_hud_set_test_state(const WorldTimeSnapshot* time_snap,
                               int32_t grid_ox, int32_t grid_oz, float cell_size, float fallback_h);
 void world_hud_set_test_map(const MapCurrentSnapshot* map_snap, bool emit_lifecycle_events = true);
 void world_hud_set_test_vehicles(const std::vector<VehicleSnapshot>& vehicles);
+void world_hud_set_test_local_context(void* sim);
 void world_hud_set_test_feature_defaults(bool weather_cycle, bool weather_precip,
                                          bool open_edge_water, bool drive_right, bool hide_native_hud);
 void world_hud_set_test_env(const WorldEnvSnapshot* env_snap);

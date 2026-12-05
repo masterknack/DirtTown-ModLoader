@@ -1,0 +1,8 @@
+[mod]
+id = "lua-credit-manager"
+name = "Credit Manager"
+version = "1.0.0"
+author = "MasterKnack"
+description = "Inspect the local player and adjust the native credit balance."
+enabled = true
+priority = 0

@@ -3,6 +3,7 @@
 #include "script_host.hpp"
 
 #include <cmath>
+#include <shellapi.h>
 
 namespace dt_hook {
 
@@ -112,6 +113,10 @@ LARGE_INTEGER g_qpc_last{};
 bool g_qpc_initialized = false;
 
 void render_native_mods_panel();
+bool g_issue_form_open = false;
+bool g_issue_diagnostics = true;
+int g_issue_category = 0;
+int g_issue_open_result = 0;
 
 bool is_game_foreground() {
     HWND foreground = GetForegroundWindow();
@@ -711,6 +716,83 @@ void render_manage_tab(const LiveUiSnapshot& snapshot, float avail_w, float font
     }
 }
 
+std::string issue_url_encode(const std::string& value) {
+    constexpr char hex[] = "0123456789ABCDEF";
+    std::string encoded;
+    for (unsigned char ch : value) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' || ch == '~') {
+            encoded += static_cast<char>(ch);
+        } else {
+            encoded += '%';
+            encoded += hex[ch >> 4];
+            encoded += hex[ch & 15];
+        }
+    }
+    return encoded;
+}
+
+void render_issue_form(const LiveUiSnapshot& snapshot, const ScriptHostSummary& lua,
+                       float width, float font_size, int theme) {
+    const auto line = [&](const std::string& text) {
+        draw_wrapped_line(4, text, width, kInkMuted, font_size * 0.35f);
+    };
+    const char* categories[] = {"Mods", "Game launch", "In-game UI"};
+    for (int i = 0; i < 3; ++i) {
+        if (i) g_menu_same_line(0.0f, font_size * 0.35f);
+        if (g_game_menu_button(categories[i], theme, g_issue_category == i, 0.88f, nullptr)) {
+            g_issue_category = i;
+            g_issue_open_result = 0;
+        }
+    }
+    if (g_game_menu_button(g_issue_diagnostics ? "[x] include counters##modloader.issue_stats"
+                                              : "[ ] include counters##modloader.issue_stats",
+                           theme, g_issue_diagnostics, 0.88f, nullptr)) {
+        g_issue_diagnostics = !g_issue_diagnostics;
+        g_issue_open_result = 0;
+    }
+    line("Preview for a public GitHub issue. Add your description in the browser and submit there.");
+    const std::string title = std::string(categories[g_issue_category]) + ": describe the problem";
+    line(title);
+    std::string body;
+    const auto field = [&](const std::string& text) {
+        line(text);
+        body += text + '\n';
+    };
+    const std::string build = g_game_executable_hash == kFullGame27140130Sha256
+        ? "27140130" : "unidentified";
+    field("ModLoader: " MODLOADER_VERSION);
+    field("Steam build: " + build);
+    if (g_issue_diagnostics) {
+        field(snapshot.overlay_mode == "DYNAMIC" ? "Overlay: Dynamic" : "Overlay: Archive");
+        field("Resource errors: " + std::to_string(snapshot.counts.errors));
+        field("Parser errors: " + std::to_string(snapshot.parser_errors_total));
+        field("Lua errors: " + std::to_string(lua.failed_scripts + lua.runtime_errors));
+    }
+    field("What happened and how can it be reproduced?");
+
+    if (g_game_menu_button("open GitHub draft##modloader.issue_open", theme, false, 0.88f, nullptr)) {
+        const std::string url = "https://github.com/masterknack/DirtTown-ModLoader/issues/new?title=" +
+            issue_url_encode(title) + "&body=" + issue_url_encode(body);
+        g_issue_open_result = reinterpret_cast<INT_PTR>(ShellExecuteA(
+            nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32 ? 1 : -1;
+    }
+    if (g_issue_open_result > 0) line("Browser requested. Check the draft there when online.");
+    if (g_issue_open_result < 0) line("Could not open the browser. Check your default browser and try again.");
+}
+
+void render_telemetry_control(int theme, float width, float font_size) {
+    if (g_telemetry_blocked) {
+        draw_wrapped_line(4, "Telemetry: off (launch override)", width, kInkMuted, font_size * 0.35f);
+        return;
+    }
+    const char* label = g_telemetry_enabled ? "telemetry: on##modloader.telemetry" : "telemetry: off##modloader.telemetry";
+    if (g_game_menu_button(label, theme, g_telemetry_enabled, 0.86f, nullptr)) {
+        const bool next = !g_telemetry_enabled;
+        if (write_onboarding_choice_file(next)) g_telemetry_enabled = next;
+    }
+}
+
 void render_diagnostics_tab(const LiveUiSnapshot& snapshot, float avail_w, float font_sz, int theme_kind) {
     std::string subtitle;
     uint32_t subtitle_color = kInkMuted;
@@ -770,12 +852,8 @@ void render_diagnostics_tab(const LiveUiSnapshot& snapshot, float avail_w, float
             g_draft_debug_mode = !g_draft_debug_mode;
             save_draft_action("SAVE");
         }
-        g_menu_same_line(0.0f, font_sz * 0.35f);
-        const char* tel_label = g_telemetry_enabled ? "telemetry: on##modloader.tel_tog" : "telemetry: off##modloader.tel_tog";
-        if (g_game_menu_button(tel_label, theme_kind, g_telemetry_enabled, 0.88f, nullptr)) {
-            g_telemetry_enabled = !g_telemetry_enabled;
-            write_onboarding_choice_file(g_telemetry_enabled);
-        }
+        if (!g_telemetry_blocked) g_menu_same_line(0.0f, font_sz * 0.35f);
+        render_telemetry_control(theme_kind, avail_w, font_sz);
     }
     if (script_host_panel_count() > 0) {
         g_menu_same_line(0.0f, font_sz * 0.35f);
@@ -1074,14 +1152,8 @@ void render_native_mods_panel() {
                 }
 
                 if (!g_expert_mode) {
-                    g_menu_same_line(0.0f, font_sz * 0.35f);
-                    const char* tel_lbl = g_telemetry_enabled
-                        ? "telemetry: on##modloader.tel_simple"
-                        : "telemetry: off##modloader.tel_simple";
-                    if (g_game_menu_button(tel_lbl, theme_kind, g_telemetry_enabled, 0.86f, nullptr)) {
-                        g_telemetry_enabled = !g_telemetry_enabled;
-                        write_onboarding_choice_file(g_telemetry_enabled);
-                    }
+                    if (!g_telemetry_blocked) g_menu_same_line(0.0f, font_sz * 0.35f);
+                    render_telemetry_control(theme_kind, avail_w, font_sz);
                     if (total_issues > 0) {
                         g_menu_same_line(0.0f, font_sz * 0.35f);
                         const std::string issue_lbl = count_label(total_issues, "issue", "issues") +
@@ -1099,7 +1171,15 @@ void render_native_mods_panel() {
                 g_panel_tab = 1;
             }
 
-            if (g_panel_tab == 0 && g_has_catalog) {
+            if (g_game_menu_button(g_issue_form_open ? "back to mods##modloader.issue_form"
+                                                    : "report an issue##modloader.issue_form",
+                                   theme_kind, g_issue_form_open, 0.88f, nullptr)) {
+                g_issue_form_open = !g_issue_form_open;
+                g_issue_open_result = 0;
+            }
+            if (g_issue_form_open) {
+                render_issue_form(snapshot, lua_info, avail_w, font_sz, theme_kind);
+            } else if (g_panel_tab == 0 && g_has_catalog) {
                 render_manage_tab(snapshot, avail_w, font_sz, theme_kind);
             } else {
                 render_diagnostics_tab(snapshot, avail_w, font_sz, theme_kind);
@@ -1440,7 +1520,7 @@ void render_onboarding_modal(float view_w, float view_h) {
             g_ui.dummy(&sp2);
             if (btn_fn("Got it##dtmod.onb_ok", theme_kind, true, 0.92f, nullptr)) {
                 g_onboarding_dismissed = true;
-                write_onboarding_choice_file(g_telemetry_enabled);
+                write_onboarding_choice_file(g_telemetry_enabled, true);
             }
         }
 

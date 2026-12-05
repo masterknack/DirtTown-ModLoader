@@ -1,10 +1,52 @@
 #include "state.hpp"
 #include "scanner.hpp"
 #include "script_host.hpp"
+#include "paint_shop.hpp"
 
 using namespace dt_hook;
 
 namespace {
+
+void balance_hook_test_detour() {}
+
+bool test_trampoline_resumes_at_avx_instruction() {
+    // The full build's balance renderer has ten legacy prologue bytes,
+    // followed by a VEX instruction. The jump back must land on the VEX prefix.
+    constexpr uint8_t prologue[] = {
+        0x57, 0x56, 0x53, 0x48, 0x81, 0xEC, 0x60, 0x01, 0x00, 0x00,
+        0xC5, 0xF8, 0x11, 0xB4, 0x24, 0xF0, 0x00, 0x00, 0x00,
+    };
+    constexpr size_t copied_size = 10;
+    auto* code = static_cast<uint8_t*>(
+        VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!code) return false;
+    std::memcpy(code, prologue, sizeof(prologue));
+    auto* unsupported = code + 64;
+    std::memcpy(unsupported, prologue + copied_size, sizeof(prologue) - copied_size);
+    DWORD old_protection = 0;
+    bool ok = VirtualProtect(code, 4096, PAGE_EXECUTE_READ, &old_protection) != FALSE;
+    void* original = nullptr;
+    auto* detour = reinterpret_cast<void*>(&balance_hook_test_detour);
+    if (ok) {
+        ok = MH_CreateHook(code, detour, &original) == MH_OK;
+        if (ok) {
+            const auto* trampoline = static_cast<const uint8_t*>(original);
+            uintptr_t resume = 0;
+            std::memcpy(&resume, trampoline + copied_size + 6, sizeof(resume));
+            ok = std::memcmp(trampoline, prologue, copied_size) == 0 &&
+                trampoline[copied_size] == 0xFF && trampoline[copied_size + 1] == 0x25 &&
+                resume == reinterpret_cast<uintptr_t>(code + copied_size);
+            if (ok) ok = MH_EnableHook(code) == MH_OK && code[0] == 0xE9;
+            ok = (MH_RemoveHook(code) == MH_OK) && ok;
+            ok = ok && std::memcmp(code, prologue, sizeof(prologue)) == 0;
+        }
+        const MH_STATUS unsupported_status = MH_CreateHook(unsupported, detour, nullptr);
+        if (unsupported_status == MH_OK) MH_RemoveHook(unsupported);
+        ok = ok && unsupported_status == MH_ERROR_UNSUPPORTED_FUNCTION;
+    }
+    VirtualFree(code, 0, MEM_RELEASE);
+    return ok;
+}
 
 size_t g_test_allocations = 0;
 size_t g_test_frees = 0;
@@ -59,6 +101,16 @@ bool write_test_file(const std::wstring& path, const std::string& contents) {
 }  // namespace
 
 int main() {
+    const double teal[]{0.12, 0.64, 0.61};
+    const double invalid_paint[]{0.5, 1.5, 0.7};
+    if (paint_shop_add("mod.teal", teal) || paint_shop_count() != 1 ||
+        strcmp(paint_shop_add("mod.teal", teal), "duplicate_id") != 0 ||
+        strcmp(paint_shop_add("mod.bad", invalid_paint), "invalid_color") != 0 ||
+        paint_shop_add("another.teal", teal) ||
+        strcmp(paint_shop_add("third.teal", teal), "palette_full") != 0) return 234;
+    paint_shop_truncate(1);
+    if (paint_shop_count() != 1 || paint_shop_add("third.teal", teal)) return 235;
+    paint_shop_truncate(0);
     const std::wstring test_dir = module_directory();
     const std::wstring runtime_dir = test_dir + L"\\.runtime";
     CreateDirectoryW(runtime_dir.c_str(), nullptr);
@@ -334,6 +386,7 @@ int main() {
     if (!get_ucrt_stream || !ucrt_vfprintf) return 7;
     FILE* ucrt_stderr = get_ucrt_stream(2);
     if (!ucrt_stderr || MH_Initialize() != MH_OK) return 8;
+    if (!test_trampoline_resumes_at_avx_instruction()) return 233;
     g_parser_diagnostics.clear();
     g_resources[0].parser_errors = 0;
     g_mods[0].parser_errors = 0;
@@ -1192,6 +1245,15 @@ int main() {
     g_camera_api_active.store(true);
     g_map_api_active.store(true);
     g_native_hud_api_active.store(true);
+    world_hud_note_native_window(0x011FC7CB, true);  // Balance.
+    world_hud_note_native_window(0x011FC7CB, true);  // Duplicate draw.
+    world_hud_note_native_window(0x0127ED50, true);  // Station board.
+    world_hud_note_native_window(0x0079B33D, true);  // Tool belt, without Begin.
+    world_hud_note_native_window(0x0076DAB1, true);  // Diagnostics without a dump button.
+    world_hud_note_native_window(0x011F3B46, false); // Collapsed pause menu.
+    world_hud_note_native_window(0x00001000, true);  // Unrecognized Begin caller.
+    if (!world_hud_list_drawn_windows().empty()) return 232;
+    world_hud_on_frame_begin(false, 1280, 720);
     const std::string world_hud_lua = R"LUA(
         assert(dt.has("world_api") and dt.has("camera_api") and dt.has("map_api") and dt.has("native_hud_api"))
         assert(dt.world.time().tick == 120 and dt.world.time().seconds == 2)
@@ -1204,6 +1266,8 @@ int main() {
         assert(dt.map.set_marker("same-id", { x = -1, z = 1, label = "Updated" }))
         assert(not pcall(dt.map.set_marker, "bad", { x = 1e100, z = 0 }))
         assert(#dt.hud.list() == 6)
+        local drawn = dt.hud.windows()
+        assert(#drawn == 3 and drawn[1] == "balance" and drawn[2] == "tool_belt" and drawn[3] == "station_board")
         assert(dt.hud.set_pos("vehicle_hud", { anchor = "top_right", x = -16, y = 20 }))
         assert(not pcall(dt.hud.set_pos, "vehicle_hud", { anchor = "invalid" }))
         assert(dt.hud.set_visible("mission_note", false) and not dt.hud.is_visible("mission_note"))
@@ -1537,6 +1601,61 @@ int main() {
     world_hud_reset_test_state();
     g_vehicle_api_active.store(false);
     g_game_features_active.store(false);
+
+    // v0.8.10-dev1 local economy through the Lua host and a synthetic Sim buffer.
+    {
+        std::vector<uint8_t> sim(0x157EB);
+        constexpr size_t credits_offset = 0x111E8;
+        double balance = 20.25;
+        std::memcpy(sim.data() + credits_offset, &balance, sizeof(balance));
+        VehicleSnapshot walker{};
+        walker.id = 42;
+        walker.name = "walker";
+        walker.pos_x = 12.5;
+        g_world_api_active.store(true);
+        g_vehicle_api_active.store(true);
+        world_hud_set_test_vehicles({walker});
+        world_hud_set_test_local_context(sim.data());
+        const auto initial_errors = script_host_summary().runtime_errors;
+        const std::string source = R"LUA(
+            assert(dt.has("economy_api") and dt.has("player_api"))
+            assert(dt.economy.balance() == 20.25)
+            local player = assert(dt.player.current())
+            assert(player.mode == "on_foot" and player.pos.x == 12.5 and player.id == 42)
+            local balance, reason = dt.economy.add(4)
+            assert(balance == nil and reason == "tick_required")
+            dt.events.on_tick(function(_, tick)
+                if tick == 1 then
+                    assert(dt.economy.add(2.5) == 22.75)
+                    assert(dt.economy.spend(2.75) == 20)
+                    local updated, why = dt.economy.spend(25)
+                    assert(updated == nil and why == "insufficient_funds")
+                    updated, why = dt.economy.add(math.huge)
+                    assert(updated == nil and why == "invalid_amount")
+                    updated, why = dt.economy.set_balance(1000000001)
+                    assert(updated == nil and why == "balance_out_of_range")
+                    assert(dt.economy.balance() == 20 and dt.economy.set_balance(0) == 0)
+                    assert(dt.economy.add(36.75) == 36.75)
+                else
+                    assert(dt.economy.balance() == nil and dt.player.current() == nil)
+                    local updated, why = dt.economy.add(100)
+                    assert(updated == nil and why == "local_gameplay_required")
+                end
+            end)
+        )LUA";
+        if (!script_host_load_source(L"economy-test", L"EconomyTest", L"EconomyTest/scripts/init.lua",
+                                     source, lua_err)) return 230;
+        script_host_dispatch_tick(1.0f / 60.0f, 1);
+        sim[0x157E8] = 1;
+        world_hud_set_test_local_context(sim.data());
+        script_host_dispatch_tick(1.0f / 60.0f, 2);
+        std::memcpy(&balance, sim.data() + credits_offset, sizeof(balance));
+        if (balance != 36.75 || script_host_summary().runtime_errors != initial_errors) return 231;
+        script_host_shutdown();
+        world_hud_reset_test_state();
+        g_world_api_active.store(false);
+        g_vehicle_api_active.store(false);
+    }
 
     // v0.8.9-dev2 regression: reversible live weather & Look* sky/environment control.
     script_host_shutdown();

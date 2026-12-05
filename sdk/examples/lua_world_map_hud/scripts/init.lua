@@ -5,8 +5,11 @@ local has_camera = dt.has("camera_api")
 local has_map = dt.has("map_api")
 local has_weather_control = dt.has("weather_control")
 local has_env_control = dt.has("env_control")
-local has_vehicle_hud = false
-local slot = "vehicle_hud"
+local has_hud_windows = dt.has("native_hud_windows")
+local slots = dt.has("native_hud_api") and dt.hud.list() or {}
+local supported = {}
+for _, name in ipairs(slots) do supported[name] = true end
+local slot_index = 1
 local terrain_height
 local marker_active = false
 local last_map_event = "none"
@@ -18,12 +21,6 @@ dt.events.on("map_unloaded", function(map)
     last_map_event = "unloaded " .. map.id
     terrain_height = nil
 end)
-
-if dt.has("native_hud_api") then
-    for _, name in ipairs(dt.hud.list()) do
-        if name == slot then has_vehicle_hud = true end
-    end
-end
 
 if has_world and has_camera and dt.has("tick_events") then
     dt.events.on_tick(function()
@@ -78,23 +75,48 @@ dt.ui.panel("world_map_hud", "World & HUD", function(ui)
         end
     end
 
-    if has_vehicle_hud then
+    if has_hud_windows then
         ui.separator()
-        if ui.button("Extend") then
-            dt.hud.clear(slot)
-            dt.hud.extend(slot, function(hud) hud.text("SDK example extension") end)
+        local drawn = dt.hud.windows()
+        ui.text(#drawn > 0 and ("Native windows: " .. table.concat(drawn, ", "))
+            or "No tracked native windows", "muted")
+    end
+
+    if #slots > 0 then
+        ui.separator()
+        for _, name in ipairs({"tool_belt", "balance", "debug_dump"}) do
+            if supported[name] then
+                local visible = dt.hud.is_visible(name)
+                if ui.button((visible and "Hide " or "Show ") .. name) then
+                    dt.hud.set_visible(name, not visible)
+                end
+            elseif has_hud_windows then
+                ui.text(name .. " control unavailable", "muted")
+            end
         end
-        ui.same_line()
+        if ui.button("Select slot: " .. slots[slot_index]) then
+            slot_index = slot_index % #slots + 1
+        end
+        local slot = slots[slot_index]
+        if slot ~= "tool_belt" then
+            if ui.button("Extend") then
+                dt.hud.clear(slot)
+                dt.hud.extend(slot, function(hud) hud.text("SDK example extension") end)
+            end
+            ui.same_line()
+        end
         if ui.button("Replace") then
             dt.hud.clear(slot)
             dt.hud.replace(slot, function(hud) hud.text("SDK example replacement") end)
         end
-        if ui.button("Move") then
-            dt.hud.clear(slot)
-            dt.hud.set_pos(slot, { anchor = "top_center", x = 0, y = 32 })
+        if slot ~= "tool_belt" then
+            if ui.button("Move") then
+                dt.hud.clear(slot)
+                dt.hud.set_pos(slot, { anchor = "top_center", x = 0, y = 32 })
+            end
+            ui.same_line()
         end
-        ui.same_line()
         if ui.button("Hide") then dt.hud.set_visible(slot, false) end
-        if ui.button("Restore vehicle HUD") then dt.hud.clear(slot) end
+        if ui.button("Restore selected HUD slot") then dt.hud.clear(slot) end
     end
 end, { x = 24, y = 140, width = 320, open = true, toolbar = "WORLD", auto_cursor = true, show_in = "gameplay" })
