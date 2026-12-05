@@ -18,6 +18,14 @@ jobs:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Reject non-stable release tags
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+$') {
+            throw 'Only stable vX.Y.Z tags can publish release packages.'
+          }
+
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -108,10 +116,7 @@ jobs:
           )
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag @files --repo $env:GITHUB_REPOSITORY --clobber
-            if ($LASTEXITCODE -ne 0) { throw 'Could not upload release assets.' }
-            gh release edit $tag --repo $env:GITHUB_REPOSITORY --title "DirtTown ModLoader $version" --notes-file $notes.FullName
-          } else {
-            gh release create $tag @files --repo $env:GITHUB_REPOSITORY --title "DirtTown ModLoader $version" --notes-file $notes.FullName --verify-tag
+            throw 'A release already exists for this tag. Inspect it and resolve the partial publication explicitly.'
           }
+          gh release create $tag @files --repo $env:GITHUB_REPOSITORY --title "DirtTown ModLoader $version" --notes-file $notes.FullName --verify-tag
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }

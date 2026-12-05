@@ -9,6 +9,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($InstallToGame) {
+    throw 'Direct installation is disabled. Use .agents/workflow/scripts/version_build.py for verified local deployment.'
+}
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $OutputRoot) { $OutputRoot = Join-Path $repoRoot 'dist' }
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
@@ -187,16 +190,15 @@ try {
     }
 
     $hookTestSource = Join-Path $repoRoot 'tests\cpp\hook_tests.cpp'
-    if (Test-Path -LiteralPath $hookTestSource) {
-        $hookTestExe = Join-Path $buildRoot 'hook-tests.exe'
-        $testArgs = @(
-            '-O2', '-std=c++20', '-D_WIN32_WINNT=0x0601',
-            "-I$includeRoot", "-I$hookSrcRoot",
-            $hookTestSource
-        ) + $hookLibSources + $objects + @('-luser32', '-lbcrypt', '-o', $hookTestExe)
-        Invoke-Native $gpp.Source $testArgs
-        Invoke-Native $hookTestExe @()
-    }
+    if (-not (Test-Path -LiteralPath $hookTestSource)) { throw 'Required native test source is missing.' }
+    $hookTestExe = Join-Path $buildRoot 'hook-tests.exe'
+    $testArgs = @(
+        '-O2', '-std=c++20', '-D_WIN32_WINNT=0x0601',
+        "-I$includeRoot", "-I$hookSrcRoot",
+        $hookTestSource
+    ) + $hookLibSources + $objects + @('-luser32', '-lbcrypt', '-o', $hookTestExe)
+    Invoke-Native $gpp.Source $testArgs
+    Invoke-Native $hookTestExe @()
 
     Invoke-Native $python @(
         '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--console',
@@ -237,19 +239,6 @@ try {
         )
         Copy-Item -LiteralPath $notesPath -Destination (Join-Path $versionRoot 'release-notes.md') -Force
         Write-Host "Release package: $archivePath"
-    }
-
-    if ($InstallToGame) {
-        $gameRoot = Split-Path $repoRoot -Parent
-        $gameModloaderDir = Join-Path $gameRoot 'modloader'
-        New-Item -ItemType Directory -Path $gameModloaderDir -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $versionRoot 'modloader_dt.exe') -Destination (Join-Path $gameRoot 'modloader_dt.exe') -Force
-        Copy-Item -LiteralPath $dllOutput -Destination (Join-Path $gameModloaderDir 'dt_hook.dll') -Force
-        $legacyDll = Join-Path $gameModloaderDir 'dirt_town_mod_overlay.dll'
-        if (Test-Path -LiteralPath $legacyDll) {
-            Remove-Item -LiteralPath $legacyDll -Force
-        }
-        Write-Host "Installed modloader_dt.exe and modloader\dt_hook.dll into $gameRoot"
     }
 
     Write-Host "Build output: $versionRoot"

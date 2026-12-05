@@ -269,13 +269,8 @@ Requires Python 3.11+ and MinGW-w64 (`gcc`, `g++`, `objdump`).
 $env:PYTHONPATH = "src;."
 python -m unittest discover -s tests/python -v
 
-# Build dev binaries, run native C++ hook tests, and install into parent game folder
-.\scripts\build.ps1 -Profile dev -InstallToGame
-
-# Package Windows x64 + SDK (without examples) + SDK (with examples)
-.\scripts\build.ps1 -Profile release-win64 -Package -Tag v0.8.10
-.\scripts\build.ps1 -Profile sdk -Package -Tag v0.8.10
-.\scripts\build.ps1 -Profile sdk-examples -Package -Tag v0.8.10
+# Inspect the local version build and deployment options
+python .agents/workflow/scripts/version_build.py --help
 ```
 
 For hook internals, build/packaging profiles, and release procedures, see [src/hook/README.md](src/hook/README.md), [RELEASING.md](RELEASING.md), and [sdk/README.md](sdk/README.md).

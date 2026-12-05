@@ -9,6 +9,11 @@ build/
 dist/
 
 # Reverse-engineering notes, experiments, databases, and temporary files
+/.codex/*
+!/.codex/config.toml
+!/.codex/agents/
+/.codex/agents/*
+!/.codex/agents/*.toml
 /docs/
 /reports/
 experimental/
