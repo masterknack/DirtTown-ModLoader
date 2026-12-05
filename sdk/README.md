@@ -28,7 +28,7 @@ Each release ships two SDK archives:
 
 ## What is Available in `v0.8.11-dev2`
 
-- **Dirt Town Trainer**: [one in-game example](examples/lua_trainer/) shows how to combine local player and vehicle snapshots, credit controls, weather presets, drivetrain tuning, vehicle delivery and native HUD visibility through the public SDK.
+- **Dirt Town Trainer** uses the public SDK for local player and vehicle snapshots, credits, weather and sun time, live drivetrain tuning, model-wide setup, vehicle delivery and native HUD visibility. [Dirt Town Trainer](examples/lua_trainer/)
 - **Player and credits**: read the local walker or occupied vehicle and use the native credit balance during gameplay. See [Player and Economy](docs/PLAYER_AND_ECONOMY.md) and the [Credit Manager](examples/lua_credit_manager/) example.
 - **Experimental paint shop swatches**: [Workshop Teal](examples/lua_workshop_teal/) demonstrates [append-only native palette registration](docs/LUA_SCRIPTING.md#experimental-paint-shop-swatches) through `dt.paint.add`.
 

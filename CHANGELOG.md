@@ -10,6 +10,8 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 - Kept the Trainer vehicle return control available across temporary snapshot gaps and exposed separate availability messages for range, wheel-drive and gear ratio tuning.
 
+- Added reversible sun-time controls and all 12 supported delivery classes to the Trainer. Its Vehicle setup page saves model-specific adjustments for 16 machine configurations and applies them through Dynamic Overlay on the next launch.
+
 ## [0.8.10] - 2026-12-05
 
 - Added local player and credit APIs, expanded native HUD controls, and a build-gated paint shop extension for up to two custom swatches.

@@ -58,6 +58,10 @@ end
 
 Changes apply on the next supported local simulation step. The wheel-drive solver reads an instance-local copy of the drive settings before submitting forces to the physics engine. The configured settings and game saves retain their original values. Changes expire when the player leaves the seat, changes maps, or unloads the Lua host. One mod owns the active physics overrides at a time. Calls can return `unsupported_build`, `active_physics_vehicle_required`, `gear_ratios_unavailable`, `physics_in_use`, or `physics_value_out_of_bounds`. The [Drive Range example](../examples/lua_drive_range/) shows the effective values and exposes a reset.
 
+### Model-wide vehicle setup
+
+The [Trainer example](../examples/lua_trainer/) saves per-model tuning in `dt.storage` and applies selected values through `dt.on_toml` when the game next loads that configuration after restarting ModLoader. It scales existing numeric fields and skips absent or invalid entries. This path covers traction, thrust and processing configurations alongside wheel drive. A setup affects all instances of that model in the game process. Use it for local play. See the example for the supported models and reset steps.
+
 ### Vehicle delivery and return
 
 On full Steam build `27140130`, check `dt.has("vehicle_lifecycle")`. `dt.vehicle.spawn(class)` requests delivery to the site's delivery area. Check `dt.has("vehicle_placement")` before specifying an alternative location. `dt.vehicle.spawn(class, "in_front")` uses a point 6 m ahead of the local character or occupied vehicle at the simulation tick. `dt.vehicle.spawn(class, { x = 70, z = 145 })` uses map coordinates in metres and the game's terrain placement. Positions outside the map or close to a machine centre are rejected. The engine can also reject individual classes or locations.

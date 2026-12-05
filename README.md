@@ -254,7 +254,7 @@ DirtTown ModLoader includes **strictly opt-in** anonymous crash reporting and li
 | **`v0.8.8`** | Published | World, camera, map, and native HUD APIs, map lifecycle events, and large-file TOML patching through `dt.on_toml`. |
 | **`v0.8.9`** | Published | Full Steam build `27140130`, native action queries, vehicle telemetry, live drivetrain tuning, spawn and return, shared entity snapshots, and reversible game, weather, and sky controls. |
 | **`v0.8.10`** | Published | Local player and credits APIs, expanded HUD controls, custom paint swatches, issue reporting, opt-in updates, and telemetry restart fix. |
-| **`v0.8.11`** | Planned | Conditional network API MVP (`dt.net.*`, gated on verifying a safe game transport/integration point; otherwise explicitly deferred, with no physics-sync claims). |
+| **`v0.8.11`** | In development | Trainer example, model-wide vehicle setup and expanded delivery controls. A network API remains conditional on a verified game transport and authority model. |
 | **`v0.8.12`** | Planned | SDK stabilization, capability/stub/doc reconciliation, unload/rollback verification, and API freeze preparation. |
 | **`v0.9.0`** | Planned | First full Modding SDK release (`DirtTown-ModLoader-SDK-v0.9.0.zip`) freezing only implemented and verified API contracts, beginner quick-start examples, and multi-mod SDK examples. |
 
