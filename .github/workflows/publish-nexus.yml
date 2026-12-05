@@ -1,0 +1,182 @@
+name: Publish to Nexus Mods
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub Release tag (for example v0.8.9)
+        required: true
+        type: string
+      publish:
+        description: Upload to Nexus Mods after verifying the release
+        default: false
+        type: boolean
+      changelog:
+        description: Optional player-facing release notes for Nexus Mods
+        type: string
+      summary:
+        description: Optional replacement short description for the Nexus mod page
+        type: string
+      description:
+        description: Optional replacement full description for the Nexus mod page (BBCode)
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexus-mods-publication
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      NEXUS_MOD_ID: '47764331298825'
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check out verification scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify the three GitHub Release packages
+        id: artifacts
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXUS_SUMMARY: ${{ inputs.summary }}
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Enter a stable release tag, such as v0.8.9.' }
+          if ($env:NEXUS_SUMMARY -and ($env:NEXUS_SUMMARY.Trim() -replace '\s+', ' ').Length -gt 350) {
+            throw 'The Nexus mod page summary must be 350 characters or fewer.'
+          }
+          $release = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $release.tagName -cne $env:RELEASE_TAG -or $release.isDraft -or $release.isPrerelease) {
+            throw 'The tag must have a published stable GitHub Release.'
+          }
+          $version = $env:RELEASE_TAG.Substring(1)
+          $packages = [ordered]@{
+            'release-win64' = "DirtTown-ModLoader-v$version-win64.zip"
+            'sdk' = "DirtTown-ModLoader-SDK-v$version.zip"
+            'sdk-examples' = "DirtTown-ModLoader-SDK-Examples-v$version.zip"
+          }
+          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern 'DirtTown-ModLoader-*.zip*' --dir nexus-release
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the release assets.' }
+          foreach ($package in $packages.GetEnumerator()) {
+            python3 scripts/verify_release.py "nexus-release/$($package.Value)" --profile $package.Key
+            if ($LASTEXITCODE -ne 0) { throw "Package verification failed for $($package.Value)." }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Check file groups and existing versions on Nexus Mods
+        id: nexus
+        shell: pwsh
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          LOADER_FILE_ID: ${{ vars.NEXUS_MODLOADER_FILE_ID }}
+          SDK_FILE_ID: ${{ vars.NEXUS_SDK_FILE_ID }}
+          EXAMPLES_FILE_ID: ${{ vars.NEXUS_SDK_EXAMPLES_FILE_ID }}
+        run: |
+          if (-not $env:NEXUS_API_KEY) {
+            if ($env:PUBLISH -eq 'true') { throw 'Set the NEXUSMODS_API_KEY Actions secret before publishing.' }
+            Write-Output 'Dry run: verified all three packages. Set the Nexus API key to check file IDs.'
+            exit 0
+          }
+          $ids = [ordered]@{ loader = $env:LOADER_FILE_ID; sdk = $env:SDK_FILE_ID; examples = $env:EXAMPLES_FILE_ID }
+          $headers = @{ apikey = $env:NEXUS_API_KEY; Accept = 'application/json' }
+          $api = 'https://api.nexusmods.com/v3'
+          $groups = (Invoke-RestMethod "$api/mods/$env:NEXUS_MOD_ID/files" -Headers $headers).data.mod_files
+          if ($env:PUBLISH -ne 'true') {
+            $groups | Format-Table id, name
+            exit 0
+          }
+          if (($ids.Values | Sort-Object -Unique).Count -ne $ids.Count) { throw 'Configure three distinct Nexus file IDs.' }
+          foreach ($entry in $ids.GetEnumerator()) {
+            if (-not $entry.Value -or -not ($groups | Where-Object { $_.id -ceq $entry.Value })) {
+              throw "The $($entry.Key) file ID must belong to DirtTown ModLoader on Nexus Mods."
+            }
+            $fileId = [Uri]::EscapeDataString($entry.Value)
+            $response = Invoke-RestMethod "$api/mod-files/$fileId/versions" -Headers $headers
+            if ('versions' -notin $response.data.PSObject.Properties.Name) { throw "Could not read versions for $($entry.Key)." }
+            $current = $response.data.versions | Where-Object { $_.version -ceq $env:RELEASE_TAG.Substring(1) }
+            "$($entry.Key)_upload=$(((-not $current)).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+            if ($current) { Write-Output "Already on Nexus: $($entry.Key) $env:RELEASE_TAG ($($current.security_scan_status -join ', '))." }
+          }
+
+      - name: Upload SDK
+        if: inputs.publish && steps.nexus.outputs.sdk_upload == 'true'
+        uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ vars.NEXUS_SDK_FILE_ID }}
+          filename: nexus-release/DirtTown-ModLoader-SDK-${{ inputs.tag }}.zip
+          version: ${{ steps.artifacts.outputs.version }}
+          category: optional
+          display_name: DirtTown ModLoader SDK ${{ steps.artifacts.outputs.version }}
+          description: Toolkit for creating Dirt Town mods. Includes Lua guides, starter templates, and editor autocomplete. Requires the matching version of DirtTown ModLoader.
+
+      - name: Upload SDK Examples
+        if: inputs.publish && steps.nexus.outputs.examples_upload == 'true'
+        uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ vars.NEXUS_SDK_EXAMPLES_FILE_ID }}
+          filename: nexus-release/DirtTown-ModLoader-SDK-Examples-${{ inputs.tag }}.zip
+          version: ${{ steps.artifacts.outputs.version }}
+          category: optional
+          display_name: DirtTown ModLoader SDK Examples ${{ steps.artifacts.outputs.version }}
+          description: The full SDK with ready-to-try mods for Dirt Town. Try a custom dashboard, vehicle delivery, drivetrain tuning, or map markers. Requires the matching version of DirtTown ModLoader.
+
+      - name: Upload Windows mod loader
+        if: inputs.publish && steps.nexus.outputs.loader_upload == 'true'
+        uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ vars.NEXUS_MODLOADER_FILE_ID }}
+          filename: nexus-release/DirtTown-ModLoader-${{ inputs.tag }}-win64.zip
+          version: ${{ steps.artifacts.outputs.version }}
+          category: main
+          update_mod_version: true
+          display_name: DirtTown ModLoader ${{ steps.artifacts.outputs.version }}
+          description: Main Windows x64 download for Dirt Town on Steam. Includes the launcher and everything you need to run mods and use the in-game MODS menu.
+
+      - name: Publish player-facing release notes once
+        if: inputs.publish && inputs.changelog != ''
+        shell: pwsh
+        env:
+          NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          NEXUS_CHANGELOG: ${{ inputs.changelog }}
+          NEXUS_VERSION: ${{ steps.artifacts.outputs.version }}
+        run: |
+          $url = "https://api.nexusmods.com/v3/mods/$env:NEXUS_MOD_ID/changelogs"
+          $headers = @{ apikey = $env:NEXUS_API_KEY; Accept = 'application/json' }
+          $page = 1
+          do {
+            $response = Invoke-RestMethod "${url}?page=$page&page_size=100" -Headers $headers
+            if ($response.data | Where-Object { $_.version -ceq $env:NEXUS_VERSION }) {
+              Write-Output 'A changelog entry already exists for this release.'
+              exit 0
+            }
+            $page++
+          } while ($response.data.Count -eq 100)
+          $body = @{ version = $env:NEXUS_VERSION; changelog = $env:NEXUS_CHANGELOG } | ConvertTo-Json -Compress
+          Invoke-RestMethod $url -Method Post -Headers $headers -ContentType 'application/json' -Body $body | Out-Null
+
+      - name: Update the supplied Nexus mod page descriptions
+        if: inputs.publish && (inputs.summary != '' || inputs.description != '')
+        shell: pwsh
+        env:
+          NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          NEXUS_SUMMARY: ${{ inputs.summary }}
+          NEXUS_DESCRIPTION: ${{ inputs.description }}
+        run: |
+          $fields = @{}
+          if (-not [string]::IsNullOrWhiteSpace($env:NEXUS_SUMMARY)) { $fields.summary = $env:NEXUS_SUMMARY }
+          if (-not [string]::IsNullOrWhiteSpace($env:NEXUS_DESCRIPTION)) { $fields.description = $env:NEXUS_DESCRIPTION }
+          if (-not $fields.Count) { exit 0 }
+          $url = "https://api.nexusmods.com/v3/mods/$env:NEXUS_MOD_ID"
+          $headers = @{ apikey = $env:NEXUS_API_KEY; Accept = 'application/json' }
+          $body = $fields | ConvertTo-Json -Compress
+          Invoke-RestMethod $url -Method Patch -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body | Out-Null
