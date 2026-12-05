@@ -96,6 +96,12 @@ PAINT_EXAMPLE_ENTRIES = {
     "sdk/examples/lua_workshop_teal/README.md",
 }
 
+TRAINER_EXAMPLE_ENTRIES = {
+    "sdk/examples/lua_trainer/mod.toml",
+    "sdk/examples/lua_trainer/scripts/init.lua",
+    "sdk/examples/lua_trainer/README.md",
+}
+
 def verify_release_bundle(
     archive_path: Path,
     checksum_path: Path | None = None,
@@ -126,6 +132,8 @@ def verify_release_bundle(
         early_0_8_10 = version_number == (0, 8, 10) and version[4] in {"dev1", "dev2", "dev3", "dev4"}
         if profile == "sdk-examples" and version_number >= (0, 8, 10) and not early_0_8_10:
             required = required | PAINT_EXAMPLE_ENTRIES
+        if profile == "sdk-examples" and version_number >= (0, 8, 11):
+            required = required | TRAINER_EXAMPLE_ENTRIES
     missing = sorted(required - set(names))
     if missing:
         raise ValueError(f"Release ZIP ({profile}) is missing required entries: {', '.join(missing)}")

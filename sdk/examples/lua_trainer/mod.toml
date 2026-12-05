@@ -1,0 +1,8 @@
+[mod]
+id = "lua-trainer"
+name = "Dirt Town Trainer"
+version = "0.1.0"
+author = "MasterKnack"
+description = "View the local player and tune credits, weather, the active vehicle and supported HUD elements."
+enabled = true
+priority = 0
