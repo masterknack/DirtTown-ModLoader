@@ -2,8 +2,6 @@
 
 Notable changes and fixes for each version are listed here. Changes under **Unreleased** will be moved into a version entry when the next release is published.
 
-## [Unreleased]
-
 ## [0.8.10] - 2026-12-05
 
 ### Added
