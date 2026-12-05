@@ -1,24 +1,24 @@
 # DirtTown ModLoader
 
-Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** manager, and Steam session launcher for **Dirt Town** and **Dirt Town Demo** on Windows.
+Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** manager, and Steam session launcher for **Dirt Town** on Windows.
 
-- **Version documented here:** `v0.8.9`. See [GitHub Releases](https://github.com/masterknack/DirtTown-ModLoader/releases) for published downloads.
+- **Latest release** [`v0.8.9`](https://github.com/masterknack/DirtTown-ModLoader/releases/tag/v0.8.9)
 - **Release packages:**
   - **Players (Windows x64):** `DirtTown-ModLoader-v0.8.9-win64.zip`
   - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.9.zip`
   - **Mod creators (SDK, with examples):** `DirtTown-ModLoader-SDK-Examples-v0.8.9.zip`
-- **Supported game & build:** Dirt Town Demo on Steam (Windows). Dynamic Overlay and Lua 5.4 script patching work on the verified `dirttown.exe` build (`SHA-256: d8fddd701778b9c4e19ffeedc68243d49bac983c87e6900cc6d14f6997c0e898`) as well as compatible builds matched via fail-closed AOB + PE IAT scanning; the native in-game **MODS** panel and `dt.ui.*` require verified UI signatures. On unsupported builds, default launch falls back automatically to Archive Mode.
+- **Verified Steam release** Dirt Town for Windows x64, App ID `5275590`, build `27140130`. On later builds, Dynamic Overlay requires matching resource signatures and optional engine APIs activate only when their checks pass. Default launch falls back to Archive Mode if the resource hook is unavailable.
 - **Documentation:** [Changelog](CHANGELOG.md) | [Security Policy](SECURITY.md) | [Hook details](src/hook/README.md) | [Modding SDK](sdk/README.md) | [SDK Design](sdk/DESIGN.md) | [Release process](RELEASING.md)
 
-Version `0.8.9` also supports the full Steam release (AppID `5275590`, build `27140130`). It includes Dynamic Overlay, Lua and ZIP mods, the in-game MODS panel, simulation ticks and action queries, camera, map identity, minimap markers, vehicle speed and RPM, native HUD visibility, weather, and sky control. Mods can tune the engine and transmission on supported wheel-driven vehicles, deliver or position vehicles on the current map, and inspect the shared machine roster. See the [SDK guide](sdk/docs/VEHICLES_AND_FEATURES.md) for the available controls.
+Version `0.8.9` brings Dynamic Overlay, ZIP and Lua mods, and the in-game MODS panel to the full Steam release. Lua mods can read speed and RPM, tune the engine and transmission on supported vehicles, spawn vehicles ahead of the player or at map coordinates, and return vehicles they spawned. The SDK also covers game actions, active map identity, minimap markers, native HUD visibility, weather, and sky control. [Modding SDK](sdk/README.md)
 
 ## Screenshots
 
-### In-game native MODS panel (Load Order & Diagnostics)
+### In-game MODS panel
 ![In-game MODS panel](assets/images/game_mod.png)
 
-### Modded vehicle in Dirt Town Demo
-![Modded vehicle in Dirt Town Demo](assets/images/ingame_mod.png)
+### Modded vehicle in Dirt Town
+![Modded vehicle in Dirt Town](assets/images/ingame_mod.png)
 
 ### CLI launcher output
 ![DirtTown ModLoader console](assets/images/console.png)
@@ -27,8 +27,8 @@ Version `0.8.9` also supports the full Steam release (AppID `5275590`, build `27
 
 No Python installation is required to use the packaged executable.
 
-1. Use **`DirtTown-ModLoader-v0.8.9-win64.zip`**. Verify the archive using its accompanying `.sha256` file.
-2. Extract **`modloader_dt.exe`** and the **`modloader/`** folder (which includes `modloader/dt_hook.dll`) into your Dirt Town or Dirt Town Demo installation folder, next to `dirttown.exe` and `data.pack`.
+1. Download **`DirtTown-ModLoader-v0.8.9-win64.zip`** and verify it against the accompanying `.sha256` file. [Download v0.8.9](https://github.com/masterknack/DirtTown-ModLoader/releases/tag/v0.8.9)
+2. Extract **`modloader_dt.exe`** and the **`modloader/`** folder (which includes `modloader/dt_hook.dll`) into your Dirt Town Steam installation folder, next to `dirttown.exe` and `data.pack`.
    - *Upgrading from `v0.8.2`?* Remove the old `modloader/dirt_town_mod_overlay.dll`. Existing `modloader/load-order.toml` and `modloader/game-archive.json` files are migrated automatically to `modloader/config.toml` and hidden `modloader/.state.json`.
 3. Close the game if it is running (Steam itself can stay open).
 4. Add a mod under `mods/` — either install a mod ZIP or create a starter mod from `data.pack`:
@@ -171,7 +171,7 @@ By default (`debug = false`), normal sessions write to a transient `modloader/la
 If the launcher or PC stops unexpectedly during an Archive Mode session, `modloader/data.pack.original` and `modloader/recovery-state.json` remain on disk so the original archive can be restored:
 
 ```powershell
-# 1. Close Dirt Town Demo completely
+# 1. Close Dirt Town completely
 # 2. Check recovery state
 .\modloader_dt.exe --status
 
@@ -228,8 +228,8 @@ DirtTown ModLoader includes **strictly opt-in** anonymous crash reporting and li
 | **`v0.8.5`** | Published | Fail-closed PE64 AOB signature scanning + IAT allocator resolution (`dt_hook.dll` + Python pre-check), `ImGui::Render()` frame hook, `dt.events.on_frame(frame)`, and native-styled `dt.ui.panel(...)` widgets (`Ctrl+F11` toggle) + `lua_ui_panel` SDK example. |
 | **`v0.8.6`** | Published | Simulation tick hook (`dt.events.on_tick`), native 84-action input layer (`dt.input.*`), in-game cursor mode (`Ctrl+F12`), per-panel `hotkey` / `show_in` / `auto_cursor`, lifecycle events (`loading`/`menu`/`gameplay`/`pause`/`focus`), timers (`dt.events.after`/`every`), and standalone hotkeys. |
 | **`v0.8.7`** | Published | Sandboxed `dt.storage`, Custom Event Bus (`dt.events.emit`), Simple HUD (`anchor` + `dt.notify()`), Opt-in Mod Toolbar, direct `.zip` mods in `mods/`, data-driven preflight TOML validator, redesigned user-friendly **MODS** panel with **Expert** mode, native Welcome / opt-in Sentry telemetry modal, and `SECURITY.md`. |
-| **`v0.8.8`** | In development | RE & Lua APIs for world/camera/map (`dt.world.*`, `dt.camera.*`, `dt.map.*`) and native game HUD control/editing (`dt.hud.*`), stable active-map identity/lifecycle, large Lua resource-patch memory diagnostics, and RE discovery for feature toggles & network transport. |
-| **`v0.8.9`** | Release build | Full Steam compatibility, native action queries, vehicle telemetry and local drive range, vehicle delivery and return, read-only machine roster, reversible game features, weather, and sky control. |
+| **`v0.8.8`** | Published | World, camera, map, and native HUD APIs, map lifecycle events, and large-file TOML patching through `dt.on_toml`. |
+| **`v0.8.9`** | Published | Full Steam build `27140130`, native action queries, vehicle telemetry, live drivetrain tuning, spawn and return, shared entity snapshots, and reversible game, weather, and sky controls. |
 | **`v0.8.10`** | Planned | Conditional additive-content vertical slice (one end-to-end addon type, gated on confirming an extensible game registry). |
 | **`v0.8.11`** | Planned | Conditional network API MVP (`dt.net.*`, gated on verifying a safe game transport/integration point; otherwise explicitly deferred, with no physics-sync claims). |
 | **`v0.8.12`** | Planned | SDK stabilization, capability/stub/doc reconciliation, unload/rollback verification, and API freeze preparation. |

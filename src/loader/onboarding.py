@@ -6,7 +6,8 @@ from .config import VERSION, read_config
 RELEASE_HIGHLIGHTS = {
     '0.8.9': [
         'Full Steam build 27140130 supports ZIP mods, Dynamic Overlay, Lua mods, and the in-game MODS panel.',
-        'Vehicle mods can read live speed and engine RPM on supported vehicles. Try the instrument panel in the SDK Examples.',
+        'Try the speedometer and tachometer in the SDK Examples. Supported vehicles also expose live engine and transmission tuning.',
+        'Mods can deliver vehicles, spawn them ahead of you or at map coordinates, and return vehicles they added.',
         'Mods can read the current map and temporarily control supported game features, weather, and the sky during a session.',
     ],
     '0.8.8': [

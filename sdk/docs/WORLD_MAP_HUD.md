@@ -1,6 +1,6 @@
 # World, Camera, Map, and Native HUD
 
-These Lua APIs are available in Dynamic Overlay starting with `v0.8.8-dev1`. Check each capability with `dt.has()` before using it. A supported capability can still have no current simulation data, such as at the main menu.
+These Lua APIs are available in Dynamic Overlay on Steam build `27140130`. Check each capability with `dt.has()` before using it. A supported capability can still have no current simulation data, such as at the main menu.
 
 On full Steam build `27140130`, snapshots include map identity, map bounds, terrain height, simulation time and camera. Map rendering integration covers the minimap. The native HUD slots reported by `dt.hud.list()` are the minimap and vehicle panel. This build also supports live weather and sky control.
 
@@ -28,7 +28,7 @@ end
 
 ## Active map identity & lifecycle
 
-`dt.map.current()` returns the active site's stable `id` (for example `"demo2"` from `sites/demo2/demo2.toml`), display `name` (for example `"Flower Hill"`), `resource` path when loaded from `data.pack`, `bounds`, and `loaded = true`. It returns `nil` at the main menu, during loading screens, or on unverified builds.
+`dt.map.current()` returns the active site's stable `id` (for example `"flower_hill"` from `sites/flower_hill/flower_hill.toml`), display `name` (for example `"Flower Hill"`), `resource` path when loaded from `data.pack`, `bounds`, and `loaded = true`. It returns `nil` at the main menu, during loading screens, or on unverified builds.
 
 Mods can also subscribe to map lifecycle events via `dt.events.on(...)` (these names are reserved and cannot be spoofed with `dt.events.emit`):
 
@@ -48,7 +48,7 @@ An explicit `dt.game.set_feature_enabled` override takes precedence for the `wea
 
 ## Native game HUD
 
-`dt.hud.list()` gives the available slots. On the verified build these can include `vehicle_hud`, `mission_note`, `minimap`, `stick_card`, `brief`, and `site_map`.
+`dt.hud.list()` gives the available slots. Steam build `27140130` exposes `vehicle_hud` and `minimap`.
 
 - `dt.hud.set_visible(name, visible)` changes this mod's visibility override. Any active hide request hides the element. `dt.hud.is_visible(name)` reports the effective override for a supported slot. The game controls when it draws the element.
 - `dt.hud.set_pos(name, { anchor = "top_right", x = -16, y = 16 })` moves an element by offsets from the chosen screen anchor (`offset_x` / `offset_y` are accepted as aliases for `x` / `y`). Pass `nil` to remove this mod's offset. The most recently registered position wins.

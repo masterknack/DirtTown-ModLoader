@@ -5,7 +5,7 @@ Releases are built and published via GitHub Actions when a version tag (`vX.Y.Z`
 ## Checklist
 
 1. Ensure the working tree contains only intended changes.
-2. Update `README.md` and `CHANGELOG.md` (move changes under a dated `## [X.Y.Z] - YYYY-MM-DD` entry).
+2. Update the supported Steam build, screenshots, and download links in `README.md`. Move the release notes into a dated `## [X.Y.Z] - YYYY-MM-DD` section in `CHANGELOG.md` and keep the SDK guides, stubs, and examples aligned.
 3. Keep version numbers synchronized across:
    - `src/loader/config.py` (`VERSION`)
    - `src/hook/state.hpp` (`MODLOADER_VERSION`)
@@ -19,4 +19,4 @@ Releases are built and published via GitHub Actions when a version tag (`vX.Y.Z`
 
 ## Local Build
 
-Run `build_exe.bat` (or `.\scripts\build.ps1 -Profile dev -InstallToGame`) to compile `dt_hook.dll`, run native C++ hook tests, build `modloader_dt.exe`, and install both into the parent Dirt Town Demo folder.
+Run `build_exe.bat` (or `.\scripts\build.ps1 -Profile dev -InstallToGame`) to compile `dt_hook.dll`, run native C++ hook tests, build `modloader_dt.exe`, and install both into the parent Dirt Town Steam installation folder.

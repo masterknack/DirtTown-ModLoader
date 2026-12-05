@@ -87,7 +87,8 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
   - `dt.hud.list()`, `dt.hud.set_visible(name, bool)`, `dt.hud.is_visible(name)`, `dt.hud.set_pos(name, opts)`, `dt.hud.extend(name, draw_fn)`, `dt.hud.replace(name, draw_fn)`, `dt.hud.clear(name?)`.
 - See the [API guide](docs/WORLD_MAP_HUD.md) and [example mod](examples/lua_world_map_hud/) for contracts and gameplay entry points.
 
-### Phase 6 — v0.8.9: Vehicles & Jolt Physics SDK
+### Phase 6 — v0.8.9: Full Steam Port, Vehicles & Jolt Physics SDK
+- **Release target**: full Dirt Town on Steam (Windows x64, App ID `5275590`, build `27140130`). Dynamic Overlay, ZIP and Lua mods, native MODS, simulation, map identity, minimap, and vehicle HUD are integrated on this build.
 - **Vehicle inspection**: `dt.vehicle.list()`, `active()`, `get(id)`, and `count()` report the current machine snapshots and active-seat telemetry.
 - **Full Steam build `27140130`**: `dt.vehicle.set(id, "range", value)` changes the local drive range until the seat changes or the override clears. The native action sampler adds `input_api` support for this build.
 - **Machine lifecycle**: `dt.vehicle.spawn(class_name, placement?)` and `dt.vehicle.remove(id)` queue native placement and returns. Results are available through `dt.vehicle.result(request)`. Placement can use the native delivery point, a point 6 m ahead of the player, or an X/Z location on the active site. Return validation checks mod ownership, the current slot, and attachments. Delivery also checks the engine's selection for the class.
@@ -138,12 +139,12 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 | `map_api` | `v0.8.8-dev1` | Map/minimap state, bounds, and custom mod markers (`dt.map.*`) |
 | `native_hud_api` | `v0.8.8-dev1` | Hide, reposition, extend, or replace native game HUD elements (`dt.hud.*`) |
 | `toml_doc` | `v0.8.8-dev2` | Zero-copy native TOML patching (`dt.on_toml` / `ctx.toml`) outside the 8 MiB Lua VM heap |
-| `vehicle_api` | `v0.8.9-dev1` | Safe live vehicle snapshots and active seat telemetry (`dt.vehicle.*`). Dev5 adds live engine RPM and full-build drive range count and configured maximum speed. |
-| `vehicle_tuning` | `v0.8.9-dev6` | Reversible local drive range selection with `dt.vehicle.set` on full Steam build `27140130`. |
+| `vehicle_api` | `v0.8.9` | Live vehicle snapshots and active-seat speed, engine RPM, and available drive-range telemetry (`dt.vehicle.*`). |
+| `vehicle_tuning` | `v0.8.9` | Reversible local drive range selection with `dt.vehicle.set` on full Steam build `27140130`. |
 | `vehicle_physics` | `v0.8.9` | Reversible local engine and gear-ratio tuning for supported wheel-driven vehicles on full Steam build `27140130`. |
 | `vehicle_lifecycle` | `v0.8.9` | Native delivery and return of mod-owned vehicles in local sessions on full Steam build `27140130`. |
 | `vehicle_placement` | `v0.8.9` | Native placement ahead of the player or at map coordinates, with exact-slot return on full Steam build `27140130`. |
 | `entity_api` | `v0.8.9` | Read-only machine roster with invalidating entity IDs on full Steam build `27140130`. |
-| `game_features` | `v0.8.9-dev1` | Allowlisted reversible session feature toggles (`dt.game.features / feature / set_feature_enabled / clear_feature`) |
-| `weather_control` | `v0.8.9-dev2` | Reversible live session weather control (`dt.world.set_weather`, `dt.world.clear_weather`). Supports the full Steam build `27140130` from dev7. |
-| `env_control` | `v0.8.9-dev2` | Reversible live sky/sun/cloud/night environment control (`dt.world.env`, `dt.world.set_env`, `dt.world.clear_env`). Supports the full Steam build `27140130` from dev7. |
+| `game_features` | `v0.8.9` | Allowlisted reversible session feature toggles (`dt.game.features / feature / set_feature_enabled / clear_feature`) |
+| `weather_control` | `v0.8.9` | Reversible live session weather control (`dt.world.set_weather`, `dt.world.clear_weather`). Supported on Steam build `27140130`. |
+| `env_control` | `v0.8.9` | Reversible live sky/sun/cloud/night environment control (`dt.world.env`, `dt.world.set_env`, `dt.world.clear_env`). Supported on Steam build `27140130`. |

@@ -6,18 +6,19 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [0.8.9] - 2026-12-05
 
-- Added full Steam build `27140130` support for Dynamic Overlay, ZIP and Lua mods, the native MODS panel, simulation ticks, cursor mode, terrain, camera, map identity, minimap markers, and the native minimap and vehicle HUD slots.
-- Added live vehicle snapshots and active-vehicle speed and RPM. Supported full-build vehicles also expose configured maximum speed and drive range. `dt.vehicle.active()` returns `nil` on foot and vehicle IDs expire on map unload.
-- Added reversible full-build local drive range selection with `dt.vehicle.set(id, "range", value)` and a Drive Range SDK example. The override expires on seat or map change.
-- Added local live engine torque, RPM limit, and gear-ratio tuning for supported wheel-driven vehicles on Steam build `27140130`. The Drive Range example displays settings consumed by the physics step and can restore the configured values.
-- Connected short native gameplay action events to the full-build `dt.input` sampler so trigger presses are available to frame and tick callbacks.
-- Added allowlisted `dt.game` feature toggles and bulk clearing for the calling mod. On the full build, supported toggles include native HUD visibility, weather cycle, and precipitation.
-- Added reversible weather and sky control through `dt.world.set_weather`, `dt.world.set_env`, and their corresponding clear functions. Weather overrides respect other active feature overrides.
-- Added the speedometer and tachometer SDK example, with temporary native HUD replacement while driving. The map marker example uses the active vehicle position while seated.
-- Fixed session tracking for opt-in Sentry Release Health reporting.
+### Added
 
-- Restored Lua game-action sampling (`input_api`) on full Steam build `27140130` using its native action and binding layouts.
-- Added native local vehicle delivery, terrain placement and return (`dt.vehicle.spawn`, `remove`, and `result`) and read-only machine roster snapshots (`dt.entity.list`, `get`, and `count`) on full Steam build `27140130`. Place vehicles ahead of the player or at map X/Z coordinates with `vehicle_placement`. The loader restricts returns to the mod's vehicles.
+- Ported Dynamic Overlay, ZIP and Lua mods, and the in-game MODS panel to the full Dirt Town Steam release (App ID `5275590`, build `27140130`). The port includes simulation ticks, cursor mode, terrain and camera queries, active map identity, minimap markers, and the native minimap and vehicle HUD slots.
+- Added live vehicle and active-seat snapshots with speed and engine RPM. Supported vehicles also expose configured maximum speed and local drive range. The Realistic Vehicle HUD example adds a speedometer and tachometer.
+- Added reversible drivetrain tuning for supported vehicles in local sessions. Mods can select a drive range and change engine torque, the RPM limit, and gear ratios used by the wheel-drive solver that feeds Jolt. The Drive Range example shows the effective settings and provides a reset.
+- Added native vehicle delivery and placement ahead of the player or at map X/Z coordinates. The Vehicle Delivery example also returns mod-owned vehicles. `dt.entity.*` exposes the shared machine roster with IDs that expire on removal or map unload.
+- Added native sampling for 102 game actions on the supported Steam build, including short trigger presses visible to both frame and tick callbacks.
+- Added reversible game-feature toggles, weather overrides, and sky controls. On build `27140130` the allowlist includes native HUD visibility, the weather cycle, and precipitation. The map marker example uses the active vehicle position while seated.
+
+### Fixed
+
+- Track Release Health sessions when Sentry crash reporting is enabled.
+- Preserve the `TomlDoc` lifetime fix for Lua handles retained after a resource callback.
 
 ## [0.8.9-dev7] - 2026-12-04
 
@@ -42,7 +43,7 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
   - `dt.map.is_open()`, `dt.map.minimap_visible()`, `dt.map.bounds()`, and mod-owned map markers (`dt.map.set_marker`, `dt.map.remove_marker`, `dt.map.clear_markers`) projected onto both the minimap and full site map.
   - Native game HUD overrides via `dt.hud.list()`, `dt.hud.set_visible()`, `dt.hud.is_visible()`, `dt.hud.set_pos()` (accepting `x`/`y` and `offset_x`/`offset_y`), `dt.hud.extend()`, `dt.hud.replace()`, and `dt.hud.clear()` across 6 verified slots (`vehicle_hud`, `mission_note`, `minimap`, `stick_card`, `brief`, `site_map`).
 - **Zero-copy native TOML patching (`toml_doc` capability):**
-  - Added `dt.on_toml(pattern, function(doc, path) ... end)` and lazy `ctx.text` + `ctx.toml` / `ctx.size` on `dt.on_resource` (`doc:get / set / mul / add / size`) operating in C++ outside the 8 MiB Lua VM heap so multi-megabyte TOML files (e.g. `sites/demo2/demo2.toml`, ~4.3 MiB) patch cleanly without raising global sandbox limits.
+  - Added `dt.on_toml(pattern, function(doc, path) ... end)` and lazy `ctx.text` + `ctx.toml` / `ctx.size` on `dt.on_resource` (`doc:get / set / mul / add / size`) operating in C++ outside the 8 MiB Lua VM heap so multi-megabyte TOML files (including site configuration files of about 4 MiB) patch cleanly without raising global sandbox limits.
   - Added actionable OOM diagnostics (resource path, byte size, 8 MiB VM limit, and `dt.on_toml` / `ctx.toml` hint) and automatic GC recovery when legacy `ctx.text` callbacks hit the VM cap.
 - **SDK docs & runnable example:** added `sdk/docs/WORLD_MAP_HUD.md`, `sdk/examples/lua_world_map_hud/`, updated `sdk/lua/dt.lua`, `sdk/docs/LUA_SCRIPTING.md`, and `sdk/DESIGN.md`.
 

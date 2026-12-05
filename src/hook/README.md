@@ -3,9 +3,10 @@
 `dt_hook.dll` is the x64 C++20 DLL injected into `dirttown.exe`. It provides:
 
 - **Dynamic resource overlay**: intercepts the game's DIGP resource-open call and replaces manifest-listed paths with verified files from `mods/` (including staged `.zip` mod entries under `modloader/.runtime/zip-mods/`).
-- **Sandboxed Lua 5.4 runtime**: executes `scripts/*.lua` for conflict-free resource/TOML patching (`dt.on_resource`, `dt.toml.*`), per-frame callbacks (`dt.events.on_frame`), fixed-timestep simulation ticks (`dt.events.on_tick`), native 84-action input & standalone hotkeys (`dt.input.*`), lifecycle events/timers/custom Event Bus (`dt.events.*`, `dt.time.*`), sandboxed per-mod JSON persistence (`dt.storage.*`), and (`v0.8.8-dev1`) world/camera/map/native-HUD APIs (`dt.world.*`, `dt.camera.*`, `dt.map.*`, `dt.hud.*`).
+- **Sandboxed Lua 5.4 runtime**: executes `scripts/*.lua` for conflict-free resource/TOML patching (`dt.on_resource`, `dt.toml.*`), per-frame callbacks (`dt.events.on_frame`), fixed-timestep simulation ticks (`dt.events.on_tick`), native game-action queries and standalone hotkeys (`dt.input.*`), lifecycle events/timers/custom Event Bus (`dt.events.*`, `dt.time.*`), sandboxed per-mod JSON persistence (`dt.storage.*`), and world, camera, map, and native HUD APIs (`dt.world.*`, `dt.camera.*`, `dt.map.*`, `dt.hud.*`).
 - **Native in-game UI & HUD bridge**: renders native-styled Dear ImGui Lua panels and resolution-anchored HUDs (`dt.ui.panel`), warm-paper toast notifications (`dt.notify`), an opt-in bottom-center Mod Toolbar, global UI visibility (`Ctrl+F11`), and in-game cursor mode (`Ctrl+F12` / `auto_cursor = true`).
 - **Native in-game MODS panel & Welcome modal**: renders the warm-paper **MODS** panel inside the game's main menu (**Default Player Mode** + **`[x] Expert`** toggle unlocking **Diagnostics** and priority controls; toggle via the **MODS** button or `Ctrl+F10`), plus the native Welcome / What's New & opt-in telemetry dialog.
+- **Vehicle and entity APIs** give Lua live speed/RPM, local wheel-drive tuning, native delivery and placement, and shared machine snapshots.
 - **Runtime & parser diagnostics**: tracks per-resource read status (`NOT_ACCESSED`, `READ_OK`, `READ_ERROR`, `READ_OK_WITH_ERRORS`), dynamic override/fallback events, Lua errors, and `fatal:` UCRT messages referencing tracked resource paths.
 
 ## Source layout
@@ -14,8 +15,8 @@
 - `scanner.hpp` / `scanner.cpp` — PE64 `.text` fail-closed unique AOB pattern scanner and PE64 Import Address Table (IAT) resolver (`malloc` / `free`).
 - `mod_storage.hpp` / `mod_storage.cpp` — sandboxed per-mod atomic JSON storage (`modloader/mod-data/<mod_id>.json`, 64 KiB cap, debounced auto-save + shutdown flush).
 - `script_host.hpp` / `script_host.cpp` — sandboxed Lua 5.4.7 script VM, `dt.on_resource`, comment-preserving `dt.toml.*`, `dt.storage.*`, `dt.events.*` (frame, tick, lifecycle, timers, Custom Event Bus), `dt.time.*`, `dt.input.*`, `dt.notify`, and `dt.ui.*` panel/toolbar bridge.
-- `sim_input_hook.cpp` — fail-closed `Sim::step` fixed-timestep tick hook, 84-action `InputSnapshot` evaluator, and `SDL_GetWindowFlags` cursor-mode gate (`Ctrl+F12` / `auto_cursor`).
-- `world_hud_hook.cpp` — fail-closed world/weather/terrain (`height_at`), camera snapshot, map/minimap projection (`ImGui::Image` / `ImDrawList::AddImage`), and native HUD slot hooks (`vehicle_hud`, `mission_note`, `minimap`, `stick_card`, `brief`, `site_map`).
+- `sim_input_hook.cpp` — fail-closed `Sim::step` fixed-timestep tick hook, native action sampler and trigger-event hook, and `SDL_GetWindowFlags` cursor-mode gate (`Ctrl+F12` / `auto_cursor`).
+- `world_hud_hook.cpp` — fail-closed world/weather/terrain (`height_at`), camera snapshot, map/minimap projection (`ImGui::Image` / `ImDrawList::AddImage`), native minimap and vehicle HUD slots, vehicle lifecycle and tuning, and reversible weather and feature controls.
 - `main.cpp` — `DllMain` and hook initialization thread.
 - `metadata.cpp` — V6 manifest parser (`.runtime/active-mods.tsv`, including `SCRIPT`, `@zip/` sources, and onboarding metadata), pending config writer (`.runtime/pending-config.<PID>.tsv`), onboarding choice writer (`.runtime/onboarding-choice.<PID>.tsv`), and unified live log stream (`lua-log.<PID>.tsv`).
 - `resource_hook.cpp` — DIGP resource-open hook, `GameByteString` replacement, Lua resource patching, and V4 status publisher (`.runtime/resource-api.<PID>.tsv`).
@@ -26,16 +27,15 @@
 
 ## Supported executable
 
-Hooks prefer exact offsets on the verified `dirttown.exe` build and otherwise resolve targets via fail-closed unique `.text` AOB scanning plus RIP-relative/IAT resolution (optional subsystems degrade independently without breaking Dynamic Overlay):
+Dirt Town Steam build `27140130` (App ID `5275590`, Windows x64) was verified for ModLoader `v0.8.9`.
 
-- Verified SHA-256: `d8fddd701778b9c4e19ffeedc68243d49bac983c87e6900cc6d14f6997c0e898`
-- Resource open RVA: `0x00D1B030` (unique `.text` AOB fallback)
-- Allocator: PE64 IAT `api-ms-win-crt-heap-l1-1-0.dll` (`malloc` / `free`, with verified-build thunks `0x0123F298` / `0x0123F290`)
-- ImGui frame hook: `ImGui::Render` `0x01181BF0` and `ImGui::GetIO` `0x01145620` (unique `.text` AOB fallback)
-- Simulation tick hook: `Sim::step` `0x00BA9A70` (callsite `0x00268E85`, `g_sim_dt` `0x0147E170`)
-- Native input hook: `InputSnapshot` check `0x0029AC30` (`ActionDesc[84]` `0x014A1C20`, `eval_binding_slot` `0x00293290`)
-- In-game cursor mode: `SDL_GetWindowFlags` thunk `0x00D3E3A0` (mouse-grab focus gate `0x002702F3` / `0x002674E0`)
-- World, camera, map & native HUD (`v0.8.8-dev1`): `height_at_grid` `0x0093B1A0`, camera dump block `0x0026B9D2`, native HUD renderers (`0x00CB1FC0` `seat`, `0x00C99920` `mission`, `0x00475820` `minimap`, `0x00CD4B10` `stick_card`, `0x00C4ED00` `brief`, `0x00C91590` `site_map`), `ImGui::SetNextWindowPos` `0x01149090`, `ImGui::End` `0x0117C970`, `ImGui::Image` `0x011DCE20`, `ImDrawList::AddImage` `0x011AA160` (all resolved via unique `.text` AOB)
+- Executable SHA-256 `2c00bcf74f0c00ba3afa26fb5290cf8ffe9e77e64d12885ad0e3b2d5cff731ee`.
+- Resource open resolves at RVA `0x012D0480` with the allocator resolved through the PE64 import table.
+- ImGui frame callbacks use `ImGui::Render` at RVA `0x017A1FB0`. The simulation hook uses `Sim::step` at RVA `0x010EA520`.
+- The build exposes 102 native game actions. The action sampler combines held bindings with native keyboard and button events, so brief trigger presses reach Lua frame and tick callbacks.
+- The wheel-drive solver consumes per-step copies of the active vehicle's drive settings before submitting forces to Jolt. Placement and return use native machine lifecycle paths on the simulation thread.
+
+On a different executable, compatible resource hooks resolve through unique PE64 `.text` signatures and IAT checks. Optional engine hooks validate their own build and call sites before enabling Lua capabilities. Unverified hooks stay disabled.
 
 ## Runtime IPC & Storage
 

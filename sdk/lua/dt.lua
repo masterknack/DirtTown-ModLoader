@@ -500,9 +500,9 @@ function dt_camera.get() end
 ---@field cell_size number
 
 ---@class DtMapInfo
----@field id string Stable site/map identifier (e.g. "demo2")
+---@field id string Stable site/map identifier (e.g. "flower_hill")
 ---@field name string Display name from the site TOML (e.g. "Flower Hill")
----@field resource? string Normalized resource path when loaded from data.pack (e.g. "sites/demo2/demo2.toml")
+---@field resource? string Normalized resource path when loaded from data.pack (e.g. "sites/flower_hill/flower_hill.toml")
 ---@field loaded boolean True while the map is loaded in active gameplay; false in unloading/unloaded events
 ---@field bounds? DtMapBounds Active map bounds in world meters when available
 
@@ -762,7 +762,7 @@ function dt.error(message) end
 function dt.on_resource(pattern, callback) end
 
 ---Register a zero-copy native TOML patch callback invoked when the game opens a matching resource in Dynamic Overlay mode.
----Ideal for large TOML files (>4 MiB such as `sites/demo2/demo2.toml`) because edits happen outside the 8 MiB Lua VM heap.
+---Ideal for large TOML files (>4 MiB such as `sites/flower_hill/flower_hill.toml`) because edits happen outside the 8 MiB Lua VM heap.
 ---Requires capability `"toml_doc"`.
 ---@param pattern string
 ---@param callback fun(doc: DtTomlDoc, path: string)

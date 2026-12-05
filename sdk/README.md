@@ -1,6 +1,6 @@
 # DirtTown ModLoader SDK
 
-Guides, starter templates, LuaLS type definitions, examples, and architecture reference for creating Dirt Town mods.
+Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.9` targets the full Windows x64 game (App ID `5275590`, build `27140130`) through Dynamic Overlay. Check optional capabilities with `dt.has(...)` after a game update.
 
 ## Start Here
 
@@ -12,7 +12,7 @@ Guides, starter templates, LuaLS type definitions, examples, and architecture re
   Read [`docs/IN_GAME_UI.md`](docs/IN_GAME_UI.md).
 - **Want fixed-timestep simulation ticks and live action input (`dt.events.on_tick`, `dt.input.*`)?**
   Read [`docs/TICK_AND_INPUT.md`](docs/TICK_AND_INPUT.md).
-- **Trying the `v0.8.8` world, camera, map, or native HUD APIs?**
+- **Want the current map, camera, weather, or native HUD?**
   Read [`docs/WORLD_MAP_HUD.md`](docs/WORLD_MAP_HUD.md).
 - **Want vehicle telemetry, live drivetrain tuning, or reversible game features?**
   Read [`docs/VEHICLES_AND_FEATURES.md`](docs/VEHICLES_AND_FEATURES.md).
@@ -29,7 +29,7 @@ Each release ships two SDK archives:
 ## What is Available in `v0.8.9`
 
 - **Current map, environment, and native HUD**: read the map identity, place minimap markers, or change supported native HUD slots with [World, Map & HUD](docs/WORLD_MAP_HUD.md).
-- **Vehicle telemetry, delivery, and entity snapshots**: read active-vehicle speed and RPM, select a drive range, tune the supported wheel drivetrain, or use the game's vehicle delivery and return flow. See [Vehicles & Reversible Game Features](docs/VEHICLES_AND_FEATURES.md).
+- **Vehicle telemetry, delivery, and entity snapshots**: read active-vehicle speed and RPM, select a drive range, tune a supported wheel drivetrain, or spawn mod-owned vehicles at the delivery point, ahead of the player, or at map coordinates. See [Vehicles & Reversible Game Features](docs/VEHICLES_AND_FEATURES.md).
 - **Resource overrides & direct `.zip` mods**: replace any file inside `data.pack` (TOML configs, meshes, textures, audio) by placing it at the matching path under `mods/<ModName>/`, or drop `mods/<ModName>.zip` straight into `mods/` without unpacking (preflight TOML validation catches syntax/type issues and typos before launch).
 - **Sandboxed Lua 5.4 resource patching (`v0.8.4+`)**: place scripts under `mods/<ModName>/scripts/*.lua` to patch TOML and text resources dynamically without replacing whole files:
   - `dt.on_resource(pattern, fn)` — exact path (`"machines/truck.toml"`) or wildcard (`"machines/*.toml"`).
@@ -56,6 +56,8 @@ Each release ships two SDK archives:
 - [`docs/LUA_SCRIPTING.md`](docs/LUA_SCRIPTING.md) — full Lua 5.4 scripting guide, API reference, recipes, sandbox rules, and VS Code setup.
 - [`docs/IN_GAME_UI.md`](docs/IN_GAME_UI.md) — guide to building native-styled in-game UI panels, HUDs, and `on_frame` hooks.
 - [`docs/TICK_AND_INPUT.md`](docs/TICK_AND_INPUT.md) — guide to fixed-timestep simulation hooks (`dt.events.on_tick`) and live action queries (`dt.input.*`).
+- [`docs/WORLD_MAP_HUD.md`](docs/WORLD_MAP_HUD.md) — active-map identity, camera, weather, terrain, and supported HUD slots.
+- [`docs/VEHICLES_AND_FEATURES.md`](docs/VEHICLES_AND_FEATURES.md) — vehicle telemetry, physics, placement, entity snapshots, and reversible feature controls.
 - [`DESIGN.md`](DESIGN.md) — SDK architecture specification and milestone roadmap (`v0.8.4` – `v0.9.0`).
 - [`lua/dt.lua`](lua/dt.lua) — LuaLS / EmmyLua type definitions.
 - [`templates/mod.toml`](templates/mod.toml) — starter mod manifest template.

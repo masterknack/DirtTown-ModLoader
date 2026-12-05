@@ -74,11 +74,11 @@ dt.on_resource(pattern, function(ctx)
 end)
 ```
 
-For large TOML files (such as `sites/demo2/demo2.toml`, ~4.3 MiB), use **`dt.on_toml`** (or `ctx.toml` inside `dt.on_resource` without reading `ctx.text`). Both edit the TOML document natively in C++ outside the 8 MiB Lua VM heap:
+For large TOML files (such as `sites/flower_hill/flower_hill.toml`, ~4.3 MB), use **`dt.on_toml`** (or `ctx.toml` inside `dt.on_resource` without reading `ctx.text`). Both edit the TOML document natively in C++ outside the 8 MiB Lua VM heap:
 
 ```lua
 if dt.has("toml_doc") then
-    dt.on_toml("sites/demo2/demo2.toml", function(doc, path)
+    dt.on_toml("sites/flower_hill/flower_hill.toml", function(doc, path)
         doc:set("minimap", true)
     end)
 end

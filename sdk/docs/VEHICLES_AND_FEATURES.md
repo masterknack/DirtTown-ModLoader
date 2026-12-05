@@ -30,7 +30,7 @@ Each `DtVehicleSnapshot` contains:
 - `pos` (`{ x, y, z }` meters), `dir` (`{ x, y, z }` unit forward), `yaw` (`number`, radians)
 - `vel` (`{ x, y, z }` m/s), `speed` (`number`, m/s), `speed_kmh` (`number`, km/h)
 - On the active driven vehicle (when available): `top_speed` (`number`, m/s), `range` (`integer`, 1-based), `range_count` (`integer`).
-- Both verified builds can report `rpm` (live engine revolutions per minute) and `rpm_max` (configured maximum) for the active vehicle. A stopped engine can report `0`. An unavailable value is `nil`.
+- Steam build `27140130` can report `rpm` (live engine revolutions per minute) and `rpm_max` (effective engine RPM limit) for the active vehicle. A stopped engine can report `0`. An unavailable value is `nil`.
 
 ### Local drive range tuning
 
