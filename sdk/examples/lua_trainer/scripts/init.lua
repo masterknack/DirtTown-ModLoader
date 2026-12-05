@@ -178,21 +178,32 @@ local function draw_vehicle(ui)
         ui.text("Vehicle tuning requires local gameplay.", "muted")
         return
     end
-    if dt.has("vehicle_tuning") and vehicle.range and vehicle.range_count and vehicle.range_count > 1 then
+    local has_range = dt.has("vehicle_tuning") and vehicle.range and vehicle.range >= 1
+        and vehicle.range_count and vehicle.range_count > 1
+    if has_range then
         local range, changed = ui.slider("Drive range", vehicle.range, 1, math.min(vehicle.range_count, 32), 1)
         if changed then set_vehicle(vehicle, "range", range) end
         if ui.button("Restore drive range") then set_vehicle(vehicle, "range", nil) end
+    else
+        ui.text("Drive range tuning unavailable for this machine.", "muted")
     end
     local physics = dt.has("vehicle_physics") and vehicle.physics
     if not physics then
-        ui.text("Engine tuning unavailable for this vehicle.", "muted")
+        if vehicle.rpm_max then
+            ui.text(string.format("Engine limit: %.0f RPM (read-only)", vehicle.rpm_max), "muted")
+        end
+        ui.text("Live torque and RPM-limit tuning requires a supported wheel drive.", "muted")
         return
     end
     ui.text(string.format("Torque %.0f Nm  |  Limit %.0f RPM", physics.engine_torque, physics.engine_max_rpm))
     if ui.button("Torque +20%") then set_vehicle(vehicle, "engine_torque", physics.stock_engine_torque * 1.2) end
     ui.same_line()
     if ui.button("RPM limit +10%") then set_vehicle(vehicle, "engine_max_rpm", physics.stock_engine_max_rpm * 1.1) end
-    if physics.gear_ratio_scale and ui.button("Gear ratios +10%") then set_vehicle(vehicle, "gear_ratio_scale", 1.1) end
+    if physics.gear_ratio_scale then
+        if ui.button("Gear ratios +10%") then set_vehicle(vehicle, "gear_ratio_scale", 1.1) end
+    else
+        ui.text("Gear ratio tuning unavailable for this machine.", "muted")
+    end
     if ui.button("Restore engine tuning") then
         local ok_torque, torque_error = dt.vehicle.set(vehicle.id, "engine_torque", nil)
         local ok_rpm, rpm_error = dt.vehicle.set(vehicle.id, "engine_max_rpm", nil)
@@ -229,14 +240,17 @@ if delivery_available then
             delivered_vehicle = action == "spawn" and value or nil
             report(action == "spawn" and "Vehicle ready." or "Vehicle returned.", true)
         else
+            if action == "remove" and (value == "vehicle_unavailable" or value == "vehicle_not_owned") then
+                delivered_vehicle = nil
+            end
             report("Vehicle request failed: " .. tostring(value or "request expired"), false)
         end
     end)
 end
 
 local function draw_delivery(ui)
-    if not (delivery_available and local_player()) then
-        ui.text("Vehicle delivery requires supported local gameplay.", "muted")
+    if not delivery_available then
+        ui.text("Vehicle delivery unavailable on this build.", "muted")
         return
     end
     if delivery_request then
@@ -249,13 +263,27 @@ local function draw_delivery(ui)
             ui.text(string.format("%s at X %.1f  Z %.1f", vehicle.name, vehicle.pos.x, vehicle.pos.z))
             if vehicle.active then
                 ui.text("Leave the driver's seat before returning the vehicle.", "muted")
-            elseif ui.button("Return Trainer vehicle") then
-                queue_delivery("remove", dt.vehicle.remove(delivered_vehicle))
             end
-            return
+        else
+            ui.text("Waiting for the vehicle readout.", "muted")
         end
-        delivered_vehicle = nil
-        report("Trainer vehicle is no longer on this map.", false)
+        if ui.button("Return Trainer vehicle") then
+            local player = local_player()
+            if not player then
+                report("Return requires an active local game.", false)
+            elseif (vehicle and vehicle.active) or (player.mode == "seated" and player.id == delivered_vehicle) then
+                report("Leave the driver's seat before returning the vehicle.", false)
+            else
+                local request, reason = dt.vehicle.remove(delivered_vehicle)
+                if reason == "vehicle_not_owned" then delivered_vehicle = nil end
+                queue_delivery("remove", request, reason)
+            end
+        end
+        return
+    end
+    if not local_player() then
+        ui.text("Vehicle delivery requires supported local gameplay.", "muted")
+        return
     end
     ui.text("One Trainer vehicle at a time. Kept vehicles may be saved.", "muted")
     for i, class in ipairs(delivery_classes) do
