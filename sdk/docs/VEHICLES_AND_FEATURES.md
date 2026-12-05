@@ -58,21 +58,30 @@ end
 
 Changes apply on the next supported local simulation step. The wheel-drive solver reads an instance-local copy of the drive settings before submitting forces to the physics engine. The configured settings and game saves retain their original values. Changes expire when the player leaves the seat, changes maps, or unloads the Lua host. One mod owns the active physics overrides at a time. Calls can return `unsupported_build`, `active_physics_vehicle_required`, `gear_ratios_unavailable`, `physics_in_use`, or `physics_value_out_of_bounds`. The [Drive Range example](../examples/lua_drive_range/) shows the effective values and exposes a reset.
 
+### Local tractive force and power
+
+On Steam build `27140130`, check `dt.has("vehicle_traction")` and the active vehicle's optional `traction` table. It reports `stock_rimpull` and `rimpull` in newtons, `stock_engine_power` and `engine_power` in watts, and the optional `drive_force` in newtons. The traction table appears once the first matching drive step is sampled. At idle it retains the last applied settings until the next force calculation.
+
+`dt.vehicle.set(id, "rimpull", value)` sets the force limit. `dt.vehicle.set(id, "engine_power", value)` sets the power used by the engine's force limiter. Both accept 75–125% of the vehicle's configured value, or `nil` to restore it. The override applies during matching native simulation steps and expires under the same seat, map and mod lifecycle rules as the wheel-drive controls. A different drive type can return `traction_unavailable`. Actual acceleration depends on load, available grip and force limits.
+
 ### Model-wide vehicle setup
 
 The [Trainer example](../examples/lua_trainer/) saves per-model tuning in `dt.storage` and applies selected values through `dt.on_toml` when the game next loads that configuration after restarting ModLoader. It scales existing numeric fields and skips absent or invalid entries. This path covers traction, thrust and processing configurations alongside wheel drive. A setup affects all instances of that model in the game process. Use it for local play. See the example for the supported models and reset steps.
 
 ### Vehicle delivery and return
 
-On full Steam build `27140130`, check `dt.has("vehicle_lifecycle")`. `dt.vehicle.spawn(class)` requests delivery to the site's delivery area. Check `dt.has("vehicle_placement")` before specifying an alternative location. `dt.vehicle.spawn(class, "in_front")` uses a point 6 m ahead of the local character or occupied vehicle at the simulation tick. `dt.vehicle.spawn(class, { x = 70, z = 145 })` uses map coordinates in metres and the game's terrain placement. Positions outside the map or close to a machine centre are rejected. The engine can also reject individual classes or locations.
+On full Steam build `27140130`, check `dt.has("vehicle_lifecycle")`. `dt.vehicle.spawn(class)` requests a delivery through the native game rules. Check `dt.has("vehicle_placement")` before specifying an alternative location. `dt.vehicle.spawn(class, "in_front")` uses a point 6 m ahead of the local character or occupied vehicle at the simulation tick. `dt.vehicle.spawn(class, { x = 70, z = 145 })` uses map coordinates in metres and the game's terrain placement. Positions outside the map or close to a machine centre are rejected.
 
 | Function | Contract |
 | :--- | :--- |
+| `dt.vehicle.spawn_options()` | With `vehicle_spawn_catalog`, returns an array with `class`, `delivery` and `placement` for each allowlisted class. Both modes depend on registration in the game's loaded `ship.toml`. Returns an empty array while the catalogue is unavailable. The engine still validates each request. |
 | `dt.vehicle.spawn(class, placement?)` | Queues delivery or placement and returns a request ID, or `nil, reason` if rejected before queuing. |
 | `dt.vehicle.remove(id)` | Queues native return of a vehicle spawned by this mod during the current map session. Positioned vehicles use their exact slot. Delivery returns also validate that the game's class lookup selects the same vehicle. |
 | `dt.vehicle.result(request)` | Returns `"pending"`, `"done", vehicle_id`, or `"failed", reason`. A completed result is consumed on read. Unknown or expired requests return `nil`. |
 
 Requests run on the gameplay simulation thread in local sessions. A newly delivered vehicle appears in snapshots on the next simulation tick. Leave the seat before returning a vehicle. Normal game saves may retain deliveries kept on the site. Request IDs and ownership tracked by the mod expire when the map or Lua host unloads. Mods can use the [Vehicle Delivery example](../examples/lua_vehicle_lifecycle/) to see the complete request and result flow.
+
+A missing catalogue entry returns `class_not_registered`. A supported prop can be placement-only and return `class_not_deliverable` for delivery. Native delivery failures can report `leave_seat_first`, `delivery_already_present`, `delivery_area_full`, `delivery_site_unavailable`, or `delivery_rejected`. The Trainer can opt in to adding four stock models omitted from the original catalogue at startup.
 
 ## Shared Entity Snapshots (`dt.entity.*`)
 

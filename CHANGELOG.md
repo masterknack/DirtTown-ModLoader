@@ -10,7 +10,11 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 - Kept the Trainer vehicle return control available across temporary snapshot gaps and exposed separate availability messages for range, wheel-drive and gear ratio tuning.
 
-- Added reversible sun-time controls and all 12 supported delivery classes to the Trainer. Its Vehicle setup page saves model-specific adjustments for 16 machine configurations and applies them through Dynamic Overlay on the next launch.
+- Added reversible sun-time controls and model-specific setup for 16 machine configurations through Dynamic Overlay.
+
+- Consolidated the Trainer's live and model-wide tuning in **Vehicle**. Added live tractive force and power adjustments for supported drivetrains through the native solver.
+- Added the native delivery catalogue and more specific refusal reasons. The Trainer can place selected classes at map coordinates, optionally register four missing stock models at restart, and manage the exact vehicles it created.
+- Added local on-foot relocation and read-only session classification to the ModLoader SDK. The Trainer can navigate to a saved marker, the initial on-foot position, or near a selected vehicle. The launcher's status command reports optional features detected offline.
 
 ## [0.8.10] - 2026-12-05
 

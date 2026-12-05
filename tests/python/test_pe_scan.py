@@ -166,6 +166,31 @@ class PeScanTests(unittest.TestCase):
                     self.assertTrue(info['tick_events_supported'])
                     self.assertEqual(info['env_control_supported'], expected)
 
+    def test_full_game_ship_catalog_requires_verified_call_target(self):
+        resource = _materialize_pattern(FULL_GAME_RESOURCE_OPEN_AOB)
+        step = _materialize_pattern(FULL_SIM_STEP_AOB)
+        callsite = bytearray(_materialize_pattern(FULL_SIM_STEP_CALLSITE_AOB))
+        site_offset = len(resource) + len(step)
+        struct.pack_into('<i', callsite, 17, len(resource) - (site_offset + 21))
+        struct.pack_into('<i', callsite, 86, len(callsite) - 90)
+        text = bytearray(resource + step + callsite + struct.pack('<f', 1 / 60))
+        target_rva = 0x1000
+        ship_call_rva = 0x1000 + len(text)
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'dirttown.exe'
+            for delta in (0, 1):
+                with self.subTest(target_delta=delta):
+                    image = _build_synthetic_pe64(
+                        text + b'\xE8' + struct.pack('<i', target_rva + delta - ship_call_rva - 5)
+                    )
+                    exe.write_bytes(image)
+                    with patch('loader.pe_scan.FULL_GAME_27140130_SHA256', hashlib.sha256(image).hexdigest()), \
+                         patch('loader.pe_scan.FULL_SHIP_CLASS_CALL_RVA', ship_call_rva), \
+                         patch('loader.pe_scan.FULL_SHIP_CLASS_RVA', target_rva):
+                        info = probe_game_executable(exe)
+                    self.assertTrue(info['game_session_supported'])
+                    self.assertEqual(info['vehicle_spawn_catalog_supported'], delta == 0)
+
     def test_full_game_input_requires_both_verified_calls(self):
         resource = _materialize_pattern(FULL_GAME_RESOURCE_OPEN_AOB)
         section_rva = 0x1000

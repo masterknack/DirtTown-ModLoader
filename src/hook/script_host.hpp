@@ -179,6 +179,11 @@ struct VehicleSnapshot {
     float engine_torque = 0.0f;
     float engine_max_rpm = 0.0f;
     float gear_ratio_scale = 1.0f;
+    bool has_traction = false;
+    float stock_rimpull = 0.0f;
+    float rimpull = 0.0f;
+    float stock_engine_power = 0.0f;
+    float engine_power = 0.0f;
     float drive_force = 0.0f;
 };
 

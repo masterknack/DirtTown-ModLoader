@@ -31,7 +31,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.11-dev3"
+#define MODLOADER_VERSION "0.8.11-dev4"
 #endif
 
 namespace dt_hook {
@@ -399,20 +399,31 @@ std::vector<VehicleSnapshot> world_hud_get_vehicles();
 bool world_hud_get_active_vehicle(VehicleSnapshot& out);
 bool world_hud_local_context_available();
 bool world_hud_local_gameplay_active();
+const char* world_hud_session_mode();
 bool world_hud_get_local_player(VehicleSnapshot& out);
+bool world_hud_player_teleport_available();
+const char* world_hud_teleport_local_player(float x, float z);
 bool world_hud_get_balance(double& out);
 const char* world_hud_change_balance(double value, bool absolute, double& out);
 bool world_hud_get_vehicle_by_id(uint32_t id, VehicleSnapshot& out);
 size_t world_hud_vehicle_count();
 bool world_hud_vehicle_tuning_available();
 bool world_hud_vehicle_physics_available();
+bool world_hud_vehicle_traction_available();
 void world_hud_begin_vehicle_physics(const void* sim);
 void world_hud_end_vehicle_physics();
-enum class VehiclePhysicsProperty { EngineTorque, EngineMaxRpm, GearRatioScale };
+enum class VehiclePhysicsProperty { EngineTorque, EngineMaxRpm, GearRatioScale, Rimpull, EnginePower };
 const char* world_hud_set_vehicle_physics(const std::wstring& owner, uint32_t id,
                                          VehiclePhysicsProperty property, float value);
 bool world_hud_vehicle_lifecycle_available();
 bool world_hud_vehicle_placement_available();
+bool world_hud_vehicle_catalog_available();
+struct VehicleSpawnOption {
+    const char* class_name;
+    bool delivery;
+    bool placement;
+};
+std::vector<VehicleSpawnOption> world_hud_vehicle_spawn_options();
 struct VehicleSpawnPlacement {
     enum class Mode { Delivery, InFront, Coordinates };
     Mode mode = Mode::Delivery;

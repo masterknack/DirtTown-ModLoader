@@ -65,6 +65,14 @@ LOOK_SYNC_AOB = (
     'C5 F8 11 B4 24 ?? ?? ?? ?? 48 89 CB 4C'
 )
 FULL_LOOK_SYNC_RVA = 0x009DA780
+FULL_PLAYER_TELEPORT_CALLS = (
+    (0x00C7E7FA, 0x00C7BA00),
+    (0x00C7D62F, 0x00C7CC80),
+    (0x00C8DD23, 0x00E83030),
+    (0x00C7E827, 0x01ACC560),
+    (0x00E830B9, 0x00E81E90),
+    (0x00C747AC, 0x00E81E90),
+)
 FULL_ACTION_PRESSED_RVA = 0x0000B310
 FULL_ACTION_AXIS_RVA = 0x000096E0
 FULL_ACTION_PRESSED_AXIS_CALL_RVA = 0x0000B33E
@@ -75,7 +83,11 @@ FULL_ACTION_TABLE_RVA = 0x01AF72C0
 FULL_ACTION_TABLE_BYTES = 102 * 0x48
 FULL_WHEEL_DRIVE_GETTERS = (0x0198A060, 0x019908B0, 0x01992990)
 FULL_WHEEL_DRIVE_GETTER_CALLS = (0x00289836, 0x00289F75)
+FULL_TRACTION_DRIVE_GETTERS = (0x0198CAE0, 0x0198D7F0, 0x019914A0, 0x01993A00)
+FULL_TRACTION_DRIVE_GETTER_CALLS = (0x0029D190, 0x0029D251)
 VERIFIED_SIM_STEP_RVA = 0x00BA9A70
+FULL_SHIP_CLASS_CALL_RVA = 0x00FBF1C8
+FULL_SHIP_CLASS_RVA = 0x00C77D60
 VERIFIED_INPUT_ACTIVE_RVA = 0x0029AC30
 
 # Must stay synchronized with src/hook/scanner.cpp.
@@ -414,6 +426,15 @@ def _pe64_imported_names(data: bytes, sections, import_rva: int) -> set[str]:
     return names
 
 
+def _drive_getter_sites_present(text_bytes, text_va, getters, calls):
+    return (
+        all(0 <= rva - text_va <= len(text_bytes) - 8 for rva in getters)
+        and all(0 <= rva - text_va <= len(text_bytes) - 3
+                and text_bytes[rva - text_va:rva - text_va + 3] == b'\xff\x50\x28'
+                for rva in calls)
+    )
+
+
 def probe_game_executable(exe_path: Path | str) -> dict:
     """Check whether dirttown.exe supports Dynamic Overlay (known hash or unique AOB + IAT)."""
     exe_path = Path(exe_path)
@@ -424,8 +445,12 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         'input_api_supported': False,
         'input_action_events_supported': False,
         'vehicle_physics_supported': False,
+        'vehicle_traction_supported': False,
+        'vehicle_spawn_catalog_supported': False,
+        'game_session_supported': False,
         'cursor_mode_supported': False,
         'world_api_supported': False,
+        'player_teleport_supported': False,
         'camera_api_supported': False,
         'map_api_supported': False,
         'native_hud_api_supported': False,
@@ -515,6 +540,16 @@ def probe_game_executable(exe_path: Path | str) -> dict:
             result['tick_events_supported'] = True
             result['sim_step_rva'] = text_va + sim_off
             if full:
+                result['game_session_supported'] = True
+                ship_call_off = FULL_SHIP_CLASS_CALL_RVA - text_va
+                result['vehicle_spawn_catalog_supported'] = (
+                    0 <= ship_call_off <= len(text_bytes) - 5
+                    and 0 <= FULL_SHIP_CLASS_RVA - text_va < len(text_bytes)
+                    and text_bytes[ship_call_off] == 0xE8
+                    and FULL_SHIP_CLASS_CALL_RVA + 5 + struct.unpack_from(
+                        '<i', text_bytes, ship_call_off + 1
+                    )[0] == FULL_SHIP_CLASS_RVA
+                )
                 look_off, _ = scan_unique_aob(text_bytes, parse_aob_pattern(LOOK_SYNC_AOB))
                 result['env_control_supported'] = (
                     look_off is not None and text_va + look_off == FULL_LOOK_SYNC_RVA
@@ -522,11 +557,11 @@ def probe_game_executable(exe_path: Path | str) -> dict:
 
         if full:
             if step_supported:
-                result['vehicle_physics_supported'] = (
-                    all(0 <= rva - text_va <= len(text_bytes) - 8 for rva in FULL_WHEEL_DRIVE_GETTERS)
-                    and all(0 <= rva - text_va <= len(text_bytes) - 3
-                            and text_bytes[rva - text_va:rva - text_va + 3] == b'\xff\x50\x28'
-                            for rva in FULL_WHEEL_DRIVE_GETTER_CALLS)
+                result['vehicle_physics_supported'] = _drive_getter_sites_present(
+                    text_bytes, text_va, FULL_WHEEL_DRIVE_GETTERS, FULL_WHEEL_DRIVE_GETTER_CALLS
+                )
+                result['vehicle_traction_supported'] = _drive_getter_sites_present(
+                    text_bytes, text_va, FULL_TRACTION_DRIVE_GETTERS, FULL_TRACTION_DRIVE_GETTER_CALLS
                 )
             call_off = FULL_GAMEPLAY_INPUT_CALL_RVA - text_va
             axis_call_off = FULL_ACTION_PRESSED_AXIS_CALL_RVA - text_va
@@ -592,6 +627,13 @@ def probe_game_executable(exe_path: Path | str) -> dict:
             )
             if full:
                 result['camera_api_supported'] = camera is not None
+                result['player_teleport_supported'] = result['world_api_supported'] and all(
+                    0 <= site - text_va <= len(text_bytes) - 5
+                    and 0 <= target - text_va < len(text_bytes)
+                    and text_bytes[site - text_va] == 0xE8
+                    and site + 5 + struct.unpack_from('<i', text_bytes, site - text_va + 1)[0] == target
+                    for site, target in FULL_PLAYER_TELEPORT_CALLS
+                )
             elif camera is not None and camera + 0x7A <= len(text_bytes):
                 yaw = struct.unpack_from('<I', text_bytes, camera + 4)[0]
                 pitch = struct.unpack_from('<I', text_bytes, camera + 37)[0]

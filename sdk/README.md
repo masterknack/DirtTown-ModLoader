@@ -1,6 +1,6 @@
 # DirtTown ModLoader SDK
 
-Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.11-dev2` targets the full Windows x64 game (App ID `5275590`, build `27140130`) through Dynamic Overlay. Check optional capabilities with `dt.has(...)` after a game update.
+Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.11-dev4` targets the full Windows x64 game (App ID `5275590`, build `27140130`) through Dynamic Overlay. Check optional capabilities with `dt.has(...)` after a game update.
 
 ## Start Here
 
@@ -26,14 +26,14 @@ Each release ships two SDK archives:
 - **`DirtTown-ModLoader-SDK-vX.Y.Z.zip`** — guides (`sdk/docs/`), architecture spec (`DESIGN.md`), LuaLS stubs (`sdk/lua/`), and starter templates (`sdk/templates/`), without example mod folders.
 - **`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`** — full SDK including runnable example mods under `sdk/examples/`.
 
-## What is Available in `v0.8.11-dev2`
+## What is Available in `v0.8.11-dev4`
 
 - **Dirt Town Trainer** uses the public SDK for local player and vehicle snapshots, credits, weather and sun time, live drivetrain tuning, model-wide setup, vehicle delivery and native HUD visibility. [Dirt Town Trainer](examples/lua_trainer/)
-- **Player and credits**: read the local walker or occupied vehicle and use the native credit balance during gameplay. See [Player and Economy](docs/PLAYER_AND_ECONOMY.md) and the [Credit Manager](examples/lua_credit_manager/) example.
+- **Player and credits**: classify the game session, read the local walker or occupied vehicle, relocate the local walker on foot, and use the native credit balance during gameplay. See [Player and Economy](docs/PLAYER_AND_ECONOMY.md) and the [Credit Manager](examples/lua_credit_manager/) example.
 - **Experimental paint shop swatches**: [Workshop Teal](examples/lua_workshop_teal/) demonstrates [append-only native palette registration](docs/LUA_SCRIPTING.md#experimental-paint-shop-swatches) through `dt.paint.add`.
 
 - **Current map, environment, and native HUD**: read the map identity, place minimap markers, or change supported native HUD slots with [World, Map & HUD](docs/WORLD_MAP_HUD.md).
-- **Vehicle telemetry, delivery, and entity snapshots**: read active-vehicle speed and RPM, select a drive range, tune a supported wheel drivetrain, or spawn mod-owned vehicles at the delivery point, ahead of the player, or at map coordinates. See [Vehicles & Reversible Game Features](docs/VEHICLES_AND_FEATURES.md).
+- **Vehicle telemetry, delivery, and entity snapshots**: query the native delivery catalogue, read active-vehicle speed and RPM, tune supported wheel and traction drives, or spawn mod-owned vehicles at the delivery point, ahead of the player, or at map coordinates. See [Vehicles & Reversible Game Features](docs/VEHICLES_AND_FEATURES.md).
 - **Resource overrides & direct `.zip` mods**: replace any file inside `data.pack` (TOML configs, meshes, textures, audio) by placing it at the matching path under `mods/<ModName>/`, or drop `mods/<ModName>.zip` straight into `mods/` without unpacking (preflight TOML validation catches syntax/type issues and typos before launch).
 - **Sandboxed Lua 5.4 resource patching (`v0.8.4+`)**: place scripts under `mods/<ModName>/scripts/*.lua` to patch TOML and text resources dynamically without replacing whole files:
   - `dt.on_resource(pattern, fn)` — exact path (`"machines/truck.toml"`) or wildcard (`"machines/*.toml"`).

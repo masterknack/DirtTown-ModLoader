@@ -762,8 +762,12 @@ int lua_dt_has(lua_State* L) {
         supported = world_hud_vehicle_tuning_available();
     } else if (!supported && std::strcmp(cap, "vehicle_physics") == 0) {
         supported = world_hud_vehicle_physics_available();
+    } else if (!supported && std::strcmp(cap, "vehicle_traction") == 0) {
+        supported = world_hud_vehicle_traction_available();
     } else if (!supported && std::strcmp(cap, "vehicle_placement") == 0) {
         supported = world_hud_vehicle_placement_available();
+    } else if (!supported && std::strcmp(cap, "vehicle_spawn_catalog") == 0) {
+        supported = world_hud_vehicle_catalog_available();
     } else if (!supported &&
                (std::strcmp(cap, "entity_api") == 0 || std::strcmp(cap, "vehicle_lifecycle") == 0)) {
         supported = world_hud_vehicle_lifecycle_available();
@@ -776,7 +780,11 @@ int lua_dt_has(lua_State* L) {
     } else if (!supported && std::strcmp(cap, "player_api") == 0) {
         supported = world_hud_local_context_available() &&
             g_vehicle_api_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "player_teleport") == 0) {
+        supported = world_hud_player_teleport_available();
     } else if (!supported && std::strcmp(cap, "economy_api") == 0) {
+        supported = world_hud_local_context_available();
+    } else if (!supported && std::strcmp(cap, "game_session") == 0) {
         supported = world_hud_local_context_available();
     }
     lua_pushboolean(L, supported ? 1 : 0);
@@ -2937,6 +2945,15 @@ void push_vehicle_table(lua_State* L, const VehicleSnapshot& v) {
         if (std::isfinite(v.drive_force)) set_number_field(L, "drive_force", v.drive_force);
         lua_setfield(L, -2, "physics");
     }
+    if (v.has_traction) {
+        lua_createtable(L, 0, 5);
+        set_number_field(L, "stock_rimpull", v.stock_rimpull);
+        set_number_field(L, "rimpull", v.rimpull);
+        set_number_field(L, "stock_engine_power", v.stock_engine_power);
+        set_number_field(L, "engine_power", v.engine_power);
+        if (std::isfinite(v.drive_force)) set_number_field(L, "drive_force", v.drive_force);
+        lua_setfield(L, -2, "traction");
+    }
     set_number_field(L, "yaw", v.yaw);
     push_vec3_table(L, v.vel_x, v.vel_y, v.vel_z);
     lua_setfield(L, -2, "vel");
@@ -3021,6 +3038,8 @@ int lua_dt_vehicle_set(lua_State* L) {
         VehiclePhysicsProperty setting = VehiclePhysicsProperty::EngineTorque;
         if (name == "engine_max_rpm") setting = VehiclePhysicsProperty::EngineMaxRpm;
         else if (name == "gear_ratio_scale") setting = VehiclePhysicsProperty::GearRatioScale;
+        else if (name == "rimpull") setting = VehiclePhysicsProperty::Rimpull;
+        else if (name == "engine_power") setting = VehiclePhysicsProperty::EnginePower;
         else luaL_argcheck(L, name == "engine_torque", 2, "unsupported vehicle property");
         double value = 0.0;
         if (!lua_isnoneornil(L, 3)) {
@@ -3081,6 +3100,22 @@ int lua_dt_vehicle_remove(lua_State* L) {
     return push_vehicle_request(L, {}, static_cast<uint32_t>(id));
 }
 
+int lua_dt_vehicle_spawn_options(lua_State* L) {
+    const auto options = world_hud_vehicle_spawn_options();
+    lua_createtable(L, static_cast<int>(options.size()), 0);
+    for (size_t i = 0; i < options.size(); ++i) {
+        lua_createtable(L, 0, 3);
+        lua_pushstring(L, options[i].class_name);
+        lua_setfield(L, -2, "class");
+        lua_pushboolean(L, options[i].delivery);
+        lua_setfield(L, -2, "delivery");
+        lua_pushboolean(L, options[i].placement);
+        lua_setfield(L, -2, "placement");
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
 int lua_dt_vehicle_result(lua_State* L) {
     const lua_Integer request = luaL_checkinteger(L, 1);
     luaL_argcheck(L, request > 0 && request <= 0xFFFFFFFFLL, 1, "invalid request id");
@@ -3114,6 +3149,28 @@ int lua_dt_player_current(lua_State* L) {
     lua_pushstring(L, snapshot.active ? "seated" : "on_foot");
     lua_setfield(L, -2, "mode");
     return 1;
+}
+
+int lua_dt_player_teleport(lua_State* L) {
+    float x = 0.0f, z = 0.0f;
+    bool has_x = false, has_z = false;
+    const char* reason = nullptr;
+    if (!lua_istable(L, 1) ||
+        !read_optional_num_field(L, 1, "x", has_x, x) || !has_x || !std::isfinite(x) ||
+        !read_optional_num_field(L, 1, "z", has_z, z) || !has_z || !std::isfinite(z)) {
+        reason = "invalid_position";
+    } else if (!world_hud_player_teleport_available()) {
+        reason = "unsupported_build";
+    } else if (!tl_in_tick_dispatch || g_host.game_state != GameState::Gameplay) {
+        reason = "tick_required";
+    } else {
+        reason = world_hud_teleport_local_player(x, z);
+    }
+
+    lua_pushboolean(L, reason == nullptr);
+    if (!reason) return 1;
+    lua_pushstring(L, reason);
+    return 2;
 }
 
 int lua_dt_economy_balance(lua_State* L) {
@@ -3198,6 +3255,22 @@ void push_game_feature_table(lua_State* L, const GameFeatureSnapshot& f) {
     lua_setfield(L, -2, "reversible");
     lua_pushliteral(L, "session");
     lua_setfield(L, -2, "scope");
+}
+
+int lua_dt_game_session(lua_State* L) {
+    const char* mode = world_hud_local_context_available() &&
+        g_host.game_state != GameState::Menu && g_host.game_state != GameState::Loading
+        ? world_hud_session_mode() : nullptr;
+    if (!mode) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, 0, 2);
+    lua_pushstring(L, mode);
+    lua_setfield(L, -2, "mode");
+    lua_pushboolean(L, std::strcmp(mode, "local") == 0);
+    lua_setfield(L, -2, "local_mutations");
+    return 1;
 }
 
 int lua_dt_game_features(lua_State* L) {
@@ -3854,6 +3927,7 @@ bool ensure_lua_vm_locked() {
         {"list", lua_dt_vehicle_list}, {"active", lua_dt_vehicle_active},
         {"get", lua_dt_vehicle_get}, {"count", lua_dt_vehicle_count},
         {"set", lua_dt_vehicle_set}, {"spawn", lua_dt_vehicle_spawn},
+        {"spawn_options", lua_dt_vehicle_spawn_options},
         {"remove", lua_dt_vehicle_remove}, {"result", lua_dt_vehicle_result},
         {nullptr, nullptr},
     };
@@ -3868,7 +3942,7 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "entity");
 
     static const luaL_Reg player_api[] = {
-        {"current", lua_dt_player_current}, {nullptr, nullptr},
+        {"current", lua_dt_player_current}, {"teleport", lua_dt_player_teleport}, {nullptr, nullptr},
     };
     luaL_newlib(L, player_api);
     lua_setfield(L, -2, "player");
@@ -3884,6 +3958,7 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "economy");
 
     static const luaL_Reg game_api[] = {
+        {"session", lua_dt_game_session},
         {"features", lua_dt_game_features}, {"feature", lua_dt_game_feature},
         {"set_feature_enabled", lua_dt_game_set_feature_enabled},
         {"clear_feature", lua_dt_game_clear_feature},

@@ -140,6 +140,7 @@ The product goal is to make the full game's meaningful systems observable and sa
 - `v0.8.11-dev1` adds the [Dirt Town Trainer](examples/lua_trainer/) example. It combines the existing player, map, economy, weather, vehicle, and HUD APIs in one local gameplay panel. Optional controls follow the current build capabilities. This milestone adds no new native API.
 - `v0.8.11-dev2` connects the existing vehicle lifecycle and native HUD feature APIs to the Trainer and documents the [current player and vehicle field contract](docs/PLAYER_AND_ECONOMY.md#player-and-vehicle-field-audit). In-game placement, return and HUD restoration require manual verification.
 - `v0.8.11-dev3` adds Trainer controls for sun time, all 12 classes accepted by the delivery API, and model-wide configuration for 16 machines and variants using the existing TOML and storage APIs. The setup applies on restart. Live adjustments continue to use the verified native drive range and wheel-drive interfaces. In-game verification is pending.
+- `v0.8.11-dev4` adds verified-build SDK interfaces for the native vehicle catalogue, local on-foot relocation, session mode and live tractive force and power. The Trainer combines tuning in **Vehicle** and uses the catalogue to show registered models. The launcher reports optional capabilities detected in the executable. In-game acceptance remains pending.
 - Audit discovered player and vehicle fields by units, bounds, thread, lifetime and save behavior. Expose writes through validated engine operations. Use the Trainer to verify the user-facing result and rollback where supported.
 - The binary contains Steam transport and matchmaking, but that is not yet a mod API. Confirm transport and lobby lifecycle, peer identity/roles, host authority, protocol compatibility, and a message path before designing `dt.net.*`.
 - If supported, expose bounded, validated mod messages and session/peer lifecycle through Lua; gameplay mutations remain host-authoritative and allowlisted.
@@ -183,6 +184,10 @@ The product goal is to make the full game's meaningful systems observable and sa
 | `vehicle_api` | `v0.8.9` | Live vehicle snapshots and active-seat speed, engine RPM, and available drive-range telemetry (`dt.vehicle.*`). |
 | `vehicle_tuning` | `v0.8.9` | Reversible local drive range selection with `dt.vehicle.set` on full Steam build `27140130`. |
 | `vehicle_physics` | `v0.8.9` | Reversible local engine and gear-ratio tuning for supported wheel-driven vehicles on full Steam build `27140130`. |
+| `vehicle_traction` | `v0.8.11-dev4` | Reversible tractive force and power through the native force limiter on full Steam build `27140130`. |
+| `vehicle_spawn_catalog` | `v0.8.11-dev4` | Read registered delivery and placement classes in the active local game. |
+| `player_teleport` | `v0.8.11-dev4` | Native on-foot relocation with terrain validation on a local gameplay tick. |
+| `game_session` | `v0.8.11-dev4` | Read-only gameplay session classification on full Steam build `27140130`. |
 | `vehicle_lifecycle` | `v0.8.9` | Native delivery and return of mod-owned vehicles in local sessions on full Steam build `27140130`. |
 | `vehicle_placement` | `v0.8.9` | Native placement ahead of the player or at map coordinates, with exact-slot return on full Steam build `27140130`. |
 | `entity_api` | `v0.8.9` | Read-only machine roster with invalidating entity IDs on full Steam build `27140130`. |

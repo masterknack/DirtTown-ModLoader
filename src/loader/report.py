@@ -76,6 +76,18 @@ def show_status(root):
                          probe['resource_open_rva'])
             else:
                 LOG.warning('Build compatibility: unsupported build (default launch falls back to Archive Mode)')
+            detected = [
+                label for key, label in (
+                    ('game_session_supported', 'session mode'),
+                    ('player_teleport_supported', 'local player relocation'),
+                    ('vehicle_spawn_catalog_supported', 'vehicle delivery catalogue'),
+                    ('vehicle_physics_supported', 'wheel-drive tuning'),
+                    ('vehicle_traction_supported', 'tractive-force tuning'),
+                )
+                if probe.get(key)
+            ]
+            if detected:
+                LOG.info('Build features detected offline: %s', ', '.join(detected))
         except Exception as e:
             LOG.warning('Could not probe game executable compatibility: %s', e)
     else:
