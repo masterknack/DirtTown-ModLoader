@@ -197,11 +197,25 @@ def atomic_write(path: Path, data: dict):
             tmp.unlink()
 
 
+def query_anonymous(exe: Path, timeout: int) -> dict:
+    result = subprocess.run([str(exe), '+login', 'anonymous',
+                             '+app_info_update', '1', '+app_info_print', APP_ID,
+                             '+quit'], cwd=exe.parent, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            timeout=timeout, check=False)
+    if result.returncode:
+        raise ValueError(f'SteamCMD exited {result.returncode}')
+    raw = result.stdout.decode('utf-8', errors='replace')
+    if STEAM_ERROR.search(raw):
+        raise ValueError('Steam reported a metadata error')
+    return parse_app_info(raw)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument('--steamcmd', help='Path to steamcmd executable; anonymous metadata only')
-    src.add_argument('--input', type=Path, help='Fresh app_info_print capture from authorized session')
+    src.add_argument('--input', type=Path, help='Fresh anonymous app_info_print capture')
     parser.add_argument('--state', type=Path, required=True, help='Ignored local JSON state path')
     parser.add_argument('--timeout', type=int, default=120)
     args = parser.parse_args(argv)
@@ -216,20 +230,13 @@ def main(argv=None):
                 raise ValueError('Use a freshly captured Steam response (file age <= 10 min); age is not proof of server freshness')
             raw = args.input.read_text(encoding='utf-8-sig', errors='replace')
             source = 'caller_supplied_capture'
+            if STEAM_ERROR.search(raw):
+                raise ValueError('Steam reported a metadata error')
+            visible = parse_app_info(raw)
         else:
-            # No credentials on argv. Metadata query only, not app_update/download.
             exe = Path(shutil.which(args.steamcmd) or args.steamcmd).resolve(strict=True)
-            result = subprocess.run([str(exe), '+login', 'anonymous',
-                                     '+app_info_update', '1', '+app_info_print', APP_ID,
-                                     '+quit'], cwd=exe.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    timeout=args.timeout, check=False)
-            if result.returncode:
-                raise ValueError(f'SteamCMD exited {result.returncode}')
-            raw = result.stdout.decode('utf-8', errors='replace')
+            visible = query_anonymous(exe, args.timeout)
             source = 'steamcmd_anonymous'
-        if STEAM_ERROR.search(raw):
-            raise ValueError('Steam reported an error; inspect locally')
-        visible = parse_app_info(raw)
         old = load_state(args.state)
         observed = dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
         summary, state = compare(visible, old, observed, source)

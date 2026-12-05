@@ -31,3 +31,5 @@ Supply `summary` or the full BBCode `description` only when updating the mod pag
 ## Local Build
 
 Use the version build wrapper after committing the intended source. It checks Steam metadata before building and supports a build-only mode for audit use. Local deployment must verify the selected game directory and artifact hashes, stop if the game is running, preserve user data and keep a rollback receipt. Consult the wrapper's `--help` and `.agents/workflow/BUILD-CONTRACT.md` for current commands and limitations.
+
+Steam metadata uses anonymous SteamCMD. Authorized staging downloads use the isolated local SteamCMD installation described in [the build contract](.agents/workflow/BUILD-CONTRACT.md#isolated-steam-staging-download). The client directory, its local state and downloaded depot files stay outside Git and release archives.

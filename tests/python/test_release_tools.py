@@ -68,6 +68,14 @@ class ReleaseBundleTests(unittest.TestCase):
             )
             self.assertEqual(verify_release_bundle(archive_path, checksum_path, profile="sdk"), digest)
 
+    def test_rejects_local_client_cache_in_release_bundles(self):
+        for profile in REQUIRED_ENTRIES_BY_PROFILE:
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as directory:
+                entries = REQUIRED_ENTRIES_BY_PROFILE[profile] | {"folder/.CoDeX/cache/SteamCMD/config/cache.bin"}
+                archive_path, checksum_path, _ = self.make_bundle(directory, entries, profile=profile)
+                with self.assertRaisesRegex(ValueError, "local Codex or SteamCMD"):
+                    verify_release_bundle(archive_path, checksum_path, profile=profile)
+
     def test_checks_sdk_examples_required_entries_and_checksum(self):
         with tempfile.TemporaryDirectory() as directory:
             archive_path, checksum_path, digest = self.make_bundle(

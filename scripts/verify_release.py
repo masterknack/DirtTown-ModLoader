@@ -117,6 +117,8 @@ def verify_release_bundle(
             names = [entry.filename.replace("\\", "/") for entry in bundle.infolist()]
             if len(names) != len(set(names)):
                 raise ValueError("Release ZIP contains duplicate paths.")
+            if any(set(name.lower().split("/")) & {".codex", "steamcmd", "steamcmd.exe"} for name in names):
+                raise ValueError("Release ZIP contains local Codex or SteamCMD files.")
             damaged = bundle.testzip()
             if damaged is not None:
                 raise ValueError(f"Release ZIP contains a damaged entry: {damaged}")
