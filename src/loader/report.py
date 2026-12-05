@@ -71,7 +71,8 @@ def show_status(root):
             if probe['method'] == 'verified-hash':
                 LOG.info('Build compatibility: verified-hash (Dynamic Overlay + Lua + Native MODS)')
             elif probe['method'] == 'aob-scan':
-                LOG.info('Build compatibility: aob-scan (Dynamic Overlay + Lua; native MODS unavailable; resource_open=0x%08X)',
+                LOG.info('Build compatibility: aob-scan (Dynamic Overlay + Lua; native MODS %s; resource_open=0x%08X)',
+                         'supported' if probe['native_menu_supported'] else 'unavailable',
                          probe['resource_open_rva'])
             else:
                 LOG.warning('Build compatibility: unsupported build (default launch falls back to Archive Mode)')

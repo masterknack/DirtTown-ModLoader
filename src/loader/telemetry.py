@@ -98,6 +98,11 @@ def init_telemetry(enabled=True, dsn=None, *, allow_in_tests=False, transport=No
         sentry_sdk.set_tag('modloader_version', VERSION)
         sentry_sdk.set_tag('os_version', _os_tag())
         sentry_sdk.set_tag('frozen', 'true' if getattr(sys, 'frozen', False) else 'false')
+        # CLI/desktop apps need explicit Release Health session lifecycle calls.
+        try:
+            sentry_sdk.get_isolation_scope().start_session()
+        except Exception:
+            pass
         _initialized = True
         return True
     except Exception:
@@ -111,6 +116,10 @@ def disable_telemetry():
         return
     try:
         import sentry_sdk
+        try:
+            sentry_sdk.get_isolation_scope().end_session()
+        except Exception:
+            pass
         sentry_sdk.flush(timeout=1.0)
         sentry_sdk.init(dsn='')
     except Exception:
@@ -207,11 +216,15 @@ def capture_hook_error(source, message):
 
 
 def flush_telemetry(timeout=2.0):
-    """Flush pending Sentry events and Release Health sessions before exiting."""
+    """End active Release Health session and flush pending Sentry events before exiting."""
     if not _initialized:
         return
     try:
         import sentry_sdk
+        try:
+            sentry_sdk.get_isolation_scope().end_session()
+        except Exception:
+            pass
         sentry_sdk.flush(timeout=timeout)
     except Exception:
         pass

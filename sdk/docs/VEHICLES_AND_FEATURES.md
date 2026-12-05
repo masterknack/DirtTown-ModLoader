@@ -1,10 +1,12 @@
 # Vehicles & Reversible Game Features (`v0.8.9`)
 
-These Lua APIs are available in Dynamic Overlay starting with `v0.8.9-dev1` on verified builds. Always check `dt.has("vehicle_api")` and `dt.has("game_features")` before using them. On unverified builds both capabilities fail closed (`false`).
+These Lua APIs are available in Dynamic Overlay on verified builds. Always check `dt.has("vehicle_api")` and `dt.has("game_features")` before using them. On unverified builds both capabilities return `false`.
+
+On full Steam build `27140130`, the active seat provides the number of drive ranges and configured maximum speed when the game supplies them. `range` reflects the effective local selection when a sample is available. The full build exposes `hide_native_hud`, `weather_cycle`, and `weather_precipitation`. Query `dt.game.feature(id)` for a specific feature before enabling its controls.
 
 ## Vehicle Inspection (`dt.vehicle.*`)
 
-Vehicle snapshots are captured safely on the gameplay simulation thread (`Sim::step`). Lua never receives raw engine pointers; every vehicle is identified by a session-stable integer `id` that resets on map changes and returns `nil` once despawned.
+The loader captures vehicle snapshots on the gameplay simulation thread (`Sim::step`). Lua receives session-stable integer IDs. IDs expire on despawn and map unload.
 
 ```lua
 if dt.has("vehicle_api") then
@@ -28,6 +30,49 @@ Each `DtVehicleSnapshot` contains:
 - `pos` (`{ x, y, z }` meters), `dir` (`{ x, y, z }` unit forward), `yaw` (`number`, radians)
 - `vel` (`{ x, y, z }` m/s), `speed` (`number`, m/s), `speed_kmh` (`number`, km/h)
 - On the active driven vehicle (when available): `top_speed` (`number`, m/s), `range` (`integer`, 1-based), `range_count` (`integer`).
+- Both verified builds can report `rpm` (live engine revolutions per minute) and `rpm_max` (configured maximum) for the active vehicle. A stopped engine can report `0`. An unavailable value is `nil`.
+
+### Local drive range tuning
+
+Check `dt.has("vehicle_tuning")` before calling `dt.vehicle.set(id, "range", value)`. This capability is available on full Steam build `27140130`. Give a 1-based range for the vehicle you currently drive. Pass `nil` to restore control to the game's range selector. A successful call queues the request for the next local drive input update. The game's own selector and save data retain the player's original choice.
+
+The first mod to set a range owns the override until it clears it, the player leaves or changes vehicle, the map changes, or the Lua host unloads. Calls return `false` with `unsupported_build`, `active_vehicle_required`, `range_out_of_bounds`, or `range_in_use` when the request cannot be applied. Incorrect argument types and unsupported property names raise a Lua error.
+
+### Local engine and transmission tuning
+
+On Steam build `27140130`, `dt.has("vehicle_physics")` indicates that the native wheel-drive integration is available. The active vehicle must also expose `physics`. It reports the configured and effective torque and RPM limit, the idle RPM, the optional ratio multiplier, and the drive force requested by the solver before traction limits.
+
+| `dt.vehicle.set(id, property, value)` | Unit | Accepted range |
+| :--- | :--- | :--- |
+| `engine_torque` | N·m | 50–150% of the configured torque |
+| `engine_max_rpm` | RPM | 75–125% of the configured limit, above idle RPM |
+| `gear_ratio_scale` | multiplier | 0.75–1.25, when the vehicle exposes gear ratios |
+
+```lua
+local vehicle = dt.vehicle.active()
+if vehicle and vehicle.physics then
+    local ok, reason = dt.vehicle.set(vehicle.id, "engine_torque", vehicle.physics.stock_engine_torque * 1.2)
+    -- Pass nil as the value to release this override.
+end
+```
+
+Changes apply on the next supported local simulation step. The wheel-drive solver reads an instance-local copy of the drive settings before submitting forces to the physics engine. The configured settings and game saves retain their original values. Changes expire when the player leaves the seat, changes maps, or unloads the Lua host. One mod owns the active physics overrides at a time. Calls can return `unsupported_build`, `active_physics_vehicle_required`, `gear_ratios_unavailable`, `physics_in_use`, or `physics_value_out_of_bounds`. The [Drive Range example](../examples/lua_drive_range/) shows the effective values and exposes a reset.
+
+### Vehicle delivery and return
+
+On full Steam build `27140130`, check `dt.has("vehicle_lifecycle")`. `dt.vehicle.spawn(class)` requests delivery to the site's delivery area. Check `dt.has("vehicle_placement")` before specifying an alternative location. `dt.vehicle.spawn(class, "in_front")` uses a point 6 m ahead of the local character or occupied vehicle at the simulation tick. `dt.vehicle.spawn(class, { x = 70, z = 145 })` uses map coordinates in metres and the game's terrain placement. Positions outside the map or close to a machine centre are rejected. The engine can also reject individual classes or locations.
+
+| Function | Contract |
+| :--- | :--- |
+| `dt.vehicle.spawn(class, placement?)` | Queues delivery or placement and returns a request ID, or `nil, reason` if rejected before queuing. |
+| `dt.vehicle.remove(id)` | Queues native return of a vehicle spawned by this mod during the current map session. Positioned vehicles use their exact slot. Delivery returns also validate that the game's class lookup selects the same vehicle. |
+| `dt.vehicle.result(request)` | Returns `"pending"`, `"done", vehicle_id`, or `"failed", reason`. A completed result is consumed on read. Unknown or expired requests return `nil`. |
+
+Requests run on the gameplay simulation thread in local sessions. A newly delivered vehicle appears in snapshots on the next simulation tick. Leave the seat before returning a vehicle. Normal game saves may retain deliveries kept on the site. Request IDs and ownership tracked by the mod expire when the map or Lua host unloads. Mods can use the [Vehicle Delivery example](../examples/lua_vehicle_lifecycle/) to see the complete request and result flow.
+
+## Shared Entity Snapshots (`dt.entity.*`)
+
+`dt.has("entity_api")` is available on full Steam build `27140130`. `dt.entity.list()`, `dt.entity.get(id)`, and `dt.entity.count()` expose the live machine roster, including vehicles, implements, the walker, and the forward station. Entities share IDs with `dt.vehicle` and add a `kind` field (`"player"`, `"station"`, or `"machine"`). IDs expire when the machine is removed or the map unloads. Terrain, vegetation, and other world registries are outside this API.
 
 ## Reversible Game Features (`dt.game.*`)
 
@@ -52,6 +97,7 @@ end
 
 ### Safety & Rollback Guarantees
 
-- **Session scope only:** passing a scope other than `"session"` (or omitting it) raises an error; save files are never modified.
+- **Session scope only.** The scope defaults to `"session"`. Other scopes raise an error. The API leaves save files unchanged.
 - **Strict allowlist:** passing any unknown or non-allowlisted ID raises an error.
 - **Automatic restoration:** the original engine state is captured before the first mod override and automatically restored when all mod overrides for that feature are cleared (`dt.game.clear_feature(id)` or `dt.game.set_feature_enabled(id, nil)`) or when mods unload.
+- **Clear this mod's overrides:** call `dt.game.clear_feature()` with no ID. It releases every feature override owned by the caller and returns whether it released anything.

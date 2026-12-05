@@ -447,7 +447,9 @@ bool install_resource_api() {
         g_resource_resolve_method = "verified-hash";
     } else {
         size_t match_count = 0;
-        if (!scan_module_text_unique(module, kResourceOpenAobPattern, resolved_rva, &match_count)) {
+        const char* pattern = g_game_executable_hash == kFullGame27140130Sha256
+            ? kFullGameResourceOpenAobPattern : kResourceOpenAobPattern;
+        if (!scan_module_text_unique(module, pattern, resolved_rva, &match_count)) {
             g_resource_api_state = "UNSUPPORTED_BUILD";
             log_line("WARN", "unsupported game build (sha256=%s, aob_matches=%zu)",
                      g_game_executable_hash.c_str(), match_count);

@@ -3,6 +3,8 @@ if not dt.has("in_game_ui") then return end
 local has_world = dt.has("world_api")
 local has_camera = dt.has("camera_api")
 local has_map = dt.has("map_api")
+local has_weather_control = dt.has("weather_control")
+local has_env_control = dt.has("env_control")
 local has_vehicle_hud = false
 local slot = "vehicle_hud"
 local terrain_height
@@ -43,6 +45,16 @@ dt.ui.panel("world_map_hud", "World & HUD", function(ui)
     end
     if world then ui.text(string.format("World tick %d  |  %.1f s", world.tick, world.seconds)) end
     if weather then ui.text(string.format("Temperature %.1f C  |  Rain %.1f mm/h", weather.temp_c, weather.rain_mm_h)) end
+    if weather and has_weather_control then
+        if ui.button("Set temperature to 22 C") then dt.world.set_weather({temp_c = 22, cycle = false}) end
+        if ui.button("Restore weather") then dt.world.clear_weather() end
+    end
+    local env = has_env_control and dt.world.env()
+    if env then
+        ui.text(string.format("Sun %.1fh  |  Clouds %.0f%%", env.sun_hour, env.cloud_coverage * 100))
+        if ui.button("Set noon") then dt.world.set_env({sun_hour = 12.5, day_minutes = 0}) end
+        if ui.button("Restore sky") then dt.world.clear_env() end
+    end
     if camera then
         ui.text(string.format("%s camera  |  FOV %.1f", camera.mode, camera.fov))
         if has_world then
@@ -53,12 +65,15 @@ dt.ui.panel("world_map_hud", "World & HUD", function(ui)
     if not world and not weather and not camera then ui.text("Waiting for simulation data", "muted") end
 
     if has_map then
+        local active_veh = dt.has("vehicle_api") and dt.vehicle.active() or nil
+        local marker_pos = active_veh and active_veh.pos or (camera and camera.pos or nil)
+        local marker_label = active_veh and "Vehicle" or "Camera"
         ui.text(dt.map.is_open() and "Site map open" or (dt.map.minimap_visible() and "Minimap visible" or "Map hidden"))
-        if camera and ui.button("Mark camera position", marker_active) then
-            marker_active = dt.map.set_marker("camera", { x = camera.pos.x, z = camera.pos.z, label = "Camera" })
+        if marker_pos and ui.button("Mark " .. marker_label .. " position", marker_active) then
+            marker_active = dt.map.set_marker("player_pin", { x = marker_pos.x, z = marker_pos.z, label = marker_label })
         end
         if ui.button("Remove marker") then
-            dt.map.remove_marker("camera")
+            dt.map.remove_marker("player_pin")
             marker_active = false
         end
     end

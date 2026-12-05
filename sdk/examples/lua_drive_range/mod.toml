@@ -1,0 +1,8 @@
+[mod]
+id = "lua-drive-range"
+name = "Drive Range"
+version = "1.0.0"
+author = "MasterKnack"
+description = "Temporarily tune the range, engine, and gear ratios of supported vehicles."
+enabled = true
+priority = 0

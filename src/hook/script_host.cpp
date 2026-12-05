@@ -752,8 +752,21 @@ int lua_dt_has(lua_State* L) {
         supported = g_native_hud_api_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "vehicle_api") == 0) {
         supported = g_vehicle_api_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "vehicle_tuning") == 0) {
+        supported = world_hud_vehicle_tuning_available();
+    } else if (!supported && std::strcmp(cap, "vehicle_physics") == 0) {
+        supported = world_hud_vehicle_physics_available();
+    } else if (!supported && std::strcmp(cap, "vehicle_placement") == 0) {
+        supported = world_hud_vehicle_placement_available();
+    } else if (!supported &&
+               (std::strcmp(cap, "entity_api") == 0 || std::strcmp(cap, "vehicle_lifecycle") == 0)) {
+        supported = world_hud_vehicle_lifecycle_available();
     } else if (!supported && std::strcmp(cap, "game_features") == 0) {
         supported = g_game_features_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "weather_control") == 0) {
+        supported = g_weather_control_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "env_control") == 0) {
+        supported = g_env_control_active.load(std::memory_order_acquire);
     }
     lua_pushboolean(L, supported ? 1 : 0);
     return 1;
@@ -2643,7 +2656,7 @@ int lua_dt_world_weather(lua_State* L) {
         lua_pushnil(L);
         return 1;
     }
-    lua_createtable(L, 0, 5);
+    lua_createtable(L, 0, 8);
     set_number_field(L, "temp_c", snap.temp_c);
     set_number_field(L, "rain_mm_h", snap.rain_mm_h);
     set_number_field(L, "snow_m_h", snap.snow_m_h);
@@ -2651,6 +2664,153 @@ int lua_dt_world_weather(lua_State* L) {
     lua_setfield(L, -2, "raining");
     lua_pushboolean(L, snap.snow_m_h > 0.0001f ? 1 : 0);
     lua_setfield(L, -2, "snowing");
+    lua_pushboolean(L, snap.cycle ? 1 : 0);
+    lua_setfield(L, -2, "cycle");
+    lua_pushboolean(L, snap.precipitation ? 1 : 0);
+    lua_setfield(L, -2, "precipitation");
+    lua_pushboolean(L, snap.overridden ? 1 : 0);
+    lua_setfield(L, -2, "overridden");
+    return 1;
+}
+
+bool read_optional_num_field(lua_State* L, int tbl_idx, const char* key, bool& has_out, float& val_out) {
+    lua_getfield(L, tbl_idx, key);
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        return true;
+    }
+    if (!lua_isnumber(L, -1)) {
+        lua_pop(L, 1);
+        return false;
+    }
+    const double n = lua_tonumber(L, -1);
+    lua_pop(L, 1);
+    if (!std::isfinite(n)) return false;
+    has_out = true;
+    val_out = static_cast<float>(n);
+    return true;
+}
+
+bool read_optional_bool_field(lua_State* L, int tbl_idx, const char* key, bool& has_out, bool& val_out) {
+    lua_getfield(L, tbl_idx, key);
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        return true;
+    }
+    if (!lua_isboolean(L, -1)) {
+        lua_pop(L, 1);
+        return false;
+    }
+    has_out = true;
+    val_out = lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    return true;
+}
+
+int lua_dt_world_set_weather(lua_State* L) {
+    if (lua_isnoneornil(L, 1)) {
+        const std::wstring mod_id = g_host.current_mod_id.empty() ? L"lua" : g_host.current_mod_id;
+        world_hud_clear_weather_override(mod_id);
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+    luaL_checktype(L, 1, LUA_TTABLE);
+    WorldWeatherOverride ov{};
+    if (!read_optional_num_field(L, 1, "temp_c", ov.has_temp, ov.temp_c) ||
+        !read_optional_num_field(L, 1, "rain_mm_h", ov.has_rain, ov.rain_mm_h) ||
+        !read_optional_num_field(L, 1, "snow_m_h", ov.has_snow, ov.snow_m_h) ||
+        !read_optional_bool_field(L, 1, "cycle", ov.has_cycle, ov.cycle) ||
+        !read_optional_bool_field(L, 1, "precipitation", ov.has_precipitation, ov.precipitation)) {
+        return luaL_error(L, "dt.world.set_weather: invalid field type or non-finite number");
+    }
+    if (!ov.has_temp && !ov.has_rain && !ov.has_snow && !ov.has_cycle && !ov.has_precipitation) {
+        return luaL_error(L, "dt.world.set_weather: table must set at least one weather field");
+    }
+    // Automatically pause the weather cycle timer when manually overriding values, unless caller set cycle explicitly.
+    if ((ov.has_temp || ov.has_rain || ov.has_snow) && !ov.has_cycle) {
+        ov.has_cycle = true;
+        ov.cycle = false;
+    }
+    // Keep precipitation phase consistent when caller sets rain_mm_h or snow_m_h explicitly.
+    if ((ov.has_rain || ov.has_snow) && !ov.has_precipitation) {
+        ov.has_precipitation = true;
+        ov.precipitation = (ov.has_rain && ov.rain_mm_h > 0.01f) || (ov.has_snow && ov.snow_m_h > 0.0001f);
+    }
+    const std::wstring mod_id = g_host.current_mod_id.empty() ? L"lua" : g_host.current_mod_id;
+    if (!world_hud_set_weather_override(mod_id, ov)) {
+        lua_pushboolean(L, 0);
+        lua_pushliteral(L, "weather_control unavailable on this build");
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+int lua_dt_world_clear_weather(lua_State* L) {
+    const std::wstring mod_id = g_host.current_mod_id.empty() ? L"lua" : g_host.current_mod_id;
+    lua_pushboolean(L, world_hud_clear_weather_override(mod_id) ? 1 : 0);
+    return 1;
+}
+
+int lua_dt_world_env(lua_State* L) {
+    WorldEnvSnapshot env{};
+    if (!world_hud_get_env(env) || !env.valid) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, 0, 10);
+    set_number_field(L, "sun_hour", env.sun_hour);
+    set_number_field(L, "sun_azimuth_deg", env.sun_azimuth_deg);
+    set_number_field(L, "sun_latitude_deg", env.sun_latitude_deg);
+    set_number_field(L, "day_minutes", env.day_minutes);
+    set_number_field(L, "cloud_coverage", env.cloud_coverage);
+    set_number_field(L, "cloud_height", env.cloud_height);
+    set_number_field(L, "cloud_shadow", env.cloud_shadow);
+    set_number_field(L, "night_stars", env.night_stars);
+    set_number_field(L, "night_cycle_minutes", env.night_cycle_minutes);
+    lua_pushboolean(L, env.overridden ? 1 : 0);
+    lua_setfield(L, -2, "overridden");
+    return 1;
+}
+
+int lua_dt_world_set_env(lua_State* L) {
+    if (lua_isnoneornil(L, 1)) {
+        const std::wstring mod_id = g_host.current_mod_id.empty() ? L"lua" : g_host.current_mod_id;
+        world_hud_clear_env_override(mod_id);
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+    luaL_checktype(L, 1, LUA_TTABLE);
+    WorldEnvOverride ov{};
+    if (!read_optional_num_field(L, 1, "sun_hour", ov.has_sun_hour, ov.sun_hour) ||
+        !read_optional_num_field(L, 1, "sun_azimuth_deg", ov.has_sun_azimuth_deg, ov.sun_azimuth_deg) ||
+        !read_optional_num_field(L, 1, "sun_latitude_deg", ov.has_sun_latitude_deg, ov.sun_latitude_deg) ||
+        !read_optional_num_field(L, 1, "day_minutes", ov.has_day_minutes, ov.day_minutes) ||
+        !read_optional_num_field(L, 1, "cloud_coverage", ov.has_cloud_coverage, ov.cloud_coverage) ||
+        !read_optional_num_field(L, 1, "cloud_height", ov.has_cloud_height, ov.cloud_height) ||
+        !read_optional_num_field(L, 1, "cloud_shadow", ov.has_cloud_shadow, ov.cloud_shadow) ||
+        !read_optional_num_field(L, 1, "night_stars", ov.has_night_stars, ov.night_stars) ||
+        !read_optional_num_field(L, 1, "night_cycle_minutes", ov.has_night_cycle_minutes, ov.night_cycle_minutes)) {
+        return luaL_error(L, "dt.world.set_env: invalid field type or non-finite number");
+    }
+    if (!ov.has_sun_hour && !ov.has_sun_azimuth_deg && !ov.has_sun_latitude_deg &&
+        !ov.has_day_minutes && !ov.has_cloud_coverage && !ov.has_cloud_height &&
+        !ov.has_cloud_shadow && !ov.has_night_stars && !ov.has_night_cycle_minutes) {
+        return luaL_error(L, "dt.world.set_env: table must set at least one environment field");
+    }
+    const std::wstring mod_id = g_host.current_mod_id.empty() ? L"lua" : g_host.current_mod_id;
+    if (!world_hud_set_env_override(mod_id, ov)) {
+        lua_pushboolean(L, 0);
+        lua_pushliteral(L, "env_control unavailable on this build");
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+int lua_dt_world_clear_env(lua_State* L) {
+    const std::wstring mod_id = g_host.current_mod_id.empty() ? L"lua" : g_host.current_mod_id;
+    lua_pushboolean(L, world_hud_clear_env_override(mod_id) ? 1 : 0);
     return 1;
 }
 
@@ -2742,7 +2902,7 @@ int lua_dt_map_current(lua_State* L) {
 }
 
 void push_vehicle_table(lua_State* L, const VehicleSnapshot& v) {
-    lua_createtable(L, 0, 12);
+    lua_createtable(L, 0, 16);
     lua_pushinteger(L, static_cast<lua_Integer>(v.id));
     lua_setfield(L, -2, "id");
     lua_pushinteger(L, static_cast<lua_Integer>(v.slot));
@@ -2755,11 +2915,24 @@ void push_vehicle_table(lua_State* L, const VehicleSnapshot& v) {
     lua_setfield(L, -2, "pos");
     push_vec3_table(L, v.dir_x, v.dir_y, v.dir_z);
     lua_setfield(L, -2, "dir");
+    if (v.has_physics) {
+        lua_createtable(L, 0, 7);
+        set_number_field(L, "stock_engine_torque", v.stock_engine_torque);
+        set_number_field(L, "stock_engine_max_rpm", v.stock_engine_max_rpm);
+        set_number_field(L, "idle_rpm", v.idle_rpm);
+        set_number_field(L, "engine_torque", v.engine_torque);
+        set_number_field(L, "engine_max_rpm", v.engine_max_rpm);
+        if (v.has_gear_ratios) set_number_field(L, "gear_ratio_scale", v.gear_ratio_scale);
+        if (std::isfinite(v.drive_force)) set_number_field(L, "drive_force", v.drive_force);
+        lua_setfield(L, -2, "physics");
+    }
     set_number_field(L, "yaw", v.yaw);
     push_vec3_table(L, v.vel_x, v.vel_y, v.vel_z);
     lua_setfield(L, -2, "vel");
     set_number_field(L, "speed", v.speed);
     set_number_field(L, "speed_kmh", v.speed_kmh);
+    if (v.rpm >= 0.0f) set_number_field(L, "rpm", v.rpm);
+    if (v.rpm_max > 0.0f) set_number_field(L, "rpm_max", v.rpm_max);
     if (v.has_drive_info) {
         if (v.top_speed > 0.0f) set_number_field(L, "top_speed", v.top_speed);
         if (v.range_count > 0) {
@@ -2815,6 +2988,139 @@ int lua_dt_vehicle_count(lua_State* L) {
     const size_t count = g_vehicle_api_active.load(std::memory_order_acquire)
         ? world_hud_vehicle_count() : 0;
     lua_pushinteger(L, static_cast<lua_Integer>(count));
+    return 1;
+}
+
+int lua_dt_vehicle_set(lua_State* L) {
+    const lua_Integer id = luaL_checkinteger(L, 1);
+    luaL_argcheck(L, id > 0 && id <= 0xFFFFFFFFLL, 1, "invalid vehicle id");
+    size_t property_size = 0;
+    const char* property = luaL_checklstring(L, 2, &property_size);
+    const std::string_view name(property, property_size);
+    const char* error = nullptr;
+    if (name == "range") {
+        lua_Integer range = 0;
+        if (!lua_isnoneornil(L, 3)) {
+            range = luaL_checkinteger(L, 3);
+            luaL_argcheck(L, range > 0 && range <= 32, 3, "range must be an integer from 1 to 32");
+        }
+        error = world_hud_set_vehicle_range(g_host.current_mod_id, static_cast<uint32_t>(id),
+                                            static_cast<int32_t>(range));
+    } else {
+        VehiclePhysicsProperty setting = VehiclePhysicsProperty::EngineTorque;
+        if (name == "engine_max_rpm") setting = VehiclePhysicsProperty::EngineMaxRpm;
+        else if (name == "gear_ratio_scale") setting = VehiclePhysicsProperty::GearRatioScale;
+        else luaL_argcheck(L, name == "engine_torque", 2, "unsupported vehicle property");
+        double value = 0.0;
+        if (!lua_isnoneornil(L, 3)) {
+            value = luaL_checknumber(L, 3);
+            luaL_argcheck(L, std::isfinite(value) && value >= 0.0001 && value <= 1.0e8, 3,
+                          "physics value must be finite and positive");
+        }
+        error = world_hud_set_vehicle_physics(g_host.current_mod_id, static_cast<uint32_t>(id),
+                                               setting, static_cast<float>(value));
+    }
+    lua_pushboolean(L, error == nullptr);
+    if (error) {
+        lua_pushstring(L, error);
+        return 2;
+    }
+    return 1;
+}
+
+int push_vehicle_request(lua_State* L, std::string class_name, uint32_t vehicle_id,
+                         VehicleSpawnPlacement placement = {}) {
+    uint32_t request_id = 0;
+    const char* error = world_hud_queue_vehicle_command(g_host.current_mod_id, std::move(class_name),
+                                                       vehicle_id, placement, request_id);
+    if (error) {
+        lua_pushnil(L);
+        lua_pushstring(L, error);
+        return 2;
+    }
+    lua_pushinteger(L, request_id);
+    return 1;
+}
+
+int lua_dt_vehicle_spawn(lua_State* L) {
+    size_t size = 0;
+    const char* name = luaL_checklstring(L, 1, &size);
+    luaL_argcheck(L, size >= 1 && size <= 32, 1, "invalid machine class name");
+    VehicleSpawnPlacement placement{};
+    if (lua_type(L, 2) == LUA_TSTRING) {
+        size_t mode_size = 0;
+        const char* mode = lua_tolstring(L, 2, &mode_size);
+        luaL_argcheck(L, std::string_view(mode, mode_size) == "in_front", 2, "expected 'in_front' or { x, z }");
+        placement.mode = VehicleSpawnPlacement::Mode::InFront;
+    } else if (!lua_isnoneornil(L, 2)) {
+        luaL_checktype(L, 2, LUA_TTABLE);
+        bool has_x = false;
+        bool has_z = false;
+        luaL_argcheck(L, read_optional_num_field(L, 2, "x", has_x, placement.x) && has_x &&
+            read_optional_num_field(L, 2, "z", has_z, placement.z) && has_z &&
+            std::isfinite(placement.x) && std::isfinite(placement.z), 2, "expected finite x and z coordinates");
+        placement.mode = VehicleSpawnPlacement::Mode::Coordinates;
+    }
+    return push_vehicle_request(L, std::string(name, size), 0, placement);
+}
+
+int lua_dt_vehicle_remove(lua_State* L) {
+    const lua_Integer id = luaL_checkinteger(L, 1);
+    luaL_argcheck(L, id > 0 && id <= 0xFFFFFFFFLL, 1, "invalid vehicle id");
+    return push_vehicle_request(L, {}, static_cast<uint32_t>(id));
+}
+
+int lua_dt_vehicle_result(lua_State* L) {
+    const lua_Integer request = luaL_checkinteger(L, 1);
+    luaL_argcheck(L, request > 0 && request <= 0xFFFFFFFFLL, 1, "invalid request id");
+    uint32_t vehicle_id = 0;
+    const char* error = nullptr;
+    const char* status = world_hud_take_vehicle_result(g_host.current_mod_id, static_cast<uint32_t>(request),
+                                                      vehicle_id, error);
+    lua_pushstring(L, status);
+    if (!status || (!error && vehicle_id == 0)) return 1;
+    if (error) lua_pushstring(L, error);
+    else lua_pushinteger(L, vehicle_id);
+    return 2;
+}
+
+void push_entity_table(lua_State* L, const VehicleSnapshot& snapshot) {
+    push_vehicle_table(L, snapshot);
+    const char* kind = snapshot.name == "walker" ? "player" :
+                       snapshot.name == "forward_station" ? "station" : "machine";
+    lua_pushstring(L, kind);
+    lua_setfield(L, -2, "kind");
+}
+
+int lua_dt_entity_list(lua_State* L) {
+    if (!world_hud_vehicle_lifecycle_available()) {
+        lua_newtable(L);
+        return 1;
+    }
+    const auto snapshots = world_hud_get_vehicles();
+    lua_createtable(L, static_cast<int>(snapshots.size()), 0);
+    for (size_t i = 0; i < snapshots.size(); ++i) {
+        push_entity_table(L, snapshots[i]);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
+int lua_dt_entity_get(lua_State* L) {
+    const lua_Integer id = luaL_checkinteger(L, 1);
+    VehicleSnapshot snapshot{};
+    if (id <= 0 || id > 0xFFFFFFFFLL || !world_hud_vehicle_lifecycle_available() ||
+        !world_hud_get_vehicle_by_id(static_cast<uint32_t>(id), snapshot)) {
+        lua_pushnil(L);
+    } else {
+        push_entity_table(L, snapshot);
+    }
+    return 1;
+}
+
+int lua_dt_entity_count(lua_State* L) {
+    lua_pushinteger(L, static_cast<lua_Integer>(
+        world_hud_vehicle_lifecycle_available() ? world_hud_vehicle_count() : 0));
     return 1;
 }
 
@@ -2892,6 +3198,12 @@ int lua_dt_game_set_feature_enabled(lua_State* L) {
 }
 
 int lua_dt_game_clear_feature(lua_State* L) {
+    if (lua_isnoneornil(L, 1)) {
+        const bool cleared = g_game_features_active.load(std::memory_order_acquire) &&
+            world_hud_clear_game_feature_overrides(g_host.current_mod_id);
+        lua_pushboolean(L, cleared);
+        return 1;
+    }
     const char* raw_id = luaL_checkstring(L, 1);
     if (!raw_id || !world_hud_is_known_game_feature(raw_id)) {
         return luaL_error(L, "dt.game.clear_feature: unknown or non-allowlisted feature '%s'",
@@ -3412,8 +3724,15 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "input");
 
     static const luaL_Reg world_api[] = {
-        {"time", lua_dt_world_time}, {"height_at", lua_dt_world_height_at},
-        {"weather", lua_dt_world_weather}, {nullptr, nullptr},
+        {"time", lua_dt_world_time},
+        {"height_at", lua_dt_world_height_at},
+        {"weather", lua_dt_world_weather},
+        {"set_weather", lua_dt_world_set_weather},
+        {"clear_weather", lua_dt_world_clear_weather},
+        {"env", lua_dt_world_env},
+        {"set_env", lua_dt_world_set_env},
+        {"clear_env", lua_dt_world_clear_env},
+        {nullptr, nullptr},
     };
     luaL_newlib(L, world_api);
     lua_setfield(L, -2, "world");
@@ -3445,10 +3764,19 @@ bool ensure_lua_vm_locked() {
     static const luaL_Reg vehicle_api[] = {
         {"list", lua_dt_vehicle_list}, {"active", lua_dt_vehicle_active},
         {"get", lua_dt_vehicle_get}, {"count", lua_dt_vehicle_count},
+        {"set", lua_dt_vehicle_set}, {"spawn", lua_dt_vehicle_spawn},
+        {"remove", lua_dt_vehicle_remove}, {"result", lua_dt_vehicle_result},
         {nullptr, nullptr},
     };
     luaL_newlib(L, vehicle_api);
     lua_setfield(L, -2, "vehicle");
+
+    static const luaL_Reg entity_api[] = {
+        {"list", lua_dt_entity_list}, {"get", lua_dt_entity_get},
+        {"count", lua_dt_entity_count}, {nullptr, nullptr},
+    };
+    luaL_newlib(L, entity_api);
+    lua_setfield(L, -2, "entity");
 
     static const luaL_Reg game_api[] = {
         {"features", lua_dt_game_features}, {"feature", lua_dt_game_feature},
@@ -3657,6 +3985,10 @@ void script_host_shutdown() {
     g_ui_visible_atomic.store(true, std::memory_order_release);
     g_last_frame_in_menu.store(false, std::memory_order_release);
     world_hud_restore_all_game_features();
+    world_hud_clear_vehicle_tuning();
+    world_hud_clear_vehicle_commands();
+    world_hud_restore_all_weather();
+    world_hud_restore_all_env();
     mod_storage_shutdown();
 }
 
@@ -3757,10 +4089,15 @@ ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
         native_doc.bytes = &bytes;
         native_doc.alive = true;
 
-        auto push_toml_doc = [L, &native_doc]() {
+        int doc_ud_ref = LUA_NOREF;
+        auto push_toml_doc = [L, &native_doc, &doc_ud_ref]() {
             auto* ud = static_cast<TomlDocUserdata*>(lua_newuserdatauv(L, sizeof(TomlDocUserdata), 0));
             ud->doc = &native_doc;
             luaL_setmetatable(L, kTomlDocMetatable);
+            if (doc_ud_ref == LUA_NOREF) {
+                lua_pushvalue(L, -1);
+                doc_ud_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+            }
         };
 
         lua_rawgeti(L, LUA_REGISTRYINDEX, hook.callback_ref);
@@ -3787,8 +4124,17 @@ ScriptTransformResult apply_resource_scripts(const std::wstring& resource_path,
         const int status = lua_pcall(L, nargs, 1, 0);
         lua_sethook(L, nullptr, 0, 0);
 
-        // Invalidate handle immediately so scripts cannot retain dangling pointers past the callback.
+        // Invalidate handle immediately and clear ud->doc so scripts cannot retain dangling pointers past the callback.
         native_doc.alive = false;
+        if (doc_ud_ref != LUA_NOREF) {
+            lua_rawgeti(L, LUA_REGISTRYINDEX, doc_ud_ref);
+            if (auto* ud = static_cast<TomlDocUserdata*>(luaL_testudata(L, -1, kTomlDocMetatable))) {
+                ud->doc = nullptr;
+            }
+            lua_pop(L, 1);
+            luaL_unref(L, LUA_REGISTRYINDEX, doc_ud_ref);
+            doc_ud_ref = LUA_NOREF;
+        }
 
         if (status != LUA_OK) {
             const char* err = (status == LUA_ERRMEM) ? nullptr : lua_tostring(L, -1);
@@ -4053,6 +4399,10 @@ void update_game_state_and_focus_locked(lua_State* L, const FrameContext& frame,
         }
     } else {
         next_state = GameState::Gameplay;
+    }
+    if (g_input_api_active.load(std::memory_order_acquire) &&
+        (!frame.focused || next_state == GameState::Pause)) {
+        script_host_clear_input_state(true);
     }
     transition_game_state_locked(L, next_state);
 }

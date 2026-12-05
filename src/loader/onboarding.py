@@ -4,6 +4,11 @@ import os
 from .config import VERSION, read_config
 
 RELEASE_HIGHLIGHTS = {
+    '0.8.9': [
+        'Full Steam build 27140130 supports ZIP mods, Dynamic Overlay, Lua mods, and the in-game MODS panel.',
+        'Vehicle mods can read live speed and engine RPM on supported vehicles. Try the instrument panel in the SDK Examples.',
+        'Mods can read the current map and temporarily control supported game features, weather, and the sky during a session.',
+    ],
     '0.8.8': [
         'World, Camera & Map SDK: mods can now read live world time, weather, terrain height, camera pose, active map identity (dt.map.current), and react to map_loaded / map_unloaded events.',
         'Map & Minimap markers + Native HUD control: mods can place projected markers on both the minimap and site map, and hide, reposition, extend, or replace native HUD widgets.',

@@ -59,6 +59,57 @@ struct WorldWeatherSnapshot {
     float temp_c = 0.0f;
     float rain_mm_h = 0.0f;
     float snow_m_h = 0.0f;
+    bool cycle = false;
+    bool precipitation = false;
+    bool overridden = false;
+};
+
+struct WorldWeatherOverride {
+    bool has_temp = false;
+    float temp_c = 0.0f;
+    bool has_rain = false;
+    float rain_mm_h = 0.0f;
+    bool has_snow = false;
+    float snow_m_h = 0.0f;
+    bool has_cycle = false;
+    bool cycle = false;
+    bool has_precipitation = false;
+    bool precipitation = false;
+};
+
+struct WorldEnvSnapshot {
+    bool valid = false;
+    float sun_hour = 12.0f;
+    float sun_azimuth_deg = 0.0f;
+    float sun_latitude_deg = 45.0f;
+    float day_minutes = 0.0f;
+    float cloud_coverage = 0.0f;
+    float cloud_height = 500.0f;
+    float cloud_shadow = 0.0f;
+    float night_stars = 0.0f;
+    float night_cycle_minutes = 0.0f;
+    bool overridden = false;
+};
+
+struct WorldEnvOverride {
+    bool has_sun_hour = false;
+    float sun_hour = 12.0f;
+    bool has_sun_azimuth_deg = false;
+    float sun_azimuth_deg = 0.0f;
+    bool has_sun_latitude_deg = false;
+    float sun_latitude_deg = 45.0f;
+    bool has_day_minutes = false;
+    float day_minutes = 0.0f;
+    bool has_cloud_coverage = false;
+    float cloud_coverage = 0.0f;
+    bool has_cloud_height = false;
+    float cloud_height = 500.0f;
+    bool has_cloud_shadow = false;
+    float cloud_shadow = 0.0f;
+    bool has_night_stars = false;
+    float night_stars = 0.0f;
+    bool has_night_cycle_minutes = false;
+    float night_cycle_minutes = 0.0f;
 };
 
 struct CameraSnapshot {
@@ -114,10 +165,21 @@ struct VehicleSnapshot {
     float vel_z = 0.0f;
     float speed = 0.0f;
     float speed_kmh = 0.0f;
+    float rpm = -1.0f; // Unavailable; zero is a valid stopped engine reading.
+    float rpm_max = 0.0f;
     bool has_drive_info = false;
     float top_speed = 0.0f;
     int32_t range = 0;
     int32_t range_count = 0;
+    bool has_physics = false;
+    bool has_gear_ratios = false;
+    float stock_engine_torque = 0.0f;
+    float stock_engine_max_rpm = 0.0f;
+    float idle_rpm = 0.0f;
+    float engine_torque = 0.0f;
+    float engine_max_rpm = 0.0f;
+    float gear_ratio_scale = 1.0f;
+    float drive_force = 0.0f;
 };
 
 struct GameFeatureSnapshot {

@@ -2,6 +2,7 @@
 #include "scanner.hpp"
 #include "script_host.hpp"
 
+#include <array>
 #include <cmath>
 
 namespace dt_hook {
@@ -14,14 +15,132 @@ struct ImVec2Raw {
 };
 static_assert(sizeof(ImVec2Raw) == 8);
 
+struct DriveLayout {
+    uint32_t machine_rpm;
+    uint32_t max_rpm;
+    uint32_t top_speed;
+    uint32_t ranges_begin;
+    uint32_t ranges_end;
+    uint32_t range_index;
+};
+
+// Machine debug RPM and the game's own drive parser/seat telemetry readers.
+constexpr DriveLayout kDemoDrive{0x8B8, 0x5C, 0x6C, 0x88, 0x90, 0xA0};
+// The full build stores the player's selected range outside the drive config.
+constexpr DriveLayout kFullDrive27140130{0xA50, 0x64, 0x74, 0x98, 0xA0, 0};
+
+struct NativeDriveRanges {
+    const void* values;
+    float top_speed;
+    int32_t default_range;
+    int32_t selected_range;
+};
+static_assert(offsetof(NativeDriveRanges, selected_range) == 0x10);
+
+struct DriveRangeSample {
+    const void* sim = nullptr;
+    const void* machine = nullptr;
+    int32_t range = 0;
+};
+
+struct DriveRangeOverride {
+    const void* sim = nullptr;
+    const void* machine = nullptr;
+    std::wstring owner;
+    int32_t range = 0;
+};
+
+using FullDriveRangesFn = NativeDriveRanges*(__fastcall*)(NativeDriveRanges*, const void* const*);
+constexpr uintptr_t kFullDriveRangesRva = 0x00780720;
+constexpr uintptr_t kFullDriveInputReturnRva = 0x00796BB5;
+
+using DriveConfigReadFn = const void*(__fastcall*)(const void*);
+constexpr std::array<uintptr_t, 3> kFullWheelDriveGetters{0x0198A060, 0x019908B0, 0x01992990};
+constexpr std::array<uintptr_t, 2> kFullWheelDriveCallReturns{0x00289839, 0x00289F78};
+constexpr size_t kFullWheelDriveConfigBytes = 0x158;
+constexpr size_t kDriveGearCapacity = 32;
+constexpr uint32_t kDriveTorqueOff = 0x60;
+constexpr uint32_t kDriveMaxRpmOff = 0x64;
+constexpr uint32_t kDriveIdleRpmOff = 0x68;
+constexpr uint32_t kForwardGearVectorOff = 0x120;
+constexpr uint32_t kReverseGearVectorOff = 0x138;
+
+struct VehicleDriveSettings {
+    float engine_torque = 0.0f;
+    float engine_max_rpm = 0.0f;
+    float gear_ratio_scale = 0.0f;
+};
+
+struct VehicleDriveSample {
+    const void* machine = nullptr;
+    VehicleDriveSettings stock{};
+    VehicleDriveSettings effective{};
+    float idle_rpm = 0.0f;
+    bool has_gears = false;
+};
+
+struct VehicleDriveStep {
+    const void* machine = nullptr;
+    VehicleDriveSettings requested{};
+    VehicleDriveSample sampled{};
+    alignas(32) std::array<uint8_t, kFullWheelDriveConfigBytes> config{};
+    std::array<float, kDriveGearCapacity> forward{};
+    std::array<float, kDriveGearCapacity> reverse{};
+};
+
+struct NativeStringView {
+    const char* data;
+    size_t size;
+};
+
+using FullSpawnMachineFn = int32_t(__fastcall*)(void*, const NativeStringView*, void*, uint8_t);
+using FullPlaceMachineFn = int32_t(__fastcall*)(void*, const NativeStringView*, float, float, float);
+using FullSendMachineBackFn = int32_t(__fastcall*)(void*, const NativeStringView*, void*);
+using FullMachineOccupiedFn = bool(__fastcall*)(const void*, size_t);
+using FullFindSendBackSlotFn = int32_t(__fastcall*)(void*, int32_t, const NativeStringView*);
+using FullMachineCompanionFn = int32_t(__fastcall*)(void*, size_t);
+using FullRemoveMachineFn = void(__fastcall*)(void*, size_t);
+constexpr uintptr_t kFullSpawnMachineRva = 0x00C87A00;
+constexpr uintptr_t kFullPlaceMachineRva = 0x00FD5920;
+constexpr uintptr_t kFullPlaceMachineCallRva = 0x00ADEB96;
+constexpr uintptr_t kFullSendMachineBackRva = 0x00FE4230;
+constexpr uintptr_t kFullMachineOccupiedRva = 0x00FC0AC0;
+constexpr uintptr_t kFullPlacedRemoveCallRva = 0x00FDD689;
+constexpr uintptr_t kFullFindSendBackSlotRva = 0x00C84470;
+constexpr uintptr_t kFullMachineCompanionRva = 0x00C7F760;
+constexpr uintptr_t kFullRemoveMachineRva = 0x00FD96A0;
+constexpr size_t kMaxTrackedMachines = 256;
+constexpr size_t kMaxVehicleCommands = 64;
+
+struct VehicleCommand {
+    uint32_t request_id = 0;
+    uint32_t vehicle_id = 0;
+    std::wstring owner;
+    std::string class_name;
+    VehicleSpawnPlacement placement;
+    const char* status = nullptr;
+    const char* error = nullptr;
+};
+
+struct SpawnedMachine {
+    const void* machine = nullptr;
+    const void* companion = nullptr;
+    size_t slot = 0;
+    std::wstring owner;
+    std::string class_name;
+    bool positioned = false;
+};
+
 struct SimLayoutOffsets {
     bool verified_build = false;
+    bool full_build = false;
     bool world_ready = false;
     bool camera_ready = false;
     bool cam_mode_ready = false;
     bool map_bounds_ready = false;
     bool vehicle_ready = false;
     bool features_ready = false;
+    bool weather_ready = false;
     uintptr_t module_base = 0;
     size_t module_size = 0;
     // Terrain heightmap grid (decoded from kHeightAtGridAobPattern)
@@ -47,6 +166,8 @@ struct SimLayoutOffsets {
     uint32_t machines_end_off = 0xE8C8;
     uint32_t active_machine_idx_off = 0xEAA0;
     uint32_t player_mode_off = 0xEAA4;
+    uint32_t machine_pos_slot = 0x88;
+    uint32_t machine_forward_slot = 0xA0;
     // Reversible allowlisted gameplay feature flags (verified on supported build)
     uint32_t weather_cycle_off = 0x0898;
     uint32_t weather_precip_off = 0x08A0;
@@ -105,6 +226,7 @@ constexpr HudSlotMeta kHudSlotMeta[kHudSlotCount] = {
 };
 
 using HudMinimapFn = void(__fastcall*)(void*, const void*, uint64_t, int);
+using FullHudMinimapFn = float(__fastcall*)(void*, const void*, uint64_t, int);
 using HudSiteMapFn = uint8_t(__fastcall*)(void*, void*, void*);
 using HudMissionFn = uint64_t(__fastcall*)(void*, uint8_t, void*, void*, uint64_t, uint64_t,
                                            uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -156,6 +278,7 @@ constexpr GameFeatureMeta kGameFeatureMeta[kGameFeatureCount] = {
 struct GameFeatureState {
     bool observed = false;
     bool live_value = false;
+    bool weather_override = false;
     bool has_saved_original = false;
     bool saved_original = false;
     bool pending_restore = false;
@@ -165,11 +288,51 @@ struct GameFeatureState {
 using MachinePosFn = void(__fastcall*)(double*, const void*);
 using MachineFwdFn = void(__fastcall*)(float*, const void*);
 using MachineDriveCfgFn = const void*(__fastcall*)(const void*);
+using LookSyncFn = void(__fastcall*)(void*, void*, void*);
+
+struct WeatherControlState {
+    const void* sim = nullptr;
+    bool has_saved_original = false;
+    float orig_temp_c = 15.0f;
+    float orig_rain_mm_h = 0.0f;
+    float orig_snow_m_h = 0.0f;
+    bool orig_cycle = true;
+    bool orig_precip = false;
+    bool pending_restore = false;
+    std::vector<std::pair<std::wstring, WorldWeatherOverride>> overrides;
+};
+
+struct EnvControlState {
+    const void* look = nullptr;
+    bool has_saved_original = false;
+    WorldEnvSnapshot orig{};
+    bool pending_restore = false;
+    std::vector<std::pair<std::wstring, WorldEnvOverride>> overrides;
+};
+
+// Verified Look* field offsets (0x0065AB50 / 0x00573CF0 / 0x00597200 / 0x00637140)
+constexpr uint32_t kLookSunHourOff = 0x0000;
+constexpr uint32_t kLookSunAzimuthOff = 0x0004;
+constexpr uint32_t kLookSunLatitudeOff = 0x0008;
+constexpr uint32_t kLookDayMinutesOff = 0x000C;
+constexpr uint32_t kLookCloudCoverageOff = 0x0068;
+constexpr uint32_t kLookCloudHeightOff = 0x006C;
+constexpr uint32_t kLookCloudShadowOff = 0x0098;
+constexpr uint32_t kLookNightStarsOff = 0x0624;
+constexpr uint32_t kLookNightCycleOff = 0x0634;
+constexpr uint32_t kFullLookNightStarsOff = 0x0714;
+constexpr uint32_t kFullLookNightCycleOff = 0x0724;
+constexpr uintptr_t kFullLookSyncRva = 0x009DA780;
+constexpr uintptr_t kFullLookGameplayReturnRva = 0x00798117;
+constexpr uintptr_t kFullSimLookOffset = 0x253A8;
 
 SimLayoutOffsets g_layout{};
 std::mutex g_world_mutex;
 WorldTimeSnapshot g_world_time{};
 WorldWeatherSnapshot g_world_weather{};
+WeatherControlState g_weather_ctrl{};
+WorldEnvSnapshot g_world_env{};
+EnvControlState g_env_ctrl{};
 CameraSnapshot g_camera{};
 MapBoundsSnapshot g_map_bounds{};
 MapCurrentSnapshot g_map_current{};
@@ -181,7 +344,25 @@ std::vector<VehicleSnapshot> g_vehicles;
 std::unordered_map<const void*, uint32_t> g_vehicle_ptr_to_id;
 std::unordered_map<const void*, PrevVehiclePos> g_prev_vehicle_pos;
 uint32_t g_next_vehicle_id = 1;
+FullDriveRangesFn g_original_full_drive_ranges = nullptr;
+std::atomic<bool> g_vehicle_tuning_active{false};
+DriveRangeSample g_drive_range_sample;
+DriveRangeOverride g_drive_range_override;
+std::atomic<bool> g_vehicle_physics_active{false};
+std::array<DriveConfigReadFn, kFullWheelDriveGetters.size()> g_original_wheel_drive_getters{};
+thread_local VehicleDriveStep tl_vehicle_drive;
+VehicleDriveSample g_vehicle_drive_sample{};
+VehicleDriveSettings g_vehicle_drive_settings{};
+const void* g_vehicle_drive_owner_machine = nullptr;
+std::wstring g_vehicle_drive_owner;
+std::atomic<bool> g_vehicle_lifecycle_active{false};
+std::atomic<bool> g_vehicle_placement_active{false};
+FullRemoveMachineFn g_original_full_remove_machine = nullptr;
+std::deque<VehicleCommand> g_vehicle_commands;
+std::unordered_map<uint32_t, SpawnedMachine> g_spawned_machines;
+uint32_t g_next_vehicle_request = 1;
 GameFeatureState g_features[kGameFeatureCount]{};
+LookSyncFn g_orig_look_sync = nullptr;
 thread_local const void* tl_live_sim_ptr = nullptr;
 float g_view_w = 1920.0f;
 float g_view_h = 1080.0f;
@@ -204,6 +385,7 @@ float g_test_fallback_h = 0.0f;
 
 // Original pointers for MinHook detours.
 HudMinimapFn g_orig_minimap = nullptr;
+FullHudMinimapFn g_orig_full_minimap = nullptr;
 HudSiteMapFn g_orig_site_map = nullptr;
 HudMissionFn g_orig_mission = nullptr;
 HudSeatFn g_orig_seat = nullptr;
@@ -253,6 +435,175 @@ bool try_read_sim_field(const uint8_t* sim_bytes, uint32_t offset, T& out) {
     return true;
 }
 
+const void* full_machine_at(const void* sim, size_t slot) {
+    const auto* bytes = static_cast<const uint8_t*>(sim);
+    uintptr_t begin = 0;
+    uintptr_t end = 0;
+    const void* machine = nullptr;
+    if (try_read_sim_field(bytes, g_layout.machines_begin_off, begin) &&
+        try_read_sim_field(bytes, g_layout.machines_end_off, end) &&
+        begin && end >= begin && (end - begin) % sizeof(void*) == 0 &&
+        slot < (end - begin) / sizeof(void*)) {
+        try_read_sim_field(reinterpret_cast<const uint8_t*>(begin), static_cast<uint32_t>(slot * sizeof(void*)), machine);
+    }
+    return machine;
+}
+
+void clear_vehicle_drive_locked() {
+    g_vehicle_drive_settings = {};
+    g_vehicle_drive_owner_machine = nullptr;
+    g_vehicle_drive_owner.clear();
+}
+
+struct NativeGearVector {
+    const float* begin;
+    const float* end;
+    const float* capacity;
+};
+
+bool read_gear_count(const uint8_t* config, uint32_t offset, NativeGearVector& gears, size_t& count) {
+    std::memcpy(&gears, config + offset, sizeof(gears));
+    const auto begin = reinterpret_cast<uintptr_t>(gears.begin);
+    const auto end = reinterpret_cast<uintptr_t>(gears.end);
+    if (end < begin || (end - begin) % sizeof(float) != 0) return false;
+    count = (end - begin) / sizeof(float);
+    return count == 0 || (count <= kDriveGearCapacity && memory_readable(gears.begin, count * sizeof(float)));
+}
+
+void copy_scaled_gears(uint8_t* config, uint32_t offset, const NativeGearVector& original,
+                       size_t count, float factor, std::array<float, kDriveGearCapacity>& copy) {
+    if (!count) return;
+    for (size_t i = 0; i < count; ++i) copy[i] = original.begin[i] * factor;
+    const NativeGearVector shadow{copy.data(), copy.data() + count, copy.data() + count};
+    std::memcpy(config + offset, &shadow, sizeof(shadow));
+}
+
+template<size_t Getter>
+const void* __fastcall full_wheel_drive_getter(const void* machine) {
+    const auto* stock = static_cast<const uint8_t*>(g_original_wheel_drive_getters[Getter](machine));
+    auto& step = tl_vehicle_drive;
+    const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - g_layout.module_base;
+    if (!step.machine || step.machine != machine ||
+        std::find(kFullWheelDriveCallReturns.begin(), kFullWheelDriveCallReturns.end(), caller) ==
+            kFullWheelDriveCallReturns.end() || !memory_readable(stock, kFullWheelDriveConfigBytes)) {
+        return stock;
+    }
+
+    VehicleDriveSample sample{};
+    sample.machine = machine;
+    std::memcpy(&sample.stock.engine_torque, stock + kDriveTorqueOff, sizeof(float));
+    std::memcpy(&sample.stock.engine_max_rpm, stock + kDriveMaxRpmOff, sizeof(float));
+    std::memcpy(&sample.idle_rpm, stock + kDriveIdleRpmOff, sizeof(float));
+    if (!std::isfinite(sample.stock.engine_torque) || sample.stock.engine_torque <= 0.0f ||
+        !std::isfinite(sample.idle_rpm) || sample.idle_rpm < 0.0f ||
+        !std::isfinite(sample.stock.engine_max_rpm) || sample.stock.engine_max_rpm <= sample.idle_rpm) {
+        return stock;
+    }
+    NativeGearVector forward{}, reverse{};
+    size_t forward_count = 0, reverse_count = 0;
+    sample.has_gears = read_gear_count(stock, kForwardGearVectorOff, forward, forward_count) &&
+        read_gear_count(stock, kReverseGearVectorOff, reverse, reverse_count) && (forward_count || reverse_count);
+    sample.stock.gear_ratio_scale = 1.0f;
+    sample.effective = sample.stock;
+    step.sampled = sample;
+
+    const auto& want = step.requested;
+    if (!want.engine_torque && !want.engine_max_rpm && !want.gear_ratio_scale) return stock;
+    if (want.engine_torque >= 0.5f * sample.stock.engine_torque &&
+        want.engine_torque <= 1.5f * sample.stock.engine_torque) {
+        sample.effective.engine_torque = want.engine_torque;
+    }
+    if (want.engine_max_rpm > sample.idle_rpm && want.engine_max_rpm >= 0.75f * sample.stock.engine_max_rpm &&
+        want.engine_max_rpm <= 1.25f * sample.stock.engine_max_rpm) {
+        sample.effective.engine_max_rpm = want.engine_max_rpm;
+    }
+    if (sample.has_gears && want.gear_ratio_scale >= 0.75f && want.gear_ratio_scale <= 1.25f) {
+        sample.effective.gear_ratio_scale = want.gear_ratio_scale;
+    }
+
+    // Both verified call sites treat DriveConfig as a read-only input. The
+    // original class config and vectors can be shared by multiple machines.
+    auto* config = step.config.data();
+    std::memcpy(config, stock, step.config.size());
+    std::memcpy(config + kDriveTorqueOff, &sample.effective.engine_torque, sizeof(float));
+    std::memcpy(config + kDriveMaxRpmOff, &sample.effective.engine_max_rpm, sizeof(float));
+    if (sample.effective.gear_ratio_scale != 1.0f) {
+        copy_scaled_gears(config, kForwardGearVectorOff, forward, forward_count,
+                          sample.effective.gear_ratio_scale, step.forward);
+        copy_scaled_gears(config, kReverseGearVectorOff, reverse, reverse_count,
+                          sample.effective.gear_ratio_scale, step.reverse);
+    }
+    step.sampled = sample;
+    return config;
+}
+
+void __fastcall full_remove_machine_detour(void* sim, size_t slot) {
+    const void* machine = full_machine_at(sim, slot);
+    g_original_full_remove_machine(sim, slot);
+    if (!machine || full_machine_at(sim, slot) == machine) return;
+
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (g_vehicle_sim_ptr != sim) return;
+    const auto id = g_vehicle_ptr_to_id.find(machine);
+    if (id == g_vehicle_ptr_to_id.end()) return;
+    g_spawned_machines.erase(id->second);
+    g_prev_vehicle_pos.erase(machine);
+    std::erase_if(g_vehicles, [removed_id = id->second](const VehicleSnapshot& v) { return v.id == removed_id; });
+    g_vehicle_ptr_to_id.erase(id);
+    if (g_drive_range_sample.machine == machine) g_drive_range_sample = {};
+    if (g_drive_range_override.machine == machine) g_drive_range_override = {};
+    if (g_vehicle_drive_owner_machine == machine) clear_vehicle_drive_locked();
+    if (g_vehicle_drive_sample.machine == machine) g_vehicle_drive_sample = {};
+}
+
+NativeDriveRanges* __fastcall full_drive_ranges_detour(NativeDriveRanges* out, const void* const* context) {
+    auto* result = g_original_full_drive_ranges(out, context);
+    if (__builtin_return_address(0) != reinterpret_cast<const void*>(g_layout.module_base + kFullDriveInputReturnRva)) {
+        return result;
+    }
+
+    // This caller turns the range into the local drive input. The output lives on
+    // its stack, so overriding it does not write the game's saved range selection.
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    g_drive_range_sample = {};
+    if (!result || result != out || !result->values || !context || !*context) return result;
+
+    const auto* sim = static_cast<const uint8_t*>(*context);
+    int32_t mode = 0;
+    int32_t slot = -1;
+    uintptr_t begin = 0;
+    uintptr_t end = 0;
+    if (!try_read_sim_field(sim, g_layout.player_mode_off, mode) || mode != 2 ||
+        !try_read_sim_field(sim, g_layout.active_machine_idx_off, slot) || slot < 0 || slot >= 256 ||
+        !try_read_sim_field(sim, g_layout.machines_begin_off, begin) ||
+        !try_read_sim_field(sim, g_layout.machines_end_off, end) ||
+        begin == 0 || end < begin || (end - begin) % sizeof(void*) != 0 ||
+        static_cast<size_t>(slot) >= (end - begin) / sizeof(void*)) {
+        return result;
+    }
+
+    const void* machine = nullptr;
+    if (!try_read_sim_field(reinterpret_cast<const uint8_t*>(begin), slot * sizeof(void*), machine) || !machine ||
+        !try_read_sim_field(static_cast<const uint8_t*>(result->values), 0, begin) ||
+        !try_read_sim_field(static_cast<const uint8_t*>(result->values), sizeof(void*), end) ||
+        begin == 0 || end < begin || (end - begin) % sizeof(float) != 0) {
+        return result;
+    }
+    const size_t count = (end - begin) / sizeof(float);
+    if (count == 0 || count > 32 || result->selected_range < 0 ||
+        static_cast<size_t>(result->selected_range) >= count) {
+        return result;
+    }
+
+    const auto& requested = g_drive_range_override;
+    if (count >= 2 && requested.sim == sim && requested.machine == machine &&
+        requested.range > 0 && static_cast<size_t>(requested.range) <= count) {
+        result->selected_range = requested.range - 1;
+    }
+    g_drive_range_sample = {sim, machine, result->selected_range + 1};
+    return result;
+}
+
 bool memory_writable(const void* address, size_t size) {
     if (!address || !size) return false;
     uintptr_t current = reinterpret_cast<uintptr_t>(address);
@@ -288,6 +639,23 @@ int find_game_feature_index(const std::string& id) {
     return -1;
 }
 
+bool game_feature_supported_locked(int idx) {
+    return g_test_override_active || (g_layout.features_ready &&
+        (g_layout.verified_build || idx == kFeatHideNativeHud ||
+         (g_layout.weather_ready && (idx == kFeatWeatherCycle || idx == kFeatWeatherPrecip))));
+}
+
+void forget_sim_game_feature_baselines_locked() {
+    for (int i = 0; i < kGameFeatureCount; ++i) {
+        if (kGameFeatureMeta[i].is_global) continue;
+        auto& feature = g_features[i];
+        feature.observed = false;
+        feature.has_saved_original = false;
+        feature.pending_restore = false;
+        feature.weather_override = false;
+    }
+}
+
 bool read_sim_feature_flag(const uint8_t* sim_bytes, int idx, bool& val_out) {
     uint8_t raw = 0;
     switch (idx) {
@@ -308,7 +676,8 @@ bool read_sim_feature_flag(const uint8_t* sim_bytes, int idx, bool& val_out) {
         val_out = (raw != 0);
         return true;
     case kFeatHideNativeHud: {
-        if (!g_layout.verified_build || !is_module_ptr(g_layout.module_base + g_layout.hide_native_hud_rva)) {
+        if (!(g_layout.verified_build || g_layout.full_build) ||
+            !is_module_ptr(g_layout.module_base + g_layout.hide_native_hud_rva)) {
             return false;
         }
         const auto* ptr = reinterpret_cast<const uint8_t*>(g_layout.module_base + g_layout.hide_native_hud_rva);
@@ -340,7 +709,8 @@ bool write_sim_feature_flag(uint8_t* sim_bytes, int idx, bool value) {
     case kFeatDriveRight:
         return sim_bytes && write_byte(sim_bytes + g_layout.drive_right_off, b);
     case kFeatHideNativeHud: {
-        if (!g_layout.verified_build || !is_module_ptr(g_layout.module_base + g_layout.hide_native_hud_rva)) {
+        if (!(g_layout.verified_build || g_layout.full_build) ||
+            !is_module_ptr(g_layout.module_base + g_layout.hide_native_hud_rva)) {
             return false;
         }
         auto* ptr = reinterpret_cast<uint8_t*>(g_layout.module_base + g_layout.hide_native_hud_rva);
@@ -706,6 +1076,16 @@ void __fastcall hud_minimap_detour(void* sim, const void* look, uint64_t tex, in
     if (g_orig_minimap) g_orig_minimap(sim, look, tex, zoom);
 }
 
+float __fastcall full_hud_minimap_detour(void* sim, const void* look, uint64_t tex, int zoom) {
+    // The full build uses the returned Y coordinate to lay out the remaining HUD.
+    // Without a minimap the gameplay caller uses the viewport height instead.
+    if (try_handle_hud_hide_or_replace(kHudMinimap)) return g_view_h;
+    g_minimap_seen_this_frame.store(true, std::memory_order_release);
+    g_minimap_visible_latched.store(true, std::memory_order_release);
+    ActiveHudScopeGuard scope(kHudMinimap);
+    return g_orig_full_minimap(sim, look, tex, zoom);
+}
+
 uint8_t __fastcall hud_site_map_detour(void* sim, void* a2, void* a3) {
     if (try_handle_hud_hide_or_replace(kHudSiteMap)) {
         return 0;
@@ -759,6 +1139,143 @@ bool create_and_enable_hook(void* target, void* detour, void** original) {
     return status == MH_OK;
 }
 
+template <typename T>
+bool try_write_mem_field(uint8_t* base_bytes, uint32_t offset, T val) {
+    if (!base_bytes || !memory_writable(base_bytes + offset, sizeof(T))) return false;
+    std::memcpy(base_bytes + offset, &val, sizeof(T));
+    return true;
+}
+
+float clamp_f(float v, float lo, float hi) {
+    if (!std::isfinite(v)) return lo;
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+WorldWeatherOverride merge_weather_overrides_locked() {
+    WorldWeatherOverride merged{};
+    for (const auto& entry : g_weather_ctrl.overrides) {
+        const WorldWeatherOverride& o = entry.second;
+        if (o.has_temp) { merged.has_temp = true; merged.temp_c = clamp_f(o.temp_c, -50.0f, 60.0f); }
+        if (o.has_rain) { merged.has_rain = true; merged.rain_mm_h = clamp_f(o.rain_mm_h, 0.0f, 200.0f); }
+        if (o.has_snow) { merged.has_snow = true; merged.snow_m_h = clamp_f(o.snow_m_h, 0.0f, 5.0f); }
+        if (o.has_cycle) { merged.has_cycle = true; merged.cycle = o.cycle; }
+        if (o.has_precipitation) { merged.has_precipitation = true; merged.precipitation = o.precipitation; }
+    }
+    return merged;
+}
+
+WorldEnvOverride merge_env_overrides_locked() {
+    WorldEnvOverride merged{};
+    for (const auto& entry : g_env_ctrl.overrides) {
+        const WorldEnvOverride& o = entry.second;
+        if (o.has_sun_hour) { merged.has_sun_hour = true; merged.sun_hour = clamp_f(o.sun_hour, 0.0f, 24.0f); }
+        if (o.has_sun_azimuth_deg) { merged.has_sun_azimuth_deg = true; merged.sun_azimuth_deg = clamp_f(o.sun_azimuth_deg, 0.0f, 360.0f); }
+        if (o.has_sun_latitude_deg) { merged.has_sun_latitude_deg = true; merged.sun_latitude_deg = clamp_f(o.sun_latitude_deg, 0.0f, 75.0f); }
+        if (o.has_day_minutes) { merged.has_day_minutes = true; merged.day_minutes = clamp_f(o.day_minutes, 0.0f, 120.0f); }
+        if (o.has_cloud_coverage) { merged.has_cloud_coverage = true; merged.cloud_coverage = clamp_f(o.cloud_coverage, 0.0f, 1.0f); }
+        if (o.has_cloud_height) { merged.has_cloud_height = true; merged.cloud_height = clamp_f(o.cloud_height, 50.0f, 2000.0f); }
+        if (o.has_cloud_shadow) { merged.has_cloud_shadow = true; merged.cloud_shadow = clamp_f(o.cloud_shadow, 0.0f, 1.0f); }
+        if (o.has_night_stars) { merged.has_night_stars = true; merged.night_stars = clamp_f(o.night_stars, 0.0f, 0.5f); }
+        if (o.has_night_cycle_minutes) { merged.has_night_cycle_minutes = true; merged.night_cycle_minutes = clamp_f(o.night_cycle_minutes, 0.0f, 120.0f); }
+    }
+    return merged;
+}
+
+void apply_env_override_to_snapshot(WorldEnvSnapshot& dst, const WorldEnvSnapshot& base,
+                                    const WorldEnvOverride& ov, bool is_overridden) {
+    dst = base;
+    dst.valid = base.valid;
+    dst.overridden = is_overridden;
+    if (!is_overridden) return;
+    if (ov.has_sun_hour) dst.sun_hour = ov.sun_hour;
+    if (ov.has_sun_azimuth_deg) dst.sun_azimuth_deg = ov.sun_azimuth_deg;
+    if (ov.has_sun_latitude_deg) dst.sun_latitude_deg = ov.sun_latitude_deg;
+    if (ov.has_day_minutes) dst.day_minutes = ov.day_minutes;
+    if (ov.has_cloud_coverage) dst.cloud_coverage = ov.cloud_coverage;
+    if (ov.has_cloud_height) dst.cloud_height = ov.cloud_height;
+    if (ov.has_cloud_shadow) dst.cloud_shadow = ov.cloud_shadow;
+    if (ov.has_night_stars) dst.night_stars = ov.night_stars;
+    if (ov.has_night_cycle_minutes) dst.night_cycle_minutes = ov.night_cycle_minutes;
+}
+
+void __fastcall look_sync_detour(void* ctx, void* look_ptr, void* sim_ptr) {
+    const bool full_gameplay = g_layout.full_build && sim_ptr &&
+        __builtin_return_address(0) == reinterpret_cast<const void*>(g_layout.module_base + kFullLookGameplayReturnRva) &&
+        reinterpret_cast<uintptr_t>(look_ptr) == reinterpret_cast<uintptr_t>(sim_ptr) + kFullSimLookOffset;
+    const uint32_t night_stars_off = full_gameplay ? kFullLookNightStarsOff : kLookNightStarsOff;
+    const uint32_t night_cycle_off = full_gameplay ? kFullLookNightCycleOff : kLookNightCycleOff;
+    const size_t look_bytes = night_cycle_off + sizeof(float);
+    if ((g_layout.verified_build || full_gameplay) && memory_readable(look_ptr, look_bytes)) {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        if (!g_test_override_active) {
+            if (g_env_ctrl.look != look_ptr) {
+                g_env_ctrl.look = look_ptr;
+                g_env_ctrl.has_saved_original = false;
+                g_env_ctrl.pending_restore = false;
+            }
+            auto* lb = static_cast<uint8_t*>(look_ptr);
+            WorldEnvSnapshot live{};
+            const bool ok =
+                try_read_sim_field(lb, kLookSunHourOff, live.sun_hour) &&
+                try_read_sim_field(lb, kLookSunAzimuthOff, live.sun_azimuth_deg) &&
+                try_read_sim_field(lb, kLookSunLatitudeOff, live.sun_latitude_deg) &&
+                try_read_sim_field(lb, kLookDayMinutesOff, live.day_minutes) &&
+                try_read_sim_field(lb, kLookCloudCoverageOff, live.cloud_coverage) &&
+                try_read_sim_field(lb, kLookCloudHeightOff, live.cloud_height) &&
+                try_read_sim_field(lb, kLookCloudShadowOff, live.cloud_shadow) &&
+                try_read_sim_field(lb, night_stars_off, live.night_stars) &&
+                try_read_sim_field(lb, night_cycle_off, live.night_cycle_minutes);
+            if (ok && std::isfinite(live.sun_hour) && std::isfinite(live.cloud_coverage)) {
+                live.valid = true;
+                if (!g_env_ctrl.overrides.empty()) {
+                    if (!g_env_ctrl.has_saved_original) {
+                        g_env_ctrl.orig = live;
+                        g_env_ctrl.has_saved_original = true;
+                    }
+                    const WorldEnvOverride eff = merge_env_overrides_locked();
+                    WorldEnvSnapshot target{};
+                    apply_env_override_to_snapshot(target, live, eff, true);
+                    if (memory_writable(lb, look_bytes)) {
+                        if (eff.has_sun_hour) try_write_mem_field(lb, kLookSunHourOff, target.sun_hour);
+                        if (eff.has_sun_azimuth_deg) try_write_mem_field(lb, kLookSunAzimuthOff, target.sun_azimuth_deg);
+                        if (eff.has_sun_latitude_deg) try_write_mem_field(lb, kLookSunLatitudeOff, target.sun_latitude_deg);
+                        if (eff.has_day_minutes) try_write_mem_field(lb, kLookDayMinutesOff, target.day_minutes);
+                        if (eff.has_cloud_coverage) try_write_mem_field(lb, kLookCloudCoverageOff, target.cloud_coverage);
+                        if (eff.has_cloud_height) try_write_mem_field(lb, kLookCloudHeightOff, target.cloud_height);
+                        if (eff.has_cloud_shadow) try_write_mem_field(lb, kLookCloudShadowOff, target.cloud_shadow);
+                        if (eff.has_night_stars) try_write_mem_field(lb, night_stars_off, target.night_stars);
+                        if (eff.has_night_cycle_minutes) try_write_mem_field(lb, night_cycle_off, target.night_cycle_minutes);
+                        live = target;
+                    }
+                    g_env_ctrl.pending_restore = false;
+                } else if (g_env_ctrl.pending_restore && g_env_ctrl.has_saved_original) {
+                    if (memory_writable(lb, look_bytes)) {
+                        try_write_mem_field(lb, kLookSunHourOff, g_env_ctrl.orig.sun_hour);
+                        try_write_mem_field(lb, kLookSunAzimuthOff, g_env_ctrl.orig.sun_azimuth_deg);
+                        try_write_mem_field(lb, kLookSunLatitudeOff, g_env_ctrl.orig.sun_latitude_deg);
+                        try_write_mem_field(lb, kLookDayMinutesOff, g_env_ctrl.orig.day_minutes);
+                        try_write_mem_field(lb, kLookCloudCoverageOff, g_env_ctrl.orig.cloud_coverage);
+                        try_write_mem_field(lb, kLookCloudHeightOff, g_env_ctrl.orig.cloud_height);
+                        try_write_mem_field(lb, kLookCloudShadowOff, g_env_ctrl.orig.cloud_shadow);
+                        try_write_mem_field(lb, night_stars_off, g_env_ctrl.orig.night_stars);
+                        try_write_mem_field(lb, night_cycle_off, g_env_ctrl.orig.night_cycle_minutes);
+                        live = g_env_ctrl.orig;
+                    }
+                    g_env_ctrl.has_saved_original = false;
+                    g_env_ctrl.pending_restore = false;
+                    live.overridden = false;
+                } else {
+                    live.overridden = false;
+                }
+                g_world_env = live;
+            }
+        }
+    }
+    if (g_orig_look_sync) g_orig_look_sync(ctx, look_ptr, sim_ptr);
+}
+
 } // namespace
 
 bool install_world_camera_hooks() {
@@ -774,6 +1291,7 @@ bool install_world_camera_hooks() {
         g_frame_hook_active.load(std::memory_order_acquire);
     // Tick/weather/site-map/vehicle/feature offsets are not fully AOB-decodable; only trust them on the verified build hash.
     g_layout.verified_build = (g_game_executable_hash == kSupportedGameSha256);
+    g_layout.full_build = (g_game_executable_hash == kFullGame27140130Sha256);
     if (!tick_ready) {
         log_line("WARN", "world_api/camera_api unavailable: requires tick hook + frame hook");
         return false;
@@ -796,7 +1314,81 @@ bool install_world_camera_hooks() {
             g_layout.heights_ptr_off = read_u32_le(fn + 85);
             g_layout.fallback_h_off = read_u32_le(fn + 108);
             g_layout.world_ready = true;
-            g_layout.map_bounds_ready = g_layout.verified_build;
+            g_layout.map_bounds_ready = g_layout.verified_build || g_layout.full_build;
+            if (g_layout.full_build) {
+                // Sim fields used by the full minimap and vehicle seat renderer.
+                g_layout.map_ox_off = 0x2B18;
+                g_layout.map_oz_off = 0x2B1C;
+                g_layout.map_nx_off = 0x2B20;
+                g_layout.map_nz_off = 0x2B24;
+                g_layout.site_name_off = 0x5A50;
+                g_layout.machines_begin_off = 0x14C60;
+                g_layout.machines_end_off = 0x14C68;
+                g_layout.active_machine_idx_off = 0x1506C;
+                g_layout.player_mode_off = 0x15070;
+                g_layout.machine_pos_slot = 0xB0;
+                g_layout.machine_forward_slot = 0xF0;
+                g_layout.hide_native_hud_rva = 0x01AF2E90;
+                // Native weather diagnostics and season update on Steam build 27140130.
+                g_layout.weather_temp_off = 0x80C;
+                g_layout.weather_rain_off = 0x860;
+                g_layout.weather_snow_off = 0x804;
+                g_layout.weather_cycle_off = 0x94C;
+                g_layout.weather_precip_off = 0x954;
+                g_layout.weather_ready = true;
+                g_layout.vehicle_ready = true;
+                g_layout.features_ready = true;
+                g_vehicle_api_active.store(true, std::memory_order_release);
+                g_game_features_active.store(true, std::memory_order_release);
+                g_weather_control_active.store(true, std::memory_order_release);
+                log_line("INFO", "weather_control active (full build, verified season and weather fields)");
+                if (kFullDriveInputReturnRva < image_size &&
+                    create_and_enable_hook(const_cast<uint8_t*>(base) + kFullDriveRangesRva,
+                                           reinterpret_cast<void*>(&full_drive_ranges_detour),
+                                           reinterpret_cast<void**>(&g_original_full_drive_ranges))) {
+                    g_vehicle_tuning_active.store(true, std::memory_order_release);
+                    log_line("INFO", "vehicle_tuning active (full build, local drive range)");
+                }
+                static constexpr uint8_t call_getter[]{0xFF, 0x50, 0x28};
+                if (kFullWheelDriveGetters.back() + sizeof(uintptr_t) < image_size &&
+                    std::all_of(kFullWheelDriveCallReturns.begin(), kFullWheelDriveCallReturns.end(),
+                        [&](uintptr_t rva) {
+                            return std::memcmp(base + rva - sizeof(call_getter), call_getter, sizeof(call_getter)) == 0;
+                        })) {
+                    using Getter = DriveConfigReadFn;
+                    const std::array<Getter, kFullWheelDriveGetters.size()> detours{
+                        full_wheel_drive_getter<0>, full_wheel_drive_getter<1>, full_wheel_drive_getter<2>};
+                    size_t hooked = 0;
+                    for (size_t i = 0; i < detours.size(); ++i) {
+                        if (create_and_enable_hook(const_cast<uint8_t*>(base) + kFullWheelDriveGetters[i],
+                                reinterpret_cast<void*>(detours[i]),
+                                reinterpret_cast<void**>(&g_original_wheel_drive_getters[i]))) {
+                            ++hooked;
+                        }
+                    }
+                    if (hooked) {
+                        g_vehicle_physics_active.store(true, std::memory_order_release);
+                        log_line("INFO", "vehicle_physics active (full build, native wheel drive getters=%zu)", hooked);
+                    }
+                }
+                if (kFullSendMachineBackRva < image_size &&
+                    create_and_enable_hook(const_cast<uint8_t*>(base) + kFullRemoveMachineRva,
+                                           reinterpret_cast<void*>(&full_remove_machine_detour),
+                                           reinterpret_cast<void**>(&g_original_full_remove_machine))) {
+                    g_vehicle_lifecycle_active.store(true, std::memory_order_release);
+                    log_line("INFO", "entity_api and vehicle_lifecycle active (full build, native machine roster)");
+                    uintptr_t place_rva = 0;
+                    uintptr_t remove_rva = 0;
+                    if (base[kFullPlaceMachineCallRva] == 0xE8 && base[kFullPlacedRemoveCallRva] == 0xE8 &&
+                        decode_rip_relative_rva(base, image_size, kFullPlaceMachineCallRva, 1, 5, place_rva) &&
+                        decode_rip_relative_rva(base, image_size, kFullPlacedRemoveCallRva, 1, 5, remove_rva) &&
+                        place_rva == kFullPlaceMachineRva && remove_rva == kFullRemoveMachineRva) {
+                        g_vehicle_placement_active.store(true, std::memory_order_release);
+                        log_line("INFO", "vehicle_placement active (full build, native placement and slot return)");
+                    }
+                }
+                log_line("INFO", "vehicle_api active (full build, motion and seat)");
+            }
             g_world_api_active.store(true, std::memory_order_release);
             log_line("INFO", "world_api active (height_at RVA=0x%08llX, cell_size=+0x%X, heights=+0x%X)",
                      static_cast<unsigned long long>(height_rva),
@@ -804,16 +1396,42 @@ bool install_world_camera_hooks() {
             if (g_layout.verified_build) {
                 g_layout.vehicle_ready = true;
                 g_layout.features_ready = true;
+                g_layout.weather_ready = true;
                 g_vehicle_api_active.store(true, std::memory_order_release);
                 g_game_features_active.store(true, std::memory_order_release);
-                log_line("INFO", "vehicle_api=ACTIVE, game_features=ACTIVE (verified build)");
+                g_weather_control_active.store(true, std::memory_order_release);
+                log_line("INFO", "vehicle_api=ACTIVE, game_features=ACTIVE, weather_control=ACTIVE (verified build)");
             }
         }
     }
 
+    uintptr_t look_rva = 0;
+    if ((g_layout.verified_build || g_layout.full_build) &&
+        scan_module_text_unique(module, kLookSyncAobPattern, look_rva) &&
+        (!g_layout.full_build || look_rva == kFullLookSyncRva) &&
+        create_and_enable_hook(const_cast<uint8_t*>(base) + look_rva,
+                               reinterpret_cast<void*>(&look_sync_detour),
+                               reinterpret_cast<void**>(&g_orig_look_sync))) {
+        g_env_control_active.store(true, std::memory_order_release);
+        log_line("INFO", "env_control active (look_sync RVA=0x%08llX)",
+                 static_cast<unsigned long long>(look_rva));
+    }
+
     // 2) Resolve camera offsets dynamically from kCameraDumpAobPattern.
     uintptr_t cam_rva = 0;
-    if (tick_ready && scan_module_text_unique(module, kCameraDumpAobPattern, cam_rva) &&
+    if (g_layout.full_build && scan_module_text_unique(module, kFullCameraDumpAobPattern, cam_rva)) {
+        g_layout.cam_eye_off = 0x343A0;
+        g_layout.cam_yaw_off = 0x343C0;
+        g_layout.cam_pitch_off = 0x343C4;
+        g_layout.cam_fov_off = 0x343C8;
+        g_layout.cam_roll_off = 0x343CC;
+        g_layout.cam_z_near_off = 0x343D0;
+        g_layout.cam_mode_off = 0x33EE0;
+        g_layout.cam_mode_ready = true;
+        g_layout.camera_ready = true;
+        g_camera_api_active.store(true, std::memory_order_release);
+        log_line("INFO", "camera_api active (full gameplay camera dump)");
+    } else if (!g_layout.full_build && scan_module_text_unique(module, kCameraDumpAobPattern, cam_rva) &&
         cam_rva + 0x7A <= image_size) {
         const uint8_t* blk = base + cam_rva;
         const uint32_t yaw_off = read_u32_le(blk + 4);
@@ -879,7 +1497,7 @@ bool install_map_and_hud_hooks() {
     uintptr_t rva = 0;
     unsigned int hooked_count = 0;
 
-    if (scan_module_text_unique(module, kHudSeatAobPattern, rva) &&
+    if (scan_module_text_unique(module, g_layout.full_build ? kFullHudSeatAobPattern : kHudSeatAobPattern, rva) &&
         create_and_enable_hook(base + rva, reinterpret_cast<void*>(&hud_seat_detour),
                                reinterpret_cast<void**>(&g_orig_seat))) {
         g_hud_slot_hooked[kHudVehicle] = true;
@@ -891,7 +1509,12 @@ bool install_map_and_hud_hooks() {
         g_hud_slot_hooked[kHudMissionNote] = true;
         ++hooked_count;
     }
-    if (scan_module_text_unique(module, kHudMinimapAobPattern, rva) &&
+    if (g_layout.full_build && scan_module_text_unique(module, kFullHudMinimapAobPattern, rva) &&
+        create_and_enable_hook(base + rva, reinterpret_cast<void*>(&full_hud_minimap_detour),
+                               reinterpret_cast<void**>(&g_orig_full_minimap))) {
+        g_hud_slot_hooked[kHudMinimap] = true;
+        ++hooked_count;
+    } else if (!g_layout.full_build && scan_module_text_unique(module, kHudMinimapAobPattern, rva) &&
         create_and_enable_hook(base + rva, reinterpret_cast<void*>(&hud_minimap_detour),
                                reinterpret_cast<void**>(&g_orig_minimap))) {
         g_hud_slot_hooked[kHudMinimap] = true;
@@ -978,25 +1601,78 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
         g_map_bounds.valid = false;
         g_camera.valid = false;
 
-        if (g_layout.world_ready && g_layout.verified_build) {
+        if (g_layout.world_ready && (g_layout.verified_build || g_layout.full_build)) {
             int32_t tick = -1;
-            if (try_read_sim_field(bytes, g_layout.sim_tick_off, tick) && tick >= 0) {
+            const uint32_t tick_off = g_layout.full_build ? 0x164D8 : g_layout.sim_tick_off;
+            if (try_read_sim_field(bytes, tick_off, tick) && tick >= 0) {
                 g_world_time.valid = true;
                 g_world_time.tick = tick;
                 g_world_time.dt = safe_dt;
                 g_world_time.seconds = static_cast<double>(tick) * static_cast<double>(safe_dt);
             }
+        }
+        WorldWeatherOverride effective_weather{};
+        if (g_layout.weather_ready) {
+            if (g_weather_ctrl.sim != sim) {
+                g_weather_ctrl.sim = sim;
+                g_weather_ctrl.has_saved_original = false;
+                g_weather_ctrl.pending_restore = false;
+                forget_sim_game_feature_baselines_locked();
+            }
             float temp_c = 0.0f;
             float rain_mm = 0.0f;
             float snow_m = 0.0f;
+            bool w_cycle = false;
+            bool w_precip = false;
             if (try_read_sim_field(bytes, g_layout.weather_temp_off, temp_c) &&
                 try_read_sim_field(bytes, g_layout.weather_rain_off, rain_mm) &&
                 try_read_sim_field(bytes, g_layout.weather_snow_off, snow_m) &&
-                std::isfinite(temp_c) && std::isfinite(rain_mm) && std::isfinite(snow_m)) {
+                std::isfinite(temp_c) && std::isfinite(rain_mm) && std::isfinite(snow_m) &&
+                read_sim_feature_flag(bytes, kFeatWeatherCycle, w_cycle) &&
+                read_sim_feature_flag(bytes, kFeatWeatherPrecip, w_precip)) {
+                auto* sim_mut = const_cast<uint8_t*>(bytes);
+                if (!g_weather_ctrl.overrides.empty()) {
+                    if (!g_weather_ctrl.has_saved_original) {
+                        g_weather_ctrl.orig_temp_c = temp_c;
+                        g_weather_ctrl.orig_rain_mm_h = rain_mm;
+                        g_weather_ctrl.orig_snow_m_h = snow_m;
+                        g_weather_ctrl.orig_cycle = w_cycle;
+                        g_weather_ctrl.orig_precip = w_precip;
+                        g_weather_ctrl.has_saved_original = true;
+                    }
+                    effective_weather = merge_weather_overrides_locked();
+                    const auto& eff = effective_weather;
+                    if (eff.has_temp && try_write_mem_field(sim_mut, g_layout.weather_temp_off, eff.temp_c)) {
+                        temp_c = eff.temp_c;
+                    }
+                    if (eff.has_rain && try_write_mem_field(sim_mut, g_layout.weather_rain_off, eff.rain_mm_h)) {
+                        rain_mm = eff.rain_mm_h;
+                    }
+                    if (eff.has_snow && try_write_mem_field(sim_mut, g_layout.weather_snow_off, eff.snow_m_h)) {
+                        snow_m = eff.snow_m_h;
+                    }
+                    g_weather_ctrl.pending_restore = false;
+                } else if (g_weather_ctrl.pending_restore && g_weather_ctrl.has_saved_original) {
+                    if (try_write_mem_field(sim_mut, g_layout.weather_temp_off, g_weather_ctrl.orig_temp_c)) {
+                        temp_c = g_weather_ctrl.orig_temp_c;
+                    }
+                    if (try_write_mem_field(sim_mut, g_layout.weather_rain_off, g_weather_ctrl.orig_rain_mm_h)) {
+                        rain_mm = g_weather_ctrl.orig_rain_mm_h;
+                    }
+                    if (try_write_mem_field(sim_mut, g_layout.weather_snow_off, g_weather_ctrl.orig_snow_m_h)) {
+                        snow_m = g_weather_ctrl.orig_snow_m_h;
+                    }
+                    g_weather_ctrl.has_saved_original = false;
+                    g_weather_ctrl.pending_restore = false;
+                }
+
                 g_world_weather.valid = true;
                 g_world_weather.temp_c = temp_c;
                 g_world_weather.rain_mm_h = rain_mm;
                 g_world_weather.snow_m_h = snow_m;
+                g_world_weather.cycle = w_cycle;
+                g_world_weather.precipitation = w_precip;
+                g_world_weather.overridden = !g_weather_ctrl.overrides.empty();
             }
         }
 
@@ -1025,7 +1701,7 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
         }
 
         // Resolve active map identity (fail-closed on unverified builds).
-        if (g_layout.world_ready && g_layout.verified_build) {
+        if (g_layout.world_ready && (g_layout.verified_build || g_layout.full_build)) {
             std::string live_name;
             const bool name_ok = try_read_sim_string(bytes, g_layout.site_name_off, live_name);
             if (name_ok && (!live_name.empty() || g_map_bounds.valid)) {
@@ -1074,6 +1750,9 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                         prev.loaded = false;
                         g_map_current = next;
                         g_active_sim_ptr = sim;
+                        g_vehicle_sim_ptr = nullptr;
+                        g_drive_range_sample = {};
+                        g_drive_range_override = {};
                         pending_events.emplace_back(MapLifecycleEvent::Unloading, prev);
                         pending_events.emplace_back(MapLifecycleEvent::Unloaded, prev);
                         pending_events.emplace_back(MapLifecycleEvent::Loaded, next);
@@ -1088,9 +1767,10 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
         }
 
         // Sync reversible allowlisted gameplay feature flags on the simulation thread.
-        if (g_layout.features_ready && g_layout.verified_build) {
+        if (g_layout.features_ready) {
             auto* sim_mut = const_cast<uint8_t*>(bytes);
             for (int f = 0; f < kGameFeatureCount; ++f) {
+                if (!game_feature_supported_locked(f)) continue;
                 if (kGameFeatureMeta[f].is_global) {
                     sync_global_feature_locked(f);
                     continue;
@@ -1099,17 +1779,24 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                 bool cur = false;
                 if (!read_sim_feature_flag(bytes, f, cur)) continue;
                 st.observed = true;
-                if (!st.overrides.empty()) {
+                const bool cycle = f == kFeatWeatherCycle;
+                const bool precip = f == kFeatWeatherPrecip;
+                st.weather_override = (cycle && effective_weather.has_cycle) ||
+                                      (precip && effective_weather.has_precipitation);
+                // Both Lua entry points use the same baseline for these flags.
+                if (!st.overrides.empty() || st.weather_override) {
                     if (!st.has_saved_original) {
                         st.saved_original = cur;
                         st.has_saved_original = true;
                     }
-                    const bool target = st.overrides.back().second;
+                    const bool target = st.overrides.empty() ?
+                        (cycle ? effective_weather.cycle : effective_weather.precipitation) :
+                        st.overrides.back().second;
                     if (cur != target && write_sim_feature_flag(sim_mut, f, target)) {
                         cur = target;
                     }
                     st.pending_restore = false;
-                } else if (st.pending_restore && st.has_saved_original) {
+                } else if (st.has_saved_original) {
                     if (cur != st.saved_original && write_sim_feature_flag(sim_mut, f, st.saved_original)) {
                         cur = st.saved_original;
                     }
@@ -1117,16 +1804,21 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                     st.pending_restore = false;
                 }
                 st.live_value = cur;
+                if (g_world_weather.valid && cycle) g_world_weather.cycle = cur;
+                if (g_world_weather.valid && precip) g_world_weather.precipitation = cur;
             }
         }
 
         // Snapshot all live vehicles & active player seat (verified build, simulation thread only).
         g_vehicles.clear();
-        if (g_layout.vehicle_ready && g_layout.verified_build) {
+        if (g_layout.vehicle_ready) {
             if (g_vehicle_sim_ptr != sim) {
                 g_vehicle_ptr_to_id.clear();
                 g_prev_vehicle_pos.clear();
-                g_next_vehicle_id = 1;
+                g_drive_range_override = {};
+                clear_vehicle_drive_locked();
+                g_vehicle_commands.clear();
+                g_spawned_machines.clear();
                 g_vehicle_sim_ptr = sim;
             }
             uintptr_t vec_begin = 0;
@@ -1138,7 +1830,7 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                 vec_begin != 0 && vec_end >= vec_begin && ((vec_end - vec_begin) % sizeof(void*) == 0)) {
                 try_read_sim_field(bytes, g_layout.active_machine_idx_off, active_idx);
                 try_read_sim_field(bytes, g_layout.player_mode_off, player_mode);
-                const size_t count = std::min<size_t>((vec_end - vec_begin) / sizeof(void*), 256);
+                const size_t count = std::min<size_t>((vec_end - vec_begin) / sizeof(void*), kMaxTrackedMachines);
                 const auto* ptr_array = reinterpret_cast<const void* const*>(vec_begin);
                 if (count > 0 && memory_readable(ptr_array, count * sizeof(void*))) {
                     std::unordered_map<const void*, PrevVehiclePos> next_prev_pos;
@@ -1151,12 +1843,13 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                         uintptr_t vtable_addr = 0;
                         std::memcpy(&vtable_addr, m_ptr, sizeof(vtable_addr));
                         if (!is_module_ptr(vtable_addr) ||
-                            !memory_readable(reinterpret_cast<const void*>(vtable_addr), 0xB0)) {
+                            !memory_readable(reinterpret_cast<const void*>(vtable_addr),
+                                             g_layout.machine_forward_slot + sizeof(uintptr_t))) {
                             continue;
                         }
                         const auto* vtable = reinterpret_cast<const uintptr_t*>(vtable_addr);
-                        const uintptr_t pos_fn_addr = vtable[0x88 / sizeof(uintptr_t)];
-                        const uintptr_t fwd_fn_addr = vtable[0xA0 / sizeof(uintptr_t)];
+                        const uintptr_t pos_fn_addr = vtable[g_layout.machine_pos_slot / sizeof(uintptr_t)];
+                        const uintptr_t fwd_fn_addr = vtable[g_layout.machine_forward_slot / sizeof(uintptr_t)];
                         if (!is_module_ptr(pos_fn_addr) || !is_module_ptr(fwd_fn_addr)) continue;
 
                         alignas(32) double pos_buf[4]{};
@@ -1182,7 +1875,7 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                         if (!try_read_sim_string(static_cast<const uint8_t*>(m_ptr), 0x08, vs.name) || vs.name.empty()) {
                             vs.name = "machine_" + std::to_string(vs.slot);
                         }
-                        vs.active = (player_mode == 2 && active_idx == static_cast<int32_t>(i));
+                        vs.active = player_mode == 2 && active_idx == static_cast<int32_t>(i) && vs.name != "walker";
                         vs.pos_x = pos_buf[0];
                         vs.pos_y = pos_buf[1];
                         vs.pos_z = pos_buf[2];
@@ -1210,31 +1903,60 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                         next_prev_pos[m_ptr] = PrevVehiclePos{vs.pos_x, vs.pos_y, vs.pos_z};
 
                         if (vs.active) {
+                            const auto& physics = g_vehicle_drive_sample;
+                            if (physics.machine == m_ptr) {
+                                vs.has_physics = true;
+                                vs.has_gear_ratios = physics.has_gears;
+                                vs.stock_engine_torque = physics.stock.engine_torque;
+                                vs.stock_engine_max_rpm = physics.stock.engine_max_rpm;
+                                vs.idle_rpm = physics.idle_rpm;
+                                vs.engine_torque = physics.effective.engine_torque;
+                                vs.engine_max_rpm = physics.effective.engine_max_rpm;
+                                vs.gear_ratio_scale = physics.effective.gear_ratio_scale;
+                                try_read_sim_field(static_cast<const uint8_t*>(m_ptr), 0x660, vs.drive_force);
+                            }
+                            const auto& drive = g_layout.full_build ? kFullDrive27140130 : kDemoDrive;
+                            float rpm = -1.0f;
+                            if (try_read_sim_field(static_cast<const uint8_t*>(m_ptr), drive.machine_rpm, rpm) &&
+                                std::isfinite(rpm) && rpm >= 0.0f && rpm <= 100000.0f) {
+                                vs.rpm = rpm;
+                            }
                             const uintptr_t cfg_fn_addr = vtable[0x28 / sizeof(uintptr_t)];
                             if (is_module_ptr(cfg_fn_addr)) {
                                 const void* cfg = reinterpret_cast<MachineDriveCfgFn>(cfg_fn_addr)(m_ptr);
-                                if (cfg && memory_readable(cfg, 0xB0)) {
+                                if (cfg) {
                                     const auto* cfg_bytes = static_cast<const uint8_t*>(cfg);
+                                    float max_rpm = 0.0f;
                                     float top_spd = 0.0f;
                                     uintptr_t rng_begin = 0;
                                     uintptr_t rng_end = 0;
                                     int32_t rng_idx = -1;
-                                    if (try_read_sim_field(cfg_bytes, 0x6C, top_spd) &&
+                                    if (try_read_sim_field(cfg_bytes, drive.max_rpm, max_rpm) &&
+                                        std::isfinite(max_rpm) && max_rpm > 0.0f && max_rpm <= 100000.0f) {
+                                        vs.rpm_max = max_rpm;
+                                    }
+                                    if (try_read_sim_field(cfg_bytes, drive.top_speed, top_spd) &&
                                         std::isfinite(top_spd) && top_spd > 0.0f && top_spd < 500.0f) {
                                         vs.has_drive_info = true;
                                         vs.top_speed = top_spd;
                                     }
-                                    if (try_read_sim_field(cfg_bytes, 0x88, rng_begin) &&
-                                        try_read_sim_field(cfg_bytes, 0x90, rng_end) &&
-                                        try_read_sim_field(cfg_bytes, 0xA0, rng_idx) &&
+                                    if (try_read_sim_field(cfg_bytes, drive.ranges_begin, rng_begin) &&
+                                        try_read_sim_field(cfg_bytes, drive.ranges_end, rng_end) &&
                                         rng_begin != 0 && rng_end >= rng_begin &&
-                                        ((rng_end - rng_begin) % 4 == 0)) {
-                                        const size_t rcnt = (rng_end - rng_begin) / 4;
+                                        ((rng_end - rng_begin) % sizeof(float) == 0)) {
+                                        const size_t rcnt = (rng_end - rng_begin) / sizeof(float);
                                         if (rcnt > 0 && rcnt <= 32) {
                                             vs.has_drive_info = true;
                                             vs.range_count = static_cast<int32_t>(rcnt);
-                                            if (rng_idx >= 0 && static_cast<size_t>(rng_idx) < rcnt) {
+                                            if (drive.range_index != 0 &&
+                                                try_read_sim_field(cfg_bytes, drive.range_index, rng_idx) &&
+                                                rng_idx >= 0 && static_cast<size_t>(rng_idx) < rcnt) {
                                                 vs.range = rng_idx + 1;
+                                            } else if (g_layout.full_build && g_drive_range_sample.sim == sim &&
+                                                       g_drive_range_sample.machine == m_ptr &&
+                                                       g_drive_range_sample.range > 0 &&
+                                                       g_drive_range_sample.range <= vs.range_count) {
+                                                vs.range = g_drive_range_sample.range;
                                             }
                                         }
                                     }
@@ -1242,11 +1964,21 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                             }
                         }
 
+                        if (vs.has_physics) vs.rpm_max = vs.engine_max_rpm;
+
                         g_vehicles.push_back(std::move(vs));
                     }
                     g_vehicle_ptr_to_id = std::move(next_id_map);
                     g_prev_vehicle_pos = std::move(next_prev_pos);
                 }
+            }
+        }
+
+        if (g_drive_range_override.range != 0) {
+            const auto id = g_vehicle_ptr_to_id.find(g_drive_range_override.machine);
+            if (id == g_vehicle_ptr_to_id.end() || std::none_of(g_vehicles.begin(), g_vehicles.end(),
+                [&id](const VehicleSnapshot& vehicle) { return vehicle.active && vehicle.id == id->second; })) {
+                g_drive_range_override = {};
             }
         }
 
@@ -1312,27 +2044,32 @@ void world_hud_on_frame_begin(bool in_menu, float view_w, float view_h) {
             std::lock_guard<std::mutex> guard(g_world_mutex);
             g_world_time.valid = false;
             g_world_weather.valid = false;
+            g_weather_ctrl.sim = nullptr;
+            g_weather_ctrl.has_saved_original = false;
+            g_weather_ctrl.pending_restore = false;
+            g_world_env.valid = false;
+            g_env_ctrl.look = nullptr;
+            g_env_ctrl.has_saved_original = false;
+            g_env_ctrl.pending_restore = false;
             g_camera.valid = false;
             g_map_bounds.valid = false;
             g_vehicles.clear();
             g_vehicle_ptr_to_id.clear();
             g_prev_vehicle_pos.clear();
-            g_next_vehicle_id = 1;
             g_vehicle_sim_ptr = nullptr;
-            for (int f = 0; f < kGameFeatureCount; ++f) {
-                if (!kGameFeatureMeta[f].is_global) {
-                    g_features[f].observed = false;
-                    g_features[f].has_saved_original = false;
-                    g_features[f].pending_restore = false;
-                }
-            }
+            g_drive_range_sample = {};
+            g_drive_range_override = {};
+            clear_vehicle_drive_locked();
+            g_vehicle_drive_sample = {};
+            g_vehicle_commands.clear();
+            g_spawned_machines.clear();
+            forget_sim_game_feature_baselines_locked();
             if (g_map_current.valid) {
                 unloaded_map = g_map_current;
                 unloaded_map.loaded = false;
                 had_active_map = true;
                 g_map_current = MapCurrentSnapshot{};
                 g_active_sim_ptr = nullptr;
-    g_vehicle_sim_ptr = nullptr;
             }
         }
     }
@@ -1348,6 +2085,158 @@ void world_hud_end_sim_tick() {
     tl_live_sim_ptr = nullptr;
 }
 
+const char* resolve_vehicle_placement(VehicleSpawnPlacement& placement) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (placement.mode == VehicleSpawnPlacement::Mode::InFront) {
+        auto player = std::find_if(g_vehicles.begin(), g_vehicles.end(),
+            [](const VehicleSnapshot& vehicle) { return vehicle.active; });
+        if (player == g_vehicles.end()) {
+            player = std::find_if(g_vehicles.begin(), g_vehicles.end(),
+                [](const VehicleSnapshot& vehicle) { return vehicle.name == "walker"; });
+        }
+        if (player == g_vehicles.end()) return "player_position_unavailable";
+        const float length = std::hypot(player->dir_x, player->dir_z);
+        if (!std::isfinite(length) || length < 0.01f) return "player_heading_unavailable";
+        constexpr float distance = 6.0f;
+        placement.x = static_cast<float>(player->pos_x + player->dir_x * (distance / length));
+        placement.z = static_cast<float>(player->pos_z + player->dir_z * (distance / length));
+    }
+    if (!g_map_bounds.valid || !std::isfinite(placement.x) || !std::isfinite(placement.z) ||
+        placement.x < g_map_bounds.min_x || placement.x >= g_map_bounds.max_x ||
+        placement.z < g_map_bounds.min_z || placement.z >= g_map_bounds.max_z) {
+        return "position_outside_map";
+    }
+    if (std::any_of(g_vehicles.begin(), g_vehicles.end(), [&](const VehicleSnapshot& vehicle) {
+            return std::hypot(vehicle.pos_x - placement.x, vehicle.pos_z - placement.z) < 2.0;
+        })) {
+        return "position_occupied";
+    }
+    return nullptr;
+}
+
+void world_hud_process_vehicle_commands(void* sim) {
+    if (!world_hud_vehicle_lifecycle_available()) return;
+
+    VehicleCommand command{};
+    SpawnedMachine spawned{};
+    {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        if (sim != g_vehicle_sim_ptr || !g_map_current.loaded) return;
+        const auto next = std::find_if(g_vehicle_commands.begin(), g_vehicle_commands.end(),
+            [](const VehicleCommand& item) { return !item.status; });
+        if (next == g_vehicle_commands.end()) return;
+        command = *next;
+        if (command.vehicle_id != 0) {
+            const auto existing = g_spawned_machines.find(command.vehicle_id);
+            if (existing != g_spawned_machines.end() && existing->second.owner == command.owner) {
+                spawned = existing->second;
+            }
+        }
+    }
+
+    const auto* bytes = static_cast<const uint8_t*>(sim);
+    uint8_t network_session = 1;
+    uint8_t playing_take = 1;
+    uint8_t restricted_mode = 1;
+    if (!try_read_sim_field(bytes, 0x157E8, network_session) || network_session != 0 ||
+        !try_read_sim_field(bytes, 0x157EA, playing_take) || playing_take != 0 ||
+        !try_read_sim_field(bytes, 0x10490, restricted_mode) || restricted_mode != 0) {
+        command.error = "local_gameplay_required";
+    } else if (command.vehicle_id == 0) {
+        uintptr_t begin = 0;
+        uintptr_t end = 0;
+        if (!try_read_sim_field(bytes, g_layout.machines_begin_off, begin) ||
+            !try_read_sim_field(bytes, g_layout.machines_end_off, end) || !begin || end < begin ||
+            end - begin >= kMaxTrackedMachines * sizeof(void*)) {
+            command.error = "machine_roster_full";
+        } else {
+            const NativeStringView name{command.class_name.data(), command.class_name.size()};
+            int32_t slot = -1;
+            const bool positioned = command.placement.mode != VehicleSpawnPlacement::Mode::Delivery;
+            if (positioned) {
+                command.error = resolve_vehicle_placement(command.placement);
+                if (!command.error) {
+                    const auto place = reinterpret_cast<FullPlaceMachineFn>(g_layout.module_base + kFullPlaceMachineRva);
+                    slot = place(sim, &name, command.placement.x, command.placement.z, 0.0f);
+                }
+            } else {
+                const auto spawn = reinterpret_cast<FullSpawnMachineFn>(g_layout.module_base + kFullSpawnMachineRva);
+                slot = spawn(sim, &name, nullptr, 0);
+            }
+            const void* machine = slot >= 0 ? full_machine_at(sim, static_cast<size_t>(slot)) : nullptr;
+            if (!machine || static_cast<size_t>(slot) >= kMaxTrackedMachines) {
+                if (!command.error) command.error = positioned ? "placement_rejected" : "delivery_rejected";
+            } else {
+                const auto get_companion = reinterpret_cast<FullMachineCompanionFn>(
+                    g_layout.module_base + kFullMachineCompanionRva);
+                const int32_t companion_slot = get_companion(sim, static_cast<size_t>(slot));
+                const void* companion = companion_slot >= 0
+                    ? full_machine_at(sim, static_cast<size_t>(companion_slot)) : nullptr;
+                std::lock_guard<std::mutex> guard(g_world_mutex);
+                const auto [it, inserted] = g_vehicle_ptr_to_id.try_emplace(machine, g_next_vehicle_id);
+                if (inserted) ++g_next_vehicle_id;
+                command.vehicle_id = it->second;
+                g_spawned_machines.insert_or_assign(it->second,
+                    SpawnedMachine{machine, companion, static_cast<size_t>(slot), command.owner, command.class_name,
+                                   positioned});
+            }
+        }
+    } else if (!spawned.machine || full_machine_at(sim, spawned.slot) != spawned.machine) {
+        command.error = "vehicle_unavailable";
+    } else {
+        int32_t player_index = -1;
+        const NativeStringView name{spawned.class_name.data(), spawned.class_name.size()};
+        const auto find_slot = reinterpret_cast<FullFindSendBackSlotFn>(g_layout.module_base + kFullFindSendBackSlotRva);
+        if (!try_read_sim_field(bytes, 0x15134, player_index) || player_index < 0 ||
+            (!spawned.positioned && find_slot(sim, player_index, &name) != static_cast<int32_t>(spawned.slot))) {
+            command.error = "native_selection_mismatch";
+        } else {
+            const auto get_companion = reinterpret_cast<FullMachineCompanionFn>(
+                g_layout.module_base + kFullMachineCompanionRva);
+            const int32_t companion_slot = get_companion(sim, spawned.slot);
+            const void* companion = companion_slot >= 0
+                ? full_machine_at(sim, static_cast<size_t>(companion_slot)) : nullptr;
+            if (companion && companion != spawned.companion) {
+                command.error = "attachment_changed";
+            } else if (spawned.positioned) {
+                const auto occupied = reinterpret_cast<FullMachineOccupiedFn>(
+                    g_layout.module_base + kFullMachineOccupiedRva);
+                if (occupied(sim, spawned.slot) || (companion && occupied(sim, static_cast<size_t>(companion_slot)))) {
+                    command.error = "vehicle_occupied";
+                } else {
+                    // The game's delivery return requires a delivery entry. Placed machines use
+                    // the engine's exact-slot removal path, which also handles non-delivery bodies.
+                    if (companion) full_remove_machine_detour(sim, static_cast<size_t>(companion_slot));
+                    if (full_machine_at(sim, spawned.slot) == spawned.machine) {
+                        full_remove_machine_detour(sim, spawned.slot);
+                    }
+                    if (full_machine_at(sim, spawned.slot) == spawned.machine ||
+                        (companion && full_machine_at(sim, static_cast<size_t>(companion_slot)) == companion)) {
+                        command.error = "return_rejected";
+                    }
+                }
+            } else {
+                const auto send_back = reinterpret_cast<FullSendMachineBackFn>(
+                    g_layout.module_base + kFullSendMachineBackRva);
+                const int32_t slot = send_back(sim, &name, nullptr);
+                if (slot != static_cast<int32_t>(spawned.slot) ||
+                    full_machine_at(sim, spawned.slot) == spawned.machine) {
+                    command.error = "return_rejected";
+                }
+            }
+        }
+    }
+
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    const auto result = std::find_if(g_vehicle_commands.begin(), g_vehicle_commands.end(),
+        [&command](const VehicleCommand& item) { return item.request_id == command.request_id; });
+    if (result != g_vehicle_commands.end()) {
+        result->vehicle_id = command.vehicle_id;
+        result->error = command.error;
+        result->status = command.error ? "failed" : "done";
+    }
+}
+
 bool world_hud_get_time(WorldTimeSnapshot& out) {
     std::lock_guard<std::mutex> guard(g_world_mutex);
     if (!g_world_time.valid) return false;
@@ -1360,6 +2249,185 @@ bool world_hud_get_weather(WorldWeatherSnapshot& out) {
     if (!g_world_weather.valid) return false;
     out = g_world_weather;
     return true;
+}
+
+bool world_hud_set_weather_override(const std::wstring& mod_id, const WorldWeatherOverride& ov) {
+    if (!g_weather_control_active.load(std::memory_order_acquire) && !g_test_override_active) {
+        return false;
+    }
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    WorldWeatherOverride clamped{};
+    if (ov.has_temp) { clamped.has_temp = true; clamped.temp_c = clamp_f(ov.temp_c, -50.0f, 60.0f); }
+    if (ov.has_rain) { clamped.has_rain = true; clamped.rain_mm_h = clamp_f(ov.rain_mm_h, 0.0f, 200.0f); }
+    if (ov.has_snow) { clamped.has_snow = true; clamped.snow_m_h = clamp_f(ov.snow_m_h, 0.0f, 5.0f); }
+    if (ov.has_cycle) { clamped.has_cycle = true; clamped.cycle = ov.cycle; }
+    if (ov.has_precipitation) { clamped.has_precipitation = true; clamped.precipitation = ov.precipitation; }
+
+    bool updated = false;
+    for (auto& entry : g_weather_ctrl.overrides) {
+        if (entry.first == mod_id) {
+            entry.second = clamped;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {
+        g_weather_ctrl.overrides.emplace_back(mod_id, clamped);
+    }
+    g_weather_ctrl.pending_restore = false;
+
+    if (g_test_override_active && g_world_weather.valid) {
+        if (!g_weather_ctrl.has_saved_original) {
+            g_weather_ctrl.orig_temp_c = g_world_weather.temp_c;
+            g_weather_ctrl.orig_rain_mm_h = g_world_weather.rain_mm_h;
+            g_weather_ctrl.orig_snow_m_h = g_world_weather.snow_m_h;
+            g_weather_ctrl.orig_cycle = g_world_weather.cycle;
+            g_weather_ctrl.orig_precip = g_world_weather.precipitation;
+            g_weather_ctrl.has_saved_original = true;
+        }
+        const WorldWeatherOverride eff = merge_weather_overrides_locked();
+        g_world_weather.temp_c = eff.has_temp ? eff.temp_c : g_weather_ctrl.orig_temp_c;
+        g_world_weather.rain_mm_h = eff.has_rain ? eff.rain_mm_h : g_weather_ctrl.orig_rain_mm_h;
+        g_world_weather.snow_m_h = eff.has_snow ? eff.snow_m_h : g_weather_ctrl.orig_snow_m_h;
+        g_world_weather.cycle = eff.has_cycle ? eff.cycle : g_weather_ctrl.orig_cycle;
+        g_world_weather.precipitation = eff.has_precipitation ? eff.precipitation : g_weather_ctrl.orig_precip;
+        g_world_weather.overridden = true;
+    }
+    return true;
+}
+
+bool world_hud_clear_weather_override(const std::wstring& mod_id) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    auto& ov = g_weather_ctrl.overrides;
+    const size_t before = ov.size();
+    ov.erase(std::remove_if(ov.begin(), ov.end(),
+                            [&](const auto& e) { return e.first == mod_id; }),
+             ov.end());
+    const bool removed = ov.size() != before;
+    if (ov.empty() && g_weather_ctrl.has_saved_original) {
+        g_weather_ctrl.pending_restore = true;
+        if (g_test_override_active && g_world_weather.valid) {
+            g_world_weather.temp_c = g_weather_ctrl.orig_temp_c;
+            g_world_weather.rain_mm_h = g_weather_ctrl.orig_rain_mm_h;
+            g_world_weather.snow_m_h = g_weather_ctrl.orig_snow_m_h;
+            g_world_weather.cycle = g_weather_ctrl.orig_cycle;
+            g_world_weather.precipitation = g_weather_ctrl.orig_precip;
+            g_world_weather.overridden = false;
+            g_weather_ctrl.has_saved_original = false;
+            g_weather_ctrl.pending_restore = false;
+        }
+    } else if (!ov.empty() && g_test_override_active && g_world_weather.valid) {
+        const WorldWeatherOverride eff = merge_weather_overrides_locked();
+        g_world_weather.temp_c = eff.has_temp ? eff.temp_c : g_weather_ctrl.orig_temp_c;
+        g_world_weather.rain_mm_h = eff.has_rain ? eff.rain_mm_h : g_weather_ctrl.orig_rain_mm_h;
+        g_world_weather.snow_m_h = eff.has_snow ? eff.snow_m_h : g_weather_ctrl.orig_snow_m_h;
+        g_world_weather.cycle = eff.has_cycle ? eff.cycle : g_weather_ctrl.orig_cycle;
+        g_world_weather.precipitation = eff.has_precipitation ? eff.precipitation : g_weather_ctrl.orig_precip;
+        g_world_weather.overridden = true;
+    }
+    return removed;
+}
+
+void world_hud_restore_all_weather() {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    g_weather_ctrl.overrides.clear();
+    if (g_weather_ctrl.has_saved_original) {
+        g_weather_ctrl.pending_restore = true;
+        if (g_test_override_active && g_world_weather.valid) {
+            g_world_weather.temp_c = g_weather_ctrl.orig_temp_c;
+            g_world_weather.rain_mm_h = g_weather_ctrl.orig_rain_mm_h;
+            g_world_weather.snow_m_h = g_weather_ctrl.orig_snow_m_h;
+            g_world_weather.cycle = g_weather_ctrl.orig_cycle;
+            g_world_weather.precipitation = g_weather_ctrl.orig_precip;
+            g_world_weather.overridden = false;
+            g_weather_ctrl.has_saved_original = false;
+            g_weather_ctrl.pending_restore = false;
+        }
+    }
+}
+
+bool world_hud_get_env(WorldEnvSnapshot& out) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (!g_world_env.valid) return false;
+    out = g_world_env;
+    return true;
+}
+
+bool world_hud_set_env_override(const std::wstring& mod_id, const WorldEnvOverride& ov) {
+    if (!g_env_control_active.load(std::memory_order_acquire) && !g_test_override_active) {
+        return false;
+    }
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    WorldEnvOverride clamped{};
+    if (ov.has_sun_hour) { clamped.has_sun_hour = true; clamped.sun_hour = clamp_f(ov.sun_hour, 0.0f, 24.0f); }
+    if (ov.has_sun_azimuth_deg) { clamped.has_sun_azimuth_deg = true; clamped.sun_azimuth_deg = clamp_f(ov.sun_azimuth_deg, 0.0f, 360.0f); }
+    if (ov.has_sun_latitude_deg) { clamped.has_sun_latitude_deg = true; clamped.sun_latitude_deg = clamp_f(ov.sun_latitude_deg, 0.0f, 75.0f); }
+    if (ov.has_day_minutes) { clamped.has_day_minutes = true; clamped.day_minutes = clamp_f(ov.day_minutes, 0.0f, 120.0f); }
+    if (ov.has_cloud_coverage) { clamped.has_cloud_coverage = true; clamped.cloud_coverage = clamp_f(ov.cloud_coverage, 0.0f, 1.0f); }
+    if (ov.has_cloud_height) { clamped.has_cloud_height = true; clamped.cloud_height = clamp_f(ov.cloud_height, 50.0f, 2000.0f); }
+    if (ov.has_cloud_shadow) { clamped.has_cloud_shadow = true; clamped.cloud_shadow = clamp_f(ov.cloud_shadow, 0.0f, 1.0f); }
+    if (ov.has_night_stars) { clamped.has_night_stars = true; clamped.night_stars = clamp_f(ov.night_stars, 0.0f, 0.5f); }
+    if (ov.has_night_cycle_minutes) { clamped.has_night_cycle_minutes = true; clamped.night_cycle_minutes = clamp_f(ov.night_cycle_minutes, 0.0f, 120.0f); }
+
+    bool updated = false;
+    for (auto& entry : g_env_ctrl.overrides) {
+        if (entry.first == mod_id) {
+            entry.second = clamped;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {
+        g_env_ctrl.overrides.emplace_back(mod_id, clamped);
+    }
+    g_env_ctrl.pending_restore = false;
+
+    if (g_test_override_active && g_world_env.valid) {
+        if (!g_env_ctrl.has_saved_original) {
+            g_env_ctrl.orig = g_world_env;
+            g_env_ctrl.has_saved_original = true;
+        }
+        const WorldEnvOverride eff = merge_env_overrides_locked();
+        apply_env_override_to_snapshot(g_world_env, g_env_ctrl.orig, eff, true);
+    }
+    return true;
+}
+
+bool world_hud_clear_env_override(const std::wstring& mod_id) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    auto& ov = g_env_ctrl.overrides;
+    const size_t before = ov.size();
+    ov.erase(std::remove_if(ov.begin(), ov.end(),
+                            [&](const auto& e) { return e.first == mod_id; }),
+             ov.end());
+    const bool removed = ov.size() != before;
+    if (ov.empty() && g_env_ctrl.has_saved_original) {
+        g_env_ctrl.pending_restore = true;
+        if (g_test_override_active && g_world_env.valid) {
+            g_world_env = g_env_ctrl.orig;
+            g_world_env.overridden = false;
+            g_env_ctrl.has_saved_original = false;
+            g_env_ctrl.pending_restore = false;
+        }
+    } else if (!ov.empty() && g_test_override_active && g_world_env.valid) {
+        const WorldEnvOverride eff = merge_env_overrides_locked();
+        apply_env_override_to_snapshot(g_world_env, g_env_ctrl.orig, eff, true);
+    }
+    return removed;
+}
+
+void world_hud_restore_all_env() {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    g_env_ctrl.overrides.clear();
+    if (g_env_ctrl.has_saved_original) {
+        g_env_ctrl.pending_restore = true;
+        if (g_test_override_active && g_world_env.valid) {
+            g_world_env = g_env_ctrl.orig;
+            g_world_env.overridden = false;
+            g_env_ctrl.has_saved_original = false;
+            g_env_ctrl.pending_restore = false;
+        }
+    }
 }
 
 bool world_hud_get_camera(CameraSnapshot& out) {
@@ -1416,6 +2484,187 @@ size_t world_hud_vehicle_count() {
     return g_vehicles.size();
 }
 
+bool world_hud_vehicle_tuning_available() {
+    return g_vehicle_tuning_active.load(std::memory_order_acquire);
+}
+
+bool world_hud_vehicle_physics_available() {
+    return g_vehicle_physics_active.load(std::memory_order_acquire);
+}
+
+void world_hud_begin_vehicle_physics(const void* sim) {
+    if (!world_hud_vehicle_physics_available()) return;
+    auto& step = tl_vehicle_drive;
+    step.machine = nullptr;
+    step.sampled = {};
+    step.requested = {};
+
+    const auto* bytes = static_cast<const uint8_t*>(sim);
+    uint8_t network = 1, replay = 1, restricted = 1;
+    int32_t mode = 0, slot = -1;
+    if (try_read_sim_field(bytes, 0x157E8, network) && network == 0 &&
+        try_read_sim_field(bytes, 0x157EA, replay) && replay == 0 &&
+        try_read_sim_field(bytes, 0x10490, restricted) && restricted == 0 &&
+        try_read_sim_field(bytes, g_layout.player_mode_off, mode) && mode == 2 &&
+        try_read_sim_field(bytes, g_layout.active_machine_idx_off, slot) && slot >= 0) {
+        step.machine = full_machine_at(sim, static_cast<size_t>(slot));
+    }
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (g_vehicle_drive_owner_machine != step.machine || g_vehicle_sim_ptr != sim) {
+        clear_vehicle_drive_locked();
+    }
+    step.requested = g_vehicle_drive_settings;
+}
+
+void world_hud_end_vehicle_physics() {
+    if (!world_hud_vehicle_physics_available()) return;
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    g_vehicle_drive_sample = tl_vehicle_drive.sampled;
+    tl_vehicle_drive.machine = nullptr;
+}
+
+const char* world_hud_set_vehicle_physics(const std::wstring& owner, uint32_t id,
+                                         VehiclePhysicsProperty property, float value) {
+    if (!world_hud_vehicle_physics_available()) return "unsupported_build";
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    const auto& sample = g_vehicle_drive_sample;
+    const auto found = g_vehicle_ptr_to_id.find(sample.machine);
+    if (!sample.machine || found == g_vehicle_ptr_to_id.end() || found->second != id) {
+        return "active_physics_vehicle_required";
+    }
+    if (g_vehicle_drive_owner_machine && g_vehicle_drive_owner != owner) return "physics_in_use";
+
+    float* setting = nullptr;
+    float min = 0.0f, max = 0.0f;
+    switch (property) {
+        case VehiclePhysicsProperty::EngineTorque:
+            setting = &g_vehicle_drive_settings.engine_torque;
+            min = 0.5f * sample.stock.engine_torque;
+            max = 1.5f * sample.stock.engine_torque;
+            break;
+        case VehiclePhysicsProperty::EngineMaxRpm:
+            setting = &g_vehicle_drive_settings.engine_max_rpm;
+            min = std::max(0.75f * sample.stock.engine_max_rpm, std::nextafter(sample.idle_rpm, INFINITY));
+            max = 1.25f * sample.stock.engine_max_rpm;
+            break;
+        case VehiclePhysicsProperty::GearRatioScale:
+            if (!sample.has_gears) return "gear_ratios_unavailable";
+            setting = &g_vehicle_drive_settings.gear_ratio_scale;
+            min = 0.75f;
+            max = 1.25f;
+            break;
+    }
+    if (!setting || !std::isfinite(value) || (value != 0.0f && (value < min || value > max))) {
+        return "physics_value_out_of_bounds";
+    }
+    *setting = value;
+    if (g_vehicle_drive_settings.engine_torque || g_vehicle_drive_settings.engine_max_rpm ||
+        g_vehicle_drive_settings.gear_ratio_scale) {
+        g_vehicle_drive_owner_machine = sample.machine;
+        g_vehicle_drive_owner = owner;
+    } else {
+        clear_vehicle_drive_locked();
+    }
+    return nullptr;
+}
+
+bool world_hud_vehicle_lifecycle_available() {
+    return g_vehicle_lifecycle_active.load(std::memory_order_acquire);
+}
+
+bool world_hud_vehicle_placement_available() {
+    return g_vehicle_placement_active.load(std::memory_order_acquire);
+}
+
+const char* world_hud_queue_vehicle_command(const std::wstring& owner, std::string class_name,
+                                            uint32_t vehicle_id, VehicleSpawnPlacement placement,
+                                            uint32_t& request_id) {
+    if (!world_hud_vehicle_lifecycle_available()) return "unsupported_build";
+    if (placement.mode != VehicleSpawnPlacement::Mode::Delivery && !world_hud_vehicle_placement_available()) {
+        return "unsupported_build";
+    }
+    if (!vehicle_id) {
+        // Vehicle entries in the full game's delivery catalogue. Attachments,
+        // props and the station have separate native placement rules.
+        static constexpr const char* spawnable[]{
+            "excavator", "large_loader", "medium_loader", "dozer", "compactor", "hauler",
+            "truck", "hooklift", "tractor", "bandvagn", "dirtbike", "snowmobile",
+        };
+        if (std::find(std::begin(spawnable), std::end(spawnable), class_name) == std::end(spawnable)) {
+            return "unsupported_class";
+        }
+    }
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (!g_vehicle_sim_ptr || !g_map_current.loaded) return "local_gameplay_required";
+    if (vehicle_id) {
+        const auto machine = g_spawned_machines.find(vehicle_id);
+        if (machine == g_spawned_machines.end() || machine->second.owner != owner) return "vehicle_not_owned";
+    }
+    if (g_vehicle_commands.size() == kMaxVehicleCommands) {
+        const auto oldest_result = std::find_if(g_vehicle_commands.begin(), g_vehicle_commands.end(),
+            [](const VehicleCommand& item) { return item.status != nullptr; });
+        if (oldest_result == g_vehicle_commands.end()) return "queue_full";
+        g_vehicle_commands.erase(oldest_result);
+    }
+    request_id = g_next_vehicle_request++;
+    g_vehicle_commands.push_back({request_id, vehicle_id, owner, std::move(class_name), placement});
+    return nullptr;
+}
+
+const char* world_hud_take_vehicle_result(const std::wstring& owner, uint32_t request_id,
+                                          uint32_t& vehicle_id, const char*& error) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    const auto result = std::find_if(g_vehicle_commands.begin(), g_vehicle_commands.end(),
+        [request_id, &owner](const VehicleCommand& item) {
+            return item.request_id == request_id && item.owner == owner;
+        });
+    if (result == g_vehicle_commands.end()) return nullptr;
+    if (!result->status) return "pending";
+    const char* status = result->status;
+    vehicle_id = result->vehicle_id;
+    error = result->error;
+    g_vehicle_commands.erase(result);
+    return status;
+}
+
+void world_hud_clear_vehicle_commands() {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    g_vehicle_commands.clear();
+    g_spawned_machines.clear();
+}
+
+const char* world_hud_set_vehicle_range(const std::wstring& owner, uint32_t id, int32_t range) {
+    if (!world_hud_vehicle_tuning_available()) return "unsupported_build";
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+
+    const auto& sample = g_drive_range_sample;
+    const auto machine_id = g_vehicle_ptr_to_id.find(sample.machine);
+    if (sample.sim != g_vehicle_sim_ptr || machine_id == g_vehicle_ptr_to_id.end() || machine_id->second != id) {
+        return "active_vehicle_required";
+    }
+    const auto vehicle = std::find_if(g_vehicles.begin(), g_vehicles.end(), [id](const VehicleSnapshot& v) {
+        return v.id == id && v.active;
+    });
+    if (vehicle == g_vehicles.end() || vehicle->range <= 0 || vehicle->range_count < 2) {
+        return "active_vehicle_required";
+    }
+    if (range < 0 || range > vehicle->range_count) return "range_out_of_bounds";
+    if (g_drive_range_override.range != 0 && g_drive_range_override.owner != owner) return "range_in_use";
+
+    if (range == 0) {
+        g_drive_range_override = {};
+    } else {
+        g_drive_range_override = {sample.sim, sample.machine, owner, range};
+    }
+    return nullptr;
+}
+
+void world_hud_clear_vehicle_tuning() {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    g_drive_range_override = {};
+    clear_vehicle_drive_locked();
+}
+
 bool world_hud_is_known_game_feature(const std::string& id) {
     return find_game_feature_index(id) >= 0;
 }
@@ -1426,8 +2675,8 @@ static GameFeatureSnapshot build_feature_snapshot_locked(int idx) {
     GameFeatureSnapshot snap{};
     snap.id = meta.id;
     snap.label = meta.label;
-    snap.overridden = !st.overrides.empty();
-    snap.enabled = snap.overridden ? st.overrides.back().second : st.live_value;
+    snap.overridden = !st.overrides.empty() || st.weather_override;
+    snap.enabled = !st.overrides.empty() ? st.overrides.back().second : st.live_value;
     snap.default_enabled = st.has_saved_original ? st.saved_original : st.live_value;
     snap.reversible = true;
     return snap;
@@ -1440,7 +2689,7 @@ std::vector<GameFeatureSnapshot> world_hud_list_game_features() {
     sync_global_feature_locked(kFeatHideNativeHud);
     out.reserve(kGameFeatureCount);
     for (int i = 0; i < kGameFeatureCount; ++i) {
-        out.push_back(build_feature_snapshot_locked(i));
+        if (game_feature_supported_locked(i)) out.push_back(build_feature_snapshot_locked(i));
     }
     return out;
 }
@@ -1449,7 +2698,7 @@ bool world_hud_get_game_feature(const std::string& id, GameFeatureSnapshot& out)
     const int idx = find_game_feature_index(id);
     if (idx < 0) return false;
     std::lock_guard<std::mutex> guard(g_world_mutex);
-    if (!g_layout.features_ready && !g_test_override_active) return false;
+    if (!game_feature_supported_locked(idx)) return false;
     if (kGameFeatureMeta[idx].is_global) sync_global_feature_locked(idx);
     out = build_feature_snapshot_locked(idx);
     return true;
@@ -1459,7 +2708,7 @@ bool world_hud_set_game_feature_override(const std::wstring& mod_id, const std::
     const int idx = find_game_feature_index(id);
     if (idx < 0) return false;
     std::lock_guard<std::mutex> guard(g_world_mutex);
-    if (!g_layout.features_ready && !g_test_override_active) return false;
+    if (!game_feature_supported_locked(idx)) return false;
     GameFeatureState& st = g_features[idx];
     auto& ov = st.overrides;
     ov.erase(std::remove_if(ov.begin(), ov.end(),
@@ -1482,18 +2731,15 @@ bool world_hud_set_game_feature_override(const std::wstring& mod_id, const std::
     return true;
 }
 
-bool world_hud_clear_game_feature_override(const std::wstring& mod_id, const std::string& id) {
-    const int idx = find_game_feature_index(id);
-    if (idx < 0) return false;
-    std::lock_guard<std::mutex> guard(g_world_mutex);
-    if (!g_layout.features_ready && !g_test_override_active) return false;
+static bool clear_game_feature_override_locked(const std::wstring& mod_id, int idx) {
+    if (!game_feature_supported_locked(idx)) return false;
     GameFeatureState& st = g_features[idx];
     auto& ov = st.overrides;
     const size_t before = ov.size();
     ov.erase(std::remove_if(ov.begin(), ov.end(),
                             [&mod_id](const auto& item) { return item.first == mod_id; }),
              ov.end());
-    const bool removed = (ov.size() != before);
+    if (ov.size() == before) return false;
     if (ov.empty() && st.has_saved_original) {
         st.pending_restore = true;
         if (kGameFeatureMeta[idx].is_global) {
@@ -1509,6 +2755,22 @@ bool world_hud_clear_game_feature_override(const std::wstring& mod_id, const std
         } else {
             st.live_value = ov.back().second;
         }
+    }
+    return true;
+}
+
+bool world_hud_clear_game_feature_override(const std::wstring& mod_id, const std::string& id) {
+    const int idx = find_game_feature_index(id);
+    if (idx < 0) return false;
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    return clear_game_feature_override_locked(mod_id, idx);
+}
+
+bool world_hud_clear_game_feature_overrides(const std::wstring& mod_id) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    bool removed = false;
+    for (int i = 0; i < kGameFeatureCount; ++i) {
+        if (clear_game_feature_override_locked(mod_id, i)) removed = true;
     }
     return removed;
 }
@@ -1643,6 +2905,7 @@ void world_hud_set_test_state(const WorldTimeSnapshot* time_snap,
     tl_live_sim_ptr = nullptr;
     g_world_time = time_snap ? *time_snap : WorldTimeSnapshot{};
     g_world_weather = weather_snap ? *weather_snap : WorldWeatherSnapshot{};
+    g_weather_ctrl = WeatherControlState{};
     g_camera = cam_snap ? *cam_snap : CameraSnapshot{};
     g_map_bounds = bounds_snap ? *bounds_snap : MapBoundsSnapshot{};
     g_site_map_open_latched.store(map_open, std::memory_order_release);
@@ -1729,6 +2992,13 @@ void world_hud_set_test_feature_defaults(bool weather_cycle, bool weather_precip
     }
 }
 
+void world_hud_set_test_env(const WorldEnvSnapshot* env_snap) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    g_test_override_active = true;
+    g_world_env = env_snap ? *env_snap : WorldEnvSnapshot{};
+    g_env_ctrl = EnvControlState{};
+}
+
 void world_hud_reset_test_state() {
     std::lock_guard<std::mutex> guard(g_world_mutex);
     g_test_override_active = false;
@@ -1737,6 +3007,9 @@ void world_hud_reset_test_state() {
     g_vehicle_sim_ptr = nullptr;
     g_world_time = WorldTimeSnapshot{};
     g_world_weather = WorldWeatherSnapshot{};
+    g_weather_ctrl = WeatherControlState{};
+    g_world_env = WorldEnvSnapshot{};
+    g_env_ctrl = EnvControlState{};
     g_camera = CameraSnapshot{};
     g_map_bounds = MapBoundsSnapshot{};
     g_map_current = MapCurrentSnapshot{};

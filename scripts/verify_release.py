@@ -64,6 +64,15 @@ REQUIRED_ENTRIES_BY_PROFILE = {
         "sdk/examples/lua_world_map_hud/mod.toml",
         "sdk/examples/lua_world_map_hud/scripts/init.lua",
         "sdk/examples/lua_world_map_hud/README.md",
+        "sdk/examples/lua_realistic_vehicle_hud/mod.toml",
+        "sdk/examples/lua_realistic_vehicle_hud/scripts/init.lua",
+        "sdk/examples/lua_realistic_vehicle_hud/README.md",
+        "sdk/examples/lua_drive_range/mod.toml",
+        "sdk/examples/lua_drive_range/scripts/init.lua",
+        "sdk/examples/lua_drive_range/README.md",
+        "sdk/examples/lua_vehicle_lifecycle/mod.toml",
+        "sdk/examples/lua_vehicle_lifecycle/scripts/init.lua",
+        "sdk/examples/lua_vehicle_lifecycle/README.md",
     },
 }
 

@@ -75,6 +75,8 @@ std::atomic<bool> g_map_api_active{false};
 std::atomic<bool> g_native_hud_api_active{false};
 std::atomic<bool> g_vehicle_api_active{false};
 std::atomic<bool> g_game_features_active{false};
+std::atomic<bool> g_weather_control_active{false};
+std::atomic<bool> g_env_control_active{false};
 std::atomic<bool> g_ui_cursor_mode{false};
 std::atomic<unsigned long long> g_mod_list_presses{0};
 int g_panel_tab = 0;

@@ -2,6 +2,8 @@
 
 These Lua APIs are available in Dynamic Overlay starting with `v0.8.8-dev1`. Check each capability with `dt.has()` before using it. A supported capability can still have no current simulation data, such as at the main menu.
 
+On full Steam build `27140130`, snapshots include map identity, map bounds, terrain height, simulation time and camera. Map rendering integration covers the minimap. The native HUD slots reported by `dt.hud.list()` are the minimap and vehicle panel. This build also supports live weather and sky control.
+
 ```lua
 if dt.has("camera_api") and dt.has("world_api") then
     dt.events.on_tick(function()
@@ -15,7 +17,9 @@ end
 | Capability | API | Result |
 | --- | --- | --- |
 | `world_api` | `dt.world.time()` | `{ tick, seconds, dt }` for the latest simulation snapshot, or `nil`. |
-| `world_api` | `dt.world.weather()` | `{ temp_c, rain_mm_h, snow_m_h, raining, snowing }`, or `nil`. |
+| `world_api` | `dt.world.weather()` | `{ temp_c, rain_mm_h, snow_m_h, raining, snowing, cycle, precipitation, overridden }`, or `nil`. |
+| `weather_control` | `dt.world.set_weather(opts)`, `dt.world.clear_weather()` | Temporarily overrides live session weather (`temp_c`, `rain_mm_h`, `snow_m_h`, `cycle`, `precipitation`) with safe clamping and automatic rollback on clear or mod unload. |
+| `env_control` | `dt.world.env()`, `dt.world.set_env(opts)`, `dt.world.clear_env()` | Reads and temporarily overrides live sky/sun/cloud/night settings (`sun_hour`, `sun_azimuth_deg`, `sun_latitude_deg`, `day_minutes`, `cloud_coverage`, `cloud_height`, `cloud_shadow`, `night_stars`, `night_cycle_minutes`) on the active `Look` state with automatic rollback. |
 | `world_api` | `dt.world.height_at(x, z)` | Elevation in meters during a gameplay tick callback. The game terrain fallback applies outside the active heightmap. Returns `nil` outside the tick. Cache the value if a frame callback or panel needs it. |
 | `camera_api` | `dt.camera.get()` | `{ pos, dir, fov, yaw, pitch, roll, near, mode }`, or `nil`. Vectors use `x`, `y`, `z`. FOV is in degrees, orientation angles are in radians. |
 | `map_api` | `dt.map.bounds()` | `{ min_x, min_z, max_x, max_z, size_x, size_z, cell_size }` in meters, or `nil`. |
@@ -39,6 +43,8 @@ Each listener receives a fresh deep copy of `{ id, name, resource?, bounds?, loa
 `dt.map.set_marker(id, { x = ..., z = ..., label = ..., color = ... })` adds or updates a marker owned by the calling mod. Coordinates are in world meters. Use 1–64 ASCII letters, digits, or characters from `_.:-` for `id`. The label and color are optional. `dt.map.remove_marker(id)` returns whether it removed a marker. `dt.map.clear_markers()` returns the number removed. The game projects markers onto the map and minimap views that the verified build supports.
 
 World time and weather use a verified simulation layout. On compatible builds with different executable hashes, terrain and camera probes can still activate independently. Camera mode can be `unknown` when its offset cannot be confirmed.
+
+An explicit `dt.game.set_feature_enabled` override takes precedence for the `weather_cycle` and `weather_precipitation` flags. Clearing it returns control to the active weather override, or to the original game setting when there is no weather override.
 
 ## Native game HUD
 

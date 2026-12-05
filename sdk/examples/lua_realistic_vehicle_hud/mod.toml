@@ -1,0 +1,8 @@
+[mod]
+id = "realistic-vehicle-hud"
+name = "Realistic Vehicle HUD"
+version = "0.2.0"
+author = "MasterKnack"
+description = "Vehicle instruments with live speed in KM/H or MPH and live engine RPM."
+enabled = true
+priority = 0

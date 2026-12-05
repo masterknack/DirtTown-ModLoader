@@ -21,6 +21,16 @@ const char* const kResourceOpenAobPattern =
     "49 89 F0 48 8D 54 24 70 48 89 C1 "
     "E8 ?? ?? ?? ??";
 
+// Resource open in the full Steam build 27140130. Keep in sync with pe_scan.py.
+const char* const kFullGameResourceOpenAobPattern =
+    "41 57 41 56 41 55 41 54 55 57 56 53 "
+    "48 81 EC 28 04 00 00 "
+    "48 8D BC 24 80 00 00 00 49 89 CC 48 8D 74 24 70 48 89 D3 "
+    "48 89 7C 24 70 C6 84 24 80 00 00 00 00 "
+    "48 C7 44 24 78 00 00 00 00 E8 ?? ?? ?? ?? "
+    "48 85 C0 74 ?? 49 8B 54 24 08 49 8B 0C 24 49 89 F0 "
+    "E8 ?? ?? ?? ?? 84 C0 74 ??";
+
 // Dear ImGui::Render() prologue (verified unique across dirttown.exe .text).
 const char* const kImGuiRenderAobPattern =
     "41 57 41 56 41 55 41 54 55 57 56 53 "
@@ -77,6 +87,19 @@ const char* const kSimStepCallsiteAobPattern =
     "48 89 84 24 78 06 00 00 "
     "C6 84 24 C6 05 00 00 01 "
     "C5 79 2F C8";
+
+// Full Steam build 27140130. The gameplay call is at +16 and its fixed-step constant at +82.
+const char* const kFullSimStepAobPattern =
+    "41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC 98 06 00 00 "
+    "C5 F8 11 B4 24 F0 05 00 00 C5 F8 11 BC 24 00 06 00 00 C5 78 11 84 24 10 06 00 00 "
+    "C5 78 11 8C 24 20 06 00 00 C5 78 11 94 24 30 06 00 00 C5 78 11 9C 24 40 06 00 00 "
+    "C5 78 11 A4 24 50 06 00 00 C5 78 11 AC 24 60 06 00 00 C5 78 11 B4 24 70 06 00 00 "
+    "C5 78 11 BC 24 80 06 00 00 48 8D 84 24 5F 05 00 00 48 89 CB 48 83 E0 E0 48 89 C6";
+const char* const kFullSimStepCallsiteAobPattern =
+    "E8 ?? ?? ?? ?? 4C 89 F1 48 89 84 24 B0 0A 00 00 E8 ?? ?? ?? ?? "
+    "E8 ?? ?? ?? ?? 48 2B 84 24 B0 0A 00 00 78 ?? C4 E1 AB 2A C0 "
+    "C4 C2 A1 AB 86 A0 65 01 00 C5 FB 58 84 24 60 20 00 00 C5 FB 11 84 24 60 20 00 00 "
+    "E8 ?? ?? ?? ?? C5 FB 10 8C 24 00 1E 00 00 C5 AA 5A 05 ?? ?? ?? ??";
 
 // Single binding-slot evaluator float(const BindingSlot*, const InputSnapshot*, u8, u8, u32) (verified unique).
 const char* const kInputEvalSlotAobPattern =
@@ -157,6 +180,11 @@ const char* const kMouseFocusGateAobPattern =
     "83 E0 01 "
     "E9 ?? ?? ?? ??";
 
+const char* const kFullMouseFocusGateAobPattern =
+    "48 8B 8C 24 F8 F5 04 00 E8 ?? ?? ?? ?? 48 C1 E8 09 48 89 C3 83 E3 01 E9 ?? ?? ?? ??";
+const char* const kFullMouseGrabGateAobPattern =
+    "3A 9C 24 A0 00 00 00 74 ?? 48 8B 8C 24 F8 F5 04 00 0F B6 D3 E8 ?? ?? ?? ?? 88 9C 24 A0 00 00 00";
+
 // Main gameplay loop [camera] dump block (verified unique across dirttown.exe .text).
 // Offsets: +4 disp32 = Sim* yaw offset (0x19EE0); +37 disp32 = Sim* pitch offset (0x19EE4).
 const char* const kCameraDumpAobPattern =
@@ -166,6 +194,10 @@ const char* const kCameraDumpAobPattern =
     "C5 78 11 D0 "
     "E8 ?? ?? ?? ?? "
     "C5 7A 10 AB ?? ?? ?? ??";
+
+// Full gameplay camera dump starts by reading yaw, pitch and mode from Sim.
+const char* const kFullCameraDumpAobPattern =
+    "C4 41 7A 10 AE C0 43 03 00 48 8D 8C 24 30 09 00 00 C4 41 7A 10 A6 C4 43 03 00 C5 78 11 E9 C5 78 11 E2 E8 ?? ?? ?? ?? 41 8B 86 E0 3E 03 00";
 
 // Pure read-only terrain heightmap query float(const Sim*, float x, float z) (verified unique).
 // Offsets: +4 cell_size, +28 grid_oz, +47 grid_ox, +60 grid_nx (all disp32 on Sim*).
@@ -182,6 +214,14 @@ const char* const kHeightAtGridAobPattern =
     "41 39 C0 7E";
 
 // Native HUD window renderers (each verified unique across dirttown.exe .text).
+const char* const kFullHudMinimapAobPattern =
+    "41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC 58 02 00 00 C5 F8 11 B4 24 B0 01 00 00 C5 F8 11 BC 24 C0 01 00 00 "
+    "C5 78 11 84 24 D0 01 00 00 C5 78 11 8C 24 E0 01 00 00 C5 78 11 94 24 F0 01 00 00 "
+    "C5 78 11 9C 24 00 02 00 00 C5 78 11 A4 24 10 02 00 00 C5 78 11 AC 24 20 02 00 00 "
+    "C5 78 11 B4 24 30 02 00 00 C5 78 11 BC 24 40 02 00 00 C5 C0 57 FF 48 89 CE 44 89 CD 49 89 D5 4C 89 C3";
+const char* const kFullHudSeatAobPattern =
+    "41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC B8 06 00 00 C5 F8 11 B4 24 40 06 00 00 C5 F8 11 BC 24 50 06 00 00";
+
 const char* const kHudMinimapAobPattern =
     "41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC D8 01 00 00 "
     "C5 F8 11 B4 24 ?? ?? ?? ?? C5 F8 11 BC 24 ?? ?? ?? ?? "
@@ -241,6 +281,11 @@ const char* const kImGuiImageAobPattern =
 
 const char* const kImGuiAddImageAobPattern =
     "41 56 41 55 41 54 55 57 56 53 48 83 EC 40 8B B4 24";
+
+// Per-frame Look* / Sim* sync helper (0x00475350, verified unique across dirttown.exe .text).
+const char* const kLookSyncAobPattern =
+    "41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC 98 04 00 00 "
+    "C5 F8 11 B4 24 ?? ?? ?? ?? 48 89 CB 4C";
 
 namespace {
 

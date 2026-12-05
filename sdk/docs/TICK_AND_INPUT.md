@@ -40,6 +40,8 @@ end)
 
 All `dt.input.*` functions query Dirt Town's live binding table (`bindings.toml`, `key_layouts.toml`, and `pad_layouts.toml`), automatically respecting custom player rebinds and controller layouts across keyboard, mouse, gamepad, and sticks.
 
+ModLoader 0.8.9 uses the native action table for full Steam build `27140130`. The table contains 102 actions, including `player.use` for context-sensitive interactions. The full-build sampler reads held inputs and the native gameplay action-event matches so brief trigger presses can reach Lua between input polls. Game updates can change action names and binary layouts. Mods should check `dt.has("input_api")` at startup.
+
 | Function | Return | Description |
 | :--- | :--- | :--- |
 | `dt.input.is_down(action)` | `boolean` | `true` while the named action is held (or its axis deflection is $\ge 0.5$). |
@@ -50,7 +52,7 @@ All `dt.input.*` functions query Dirt Town's live binding table (`bindings.toml`
 ### Edge Semantics (`on_tick` vs `on_frame`)
 
 - Inside **`dt.events.on_tick`**, `dt.input.just_pressed(action)` reads a **latched per-tick edge** that clears once consumed by a simulation step:
-  - At high FPS (e.g. 120 FPS, 2 visual frames per 1 sim tick), a brief tap is **never missed** by `on_tick`.
+  - At high FPS (e.g. 120 FPS, 2 visual frames per 1 sim tick), a press observed between ticks stays latched until the next tick.
   - At low FPS (e.g. 30 FPS, 2 sim ticks per 1 visual frame), a single press fires on **only the first tick** and never double-triggers.
 - Inside **`dt.events.on_frame`** or **`dt.ui.panel`**, `dt.input.just_pressed(action)` reports the **per-frame rising edge**.
 
@@ -64,7 +66,7 @@ All `dt.input.*` functions query Dirt Town's live binding table (`bindings.toml`
 
 ## Common Action Names
 
-Action names match Dirt Town's native `bindings.toml` / `key_layouts.toml` / `pad_layouts.toml` registry (84 total actions):
+Action names match the current build's native `bindings.toml` / `key_layouts.toml` / `pad_layouts.toml` registry. The examples include names from both supported builds:
 
 - **Machine travel**: `machines.drive`, `loader.drive`, `mounts.drive`, `machines.steer`, `machines.brake`, `machines.lean`, `machines.range`, `machines.range1`..`machines.range9`
 - **Hydraulics & implements**: `machines.lift`, `machines.curl`, `machines.slew`, `machines.outlet`, `machines.winch`, `machines.front_end`, `machines.attachment`, `machines.warning_light`, `loader.lift`, `loader.curl`, `excavator.slew`, `excavator.stick`, `excavator.curl`, `excavator.thumb`

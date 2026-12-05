@@ -1835,91 +1835,168 @@ std::vector<int> filtered_snapshot_rows(const LiveUiSnapshot& snapshot, int filt
     return rows;
 }
 
+namespace {
+
+template <size_t N>
+struct UiTarget {
+    uintptr_t rva;
+    unsigned char signature[N];
+};
+
+struct UiBuildProfile {
+    UiTarget<8> menu_button;
+    UiTarget<8> same_line;
+    UiTarget<8> settings_setup;
+    UiTarget<12> get_io;
+    UiTarget<10> set_next_pos;
+    UiTarget<10> set_next_size;
+    UiTarget<8> imgui_begin;
+    UiTarget<8> imgui_end;
+    UiTarget<8> begin_child;
+    UiTarget<8> end_child;
+    UiTarget<8> panel_frame_begin;
+    UiTarget<8> panel_frame_end;
+    UiTarget<8> panel_theme_kind;
+    UiTarget<8> panel_header;
+    UiTarget<8> close_button;
+    UiTarget<8> measure_text;
+    UiTarget<8> draw_text;
+    UiTarget<8> panel_footer;
+    UiTarget<8> get_draw_list;
+    UiTarget<8> get_font_size;
+    UiTarget<8> get_cursor;
+    UiTarget<8> set_cursor;
+    UiTarget<8> get_avail;
+    UiTarget<8> dummy;
+    UiTarget<8> add_rect_filled;
+    UiTarget<9> quit_branch;
+};
+
+constexpr UiBuildProfile kDemoUi{
+    .menu_button = {0x00CDAD80, {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54}},
+    .same_line = {0x0114E600, {0x48,0x8B,0x15,0xE1,0x9E,0xCB,0x00,0x48}},
+    .settings_setup = {0x00CB7A00, {0x56,0x53,0x48,0x83,0xEC,0x48,0xC5,0xF8}},
+    .get_io = {0x01145620, {0x48,0x8B,0x05,0xC1,0x2E,0xCC,0x00,0x48,0x83,0xC0,0x30,0xC3}},
+    .set_next_pos = {0x01149090, {0x48,0x8B,0x05,0x51,0xF4,0xCB,0x00,0x48,0x8B,0x09}},
+    .set_next_size = {0x011490D0, {0x48,0x8B,0x05,0x11,0xF4,0xCB,0x00,0x48,0x8B,0x09}},
+    .imgui_begin = {0x01170050, {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54}},
+    .imgui_end = {0x0117C970, {0x57,0x56,0x53,0x48,0x83,0xEC,0x30,0x48}},
+    .begin_child = {0x0117FB90, {0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83}},
+    .end_child = {0x0117CE00, {0x57,0x56,0x53,0x48,0x81,0xEC,0xA0,0x00}},
+    .panel_frame_begin = {0x00CD8CD0, {0x53,0x48,0x83,0xEC,0x20,0x83,0x05,0x18}},
+    .panel_frame_end = {0x00CDA600, {0x48,0x83,0xEC,0x28,0x80,0x39,0x00,0xC6}},
+    .panel_theme_kind = {0x00CD86C0, {0x8B,0x05,0x2E,0xF8,0xF0,0x00,0x85,0xC0}},
+    .panel_header = {0x00CB97D0, {0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57}},
+    .close_button = {0x00CDBB40, {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54}},
+    .measure_text = {0x00CB9640, {0x53,0x48,0x83,0xEC,0x50,0x48,0x89,0xD3}},
+    .draw_text = {0x00CB9730, {0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83}},
+    .panel_footer = {0x00CBA150, {0x56,0x53,0x48,0x81,0xEC,0xE8,0x00,0x00}},
+    .get_draw_list = {0x01149290, {0x48,0x8B,0x05,0x51,0xF2,0xCB,0x00,0x48}},
+    .get_font_size = {0x011492F0, {0x48,0x8B,0x05,0xF1,0xF1,0xCB,0x00,0xF3}},
+    .get_cursor = {0x0114E6D0, {0x48,0x8B,0x05,0x11,0x9E,0xCB,0x00,0x48}},
+    .set_cursor = {0x0114E6F0, {0x48,0x8B,0x05,0xF1,0x9D,0xCB,0x00,0x48}},
+    .get_avail = {0x0114F230, {0x48,0x8B,0x15,0xB1,0x92,0xCB,0x00,0x48}},
+    .dummy = {0x011DE9D0, {0x48,0x83,0xEC,0x38,0x48,0x8B,0x05,0x35}},
+    .add_rect_filled = {0x011A8720, {0x53,0x48,0x83,0xEC,0x30,0x48,0x89,0xCB}},
+    .quit_branch = {0x00C8CDB1, {0xE8,0xCA,0xDF,0x04,0x00,0x84,0xC0,0x74,0x0E}},
+};
+
+constexpr UiBuildProfile kFullUi27140130{
+    .menu_button = {0x01296150, {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54}},
+    .same_line = {0x0176E9C0, {0x48,0x8B,0x15,0x21,0x53,0xFB,0x00,0x48}},
+    .settings_setup = {0x01266500, {0x56,0x53,0x48,0x83,0xEC,0x48,0xC5,0xF8}},
+    .get_io = {0x017659E0, {0x48,0x8B,0x05,0x01,0xE3,0xFB,0x00,0x48,0x83,0xC0,0x30,0xC3}},
+    .set_next_pos = {0x01769450, {0x48,0x8B,0x05,0x91,0xA8,0xFB,0x00,0x48,0x8B,0x09}},
+    .set_next_size = {0x01769490, {0x48,0x8B,0x05,0x51,0xA8,0xFB,0x00,0x48,0x8B,0x09}},
+    .imgui_begin = {0x01790410, {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54}},
+    .imgui_end = {0x0179CD30, {0x57,0x56,0x53,0x48,0x83,0xEC,0x30,0x48}},
+    .begin_child = {0x0179FF50, {0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83}},
+    .end_child = {0x0179D1C0, {0x57,0x56,0x53,0x48,0x81,0xEC,0xA0,0x00}},
+    .panel_frame_begin = {0x012941B0, {0x53,0x48,0x83,0xEC,0x20,0x83,0x05,0x04}},
+    .panel_frame_end = {0x01295080, {0x48,0x83,0xEC,0x28,0x80,0x39,0x00,0xC6}},
+    .panel_theme_kind = {0x01292660, {0x8B,0x05,0x5A,0xE2,0x26,0x01,0x85,0xC0}},
+    .panel_header = {0x0126B890, {0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57}},
+    .close_button = {0x01296BA0, {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54}},
+    .measure_text = {0x0126B5F0, {0x53,0x48,0x83,0xEC,0x50,0x48,0x89,0xD3}},
+    .draw_text = {0x0126B6E0, {0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83}},
+    .panel_footer = {0x0126C210, {0x56,0x53,0x48,0x81,0xEC,0xE8,0x00,0x00}},
+    .get_draw_list = {0x01769650, {0x48,0x8B,0x05,0x91,0xA6,0xFB,0x00,0x48}},
+    .get_font_size = {0x017696B0, {0x48,0x8B,0x05,0x31,0xA6,0xFB,0x00,0xF3}},
+    .get_cursor = {0x0176EA90, {0x48,0x8B,0x05,0x51,0x52,0xFB,0x00,0x48}},
+    .set_cursor = {0x0176EAB0, {0x48,0x8B,0x05,0x31,0x52,0xFB,0x00,0x48}},
+    .get_avail = {0x0176F5F0, {0x48,0x8B,0x15,0xF1,0x46,0xFB,0x00,0x48}},
+    .dummy = {0x017FED90, {0x48,0x83,0xEC,0x38,0x48,0x8B,0x05,0x95}},
+    .add_rect_filled = {0x017C8AE0, {0x53,0x48,0x83,0xEC,0x30,0x48,0x89,0xCB}},
+    .quit_branch = {0x0121D94C, {0xE8,0xFF,0x87,0x07,0x00,0x84,0xC0,0x74,0x06}},
+};
+
+const UiBuildProfile* verified_ui_profile() {
+    if (g_game_executable_hash == kSupportedGameSha256) return &kDemoUi;
+    if (g_game_executable_hash == kFullGame27140130Sha256) return &kFullUi27140130;
+    return nullptr;
+}
+
+} // namespace
+
 bool resolve_core_imgui_api() {
     if (g_ui.resolved) return true;
-    if (g_game_executable_hash != kSupportedGameSha256) return false;
+    const auto* profile = verified_ui_profile();
     auto* base = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
-    if (!base) return false;
-
-    constexpr unsigned char sig_menu_button[] = {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54};
-    constexpr unsigned char sig_same_line[] = {0x48,0x8B,0x15,0xE1,0x9E,0xCB,0x00,0x48};
-    constexpr unsigned char sig_settings_setup[] = {0x56,0x53,0x48,0x83,0xEC,0x48,0xC5,0xF8};
-    constexpr unsigned char sig_get_io[] = {0x48,0x8B,0x05,0xC1,0x2E,0xCC,0x00,0x48,0x83,0xC0,0x30,0xC3};
-    constexpr unsigned char sig_set_next_pos[] = {0x48,0x8B,0x05,0x51,0xF4,0xCB,0x00,0x48,0x8B,0x09};
-    constexpr unsigned char sig_set_next_size[] = {0x48,0x8B,0x05,0x11,0xF4,0xCB,0x00,0x48,0x8B,0x09};
-    constexpr unsigned char sig_imgui_begin[] = {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54};
-    constexpr unsigned char sig_imgui_end[] = {0x57,0x56,0x53,0x48,0x83,0xEC,0x30,0x48};
-    constexpr unsigned char sig_begin_child[] = {0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83};
-    constexpr unsigned char sig_end_child[] = {0x57,0x56,0x53,0x48,0x81,0xEC,0xA0,0x00};
-    constexpr unsigned char sig_panel_frame_begin[] = {0x53,0x48,0x83,0xEC,0x20,0x83,0x05,0x18};
-    constexpr unsigned char sig_panel_frame_end[] = {0x48,0x83,0xEC,0x28,0x80,0x39,0x00,0xC6};
-    constexpr unsigned char sig_panel_theme_kind[] = {0x8B,0x05,0x2E,0xF8,0xF0,0x00,0x85,0xC0};
-    constexpr unsigned char sig_panel_header[] = {0x41,0x56,0x41,0x55,0x41,0x54,0x55,0x57};
-    constexpr unsigned char sig_close_button[] = {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54};
-    constexpr unsigned char sig_measure_text[] = {0x53,0x48,0x83,0xEC,0x50,0x48,0x89,0xD3};
-    constexpr unsigned char sig_draw_text[] = {0x41,0x54,0x55,0x57,0x56,0x53,0x48,0x83};
-    constexpr unsigned char sig_panel_footer[] = {0x56,0x53,0x48,0x81,0xEC,0xE8,0x00,0x00};
-    constexpr unsigned char sig_get_draw_list[] = {0x48,0x8B,0x05,0x51,0xF2,0xCB,0x00,0x48};
-    constexpr unsigned char sig_get_font_size[] = {0x48,0x8B,0x05,0xF1,0xF1,0xCB,0x00,0xF3};
-    constexpr unsigned char sig_get_cursor[] = {0x48,0x8B,0x05,0x11,0x9E,0xCB,0x00,0x48};
-    constexpr unsigned char sig_set_cursor[] = {0x48,0x8B,0x05,0xF1,0x9D,0xCB,0x00,0x48};
-    constexpr unsigned char sig_get_avail[] = {0x48,0x8B,0x15,0xB1,0x92,0xCB,0x00,0x48};
-    constexpr unsigned char sig_dummy[] = {0x48,0x83,0xEC,0x38,0x48,0x8B,0x05,0x35};
-    constexpr unsigned char sig_add_rect_filled[] = {0x53,0x48,0x83,0xEC,0x30,0x48,0x89,0xCB};
+    if (!profile || !base) return false;
 
     const bool signatures_ok =
-        verify_signature(base, 0x00CDAD80, sig_menu_button) &&
-        verify_signature(base, 0x0114E600, sig_same_line) &&
-        verify_signature(base, 0x00CB7A00, sig_settings_setup) &&
-        verify_signature(base, 0x01145620, sig_get_io) &&
-        verify_signature(base, 0x01149090, sig_set_next_pos) &&
-        verify_signature(base, 0x011490D0, sig_set_next_size) &&
-        verify_signature(base, 0x01170050, sig_imgui_begin) &&
-        verify_signature(base, 0x0117C970, sig_imgui_end) &&
-        verify_signature(base, 0x0117FB90, sig_begin_child) &&
-        verify_signature(base, 0x0117CE00, sig_end_child) &&
-        verify_signature(base, 0x00CD8CD0, sig_panel_frame_begin) &&
-        verify_signature(base, 0x00CDA600, sig_panel_frame_end) &&
-        verify_signature(base, 0x00CD86C0, sig_panel_theme_kind) &&
-        verify_signature(base, 0x00CB97D0, sig_panel_header) &&
-        verify_signature(base, 0x00CDBB40, sig_close_button) &&
-        verify_signature(base, 0x00CB9640, sig_measure_text) &&
-        verify_signature(base, 0x00CB9730, sig_draw_text) &&
-        verify_signature(base, 0x00CBA150, sig_panel_footer) &&
-        verify_signature(base, 0x01149290, sig_get_draw_list) &&
-        verify_signature(base, 0x011492F0, sig_get_font_size) &&
-        verify_signature(base, 0x0114E6D0, sig_get_cursor) &&
-        verify_signature(base, 0x0114E6F0, sig_set_cursor) &&
-        verify_signature(base, 0x0114F230, sig_get_avail) &&
-        verify_signature(base, 0x011DE9D0, sig_dummy) &&
-        verify_signature(base, 0x011A8720, sig_add_rect_filled);
+        verify_signature(base, profile->menu_button.rva, profile->menu_button.signature) &&
+        verify_signature(base, profile->same_line.rva, profile->same_line.signature) &&
+        verify_signature(base, profile->settings_setup.rva, profile->settings_setup.signature) &&
+        verify_signature(base, profile->get_io.rva, profile->get_io.signature) &&
+        verify_signature(base, profile->set_next_pos.rva, profile->set_next_pos.signature) &&
+        verify_signature(base, profile->set_next_size.rva, profile->set_next_size.signature) &&
+        verify_signature(base, profile->imgui_begin.rva, profile->imgui_begin.signature) &&
+        verify_signature(base, profile->imgui_end.rva, profile->imgui_end.signature) &&
+        verify_signature(base, profile->begin_child.rva, profile->begin_child.signature) &&
+        verify_signature(base, profile->end_child.rva, profile->end_child.signature) &&
+        verify_signature(base, profile->panel_frame_begin.rva, profile->panel_frame_begin.signature) &&
+        verify_signature(base, profile->panel_frame_end.rva, profile->panel_frame_end.signature) &&
+        verify_signature(base, profile->panel_theme_kind.rva, profile->panel_theme_kind.signature) &&
+        verify_signature(base, profile->panel_header.rva, profile->panel_header.signature) &&
+        verify_signature(base, profile->close_button.rva, profile->close_button.signature) &&
+        verify_signature(base, profile->measure_text.rva, profile->measure_text.signature) &&
+        verify_signature(base, profile->draw_text.rva, profile->draw_text.signature) &&
+        verify_signature(base, profile->panel_footer.rva, profile->panel_footer.signature) &&
+        verify_signature(base, profile->get_draw_list.rva, profile->get_draw_list.signature) &&
+        verify_signature(base, profile->get_font_size.rva, profile->get_font_size.signature) &&
+        verify_signature(base, profile->get_cursor.rva, profile->get_cursor.signature) &&
+        verify_signature(base, profile->set_cursor.rva, profile->set_cursor.signature) &&
+        verify_signature(base, profile->get_avail.rva, profile->get_avail.signature) &&
+        verify_signature(base, profile->dummy.rva, profile->dummy.signature) &&
+        verify_signature(base, profile->add_rect_filled.rva, profile->add_rect_filled.signature);
     if (!signatures_ok) return false;
 
-    g_ui.raw_menu_button = reinterpret_cast<MenuButton>(base + 0x00CDAD80);
-    g_menu_same_line = reinterpret_cast<MenuSameLine>(base + 0x0114E600);
-    g_ui.settings_setup = reinterpret_cast<SettingsWindowSetup>(base + 0x00CB7A00);
-    g_ui.get_io = reinterpret_cast<ImGuiGetIOFn>(base + 0x01145620);
-    g_ui.set_next_window_pos = reinterpret_cast<ImGuiSetNextWindowPosFn>(base + 0x01149090);
-    g_ui.set_next_window_size = reinterpret_cast<ImGuiSetNextWindowSizeFn>(base + 0x011490D0);
-    g_ui.imgui_begin = reinterpret_cast<ImGuiBeginFn>(base + 0x01170050);
-    g_ui.imgui_end = reinterpret_cast<ImGuiEndFn>(base + 0x0117C970);
-    g_ui.begin_child = reinterpret_cast<ImGuiBeginChildFn>(base + 0x0117FB90);
-    g_ui.end_child = reinterpret_cast<ImGuiEndChildFn>(base + 0x0117CE00);
-    g_ui.panel_frame_begin = reinterpret_cast<PanelFrameBeginFn>(base + 0x00CD8CD0);
-    g_ui.panel_frame_end = reinterpret_cast<PanelFrameEndFn>(base + 0x00CDA600);
-    g_ui.panel_theme_kind = reinterpret_cast<PanelThemeKindFn>(base + 0x00CD86C0);
-    g_ui.panel_header = reinterpret_cast<PanelHeaderFn>(base + 0x00CB97D0);
-    g_ui.close_button = reinterpret_cast<CloseButtonFn>(base + 0x00CDBB40);
-    g_ui.measure_text = reinterpret_cast<MeasureStyledTextFn>(base + 0x00CB9640);
-    g_ui.draw_text = reinterpret_cast<DrawStyledTextFn>(base + 0x00CB9730);
-    g_ui.panel_footer = reinterpret_cast<PanelFooterFn>(base + 0x00CBA150);
-    g_ui.get_window_draw_list = reinterpret_cast<GetWindowDrawListFn>(base + 0x01149290);
-    g_ui.get_font_size = reinterpret_cast<GetFontSizeFn>(base + 0x011492F0);
-    g_ui.get_cursor_screen_pos = reinterpret_cast<GetCursorScreenPosFn>(base + 0x0114E6D0);
-    g_ui.set_cursor_screen_pos = reinterpret_cast<SetCursorScreenPosFn>(base + 0x0114E6F0);
-    g_ui.get_content_region_avail = reinterpret_cast<GetContentRegionAvailFn>(base + 0x0114F230);
-    g_ui.dummy = reinterpret_cast<ImGuiDummyFn>(base + 0x011DE9D0);
-    g_ui.add_rect_filled = reinterpret_cast<AddRectFilledFn>(base + 0x011A8720);
+    g_ui.raw_menu_button = reinterpret_cast<MenuButton>(base + profile->menu_button.rva);
+    g_menu_same_line = reinterpret_cast<MenuSameLine>(base + profile->same_line.rva);
+    g_ui.settings_setup = reinterpret_cast<SettingsWindowSetup>(base + profile->settings_setup.rva);
+    g_ui.get_io = reinterpret_cast<ImGuiGetIOFn>(base + profile->get_io.rva);
+    g_ui.set_next_window_pos = reinterpret_cast<ImGuiSetNextWindowPosFn>(base + profile->set_next_pos.rva);
+    g_ui.set_next_window_size = reinterpret_cast<ImGuiSetNextWindowSizeFn>(base + profile->set_next_size.rva);
+    g_ui.imgui_begin = reinterpret_cast<ImGuiBeginFn>(base + profile->imgui_begin.rva);
+    g_ui.imgui_end = reinterpret_cast<ImGuiEndFn>(base + profile->imgui_end.rva);
+    g_ui.begin_child = reinterpret_cast<ImGuiBeginChildFn>(base + profile->begin_child.rva);
+    g_ui.end_child = reinterpret_cast<ImGuiEndChildFn>(base + profile->end_child.rva);
+    g_ui.panel_frame_begin = reinterpret_cast<PanelFrameBeginFn>(base + profile->panel_frame_begin.rva);
+    g_ui.panel_frame_end = reinterpret_cast<PanelFrameEndFn>(base + profile->panel_frame_end.rva);
+    g_ui.panel_theme_kind = reinterpret_cast<PanelThemeKindFn>(base + profile->panel_theme_kind.rva);
+    g_ui.panel_header = reinterpret_cast<PanelHeaderFn>(base + profile->panel_header.rva);
+    g_ui.close_button = reinterpret_cast<CloseButtonFn>(base + profile->close_button.rva);
+    g_ui.measure_text = reinterpret_cast<MeasureStyledTextFn>(base + profile->measure_text.rva);
+    g_ui.draw_text = reinterpret_cast<DrawStyledTextFn>(base + profile->draw_text.rva);
+    g_ui.panel_footer = reinterpret_cast<PanelFooterFn>(base + profile->panel_footer.rva);
+    g_ui.get_window_draw_list = reinterpret_cast<GetWindowDrawListFn>(base + profile->get_draw_list.rva);
+    g_ui.get_font_size = reinterpret_cast<GetFontSizeFn>(base + profile->get_font_size.rva);
+    g_ui.get_cursor_screen_pos = reinterpret_cast<GetCursorScreenPosFn>(base + profile->get_cursor.rva);
+    g_ui.set_cursor_screen_pos = reinterpret_cast<SetCursorScreenPosFn>(base + profile->set_cursor.rva);
+    g_ui.get_content_region_avail = reinterpret_cast<GetContentRegionAvailFn>(base + profile->get_avail.rva);
+    g_ui.dummy = reinterpret_cast<ImGuiDummyFn>(base + profile->dummy.rva);
+    g_ui.add_rect_filled = reinterpret_cast<AddRectFilledFn>(base + profile->add_rect_filled.rva);
     g_ui.resolved = true;
     return true;
 }
@@ -1931,14 +2008,14 @@ bool install_native_menu() {
         return false;
     }
 
-    constexpr unsigned char sig_quit_branch[] = {0xE8,0xCA,0xDF,0x04,0x00,0x84,0xC0,0x74,0x0E};
-    if (!verify_signature(base, 0x00C8CDB1, sig_quit_branch)) {
+    const auto* profile = verified_ui_profile();
+    if (!profile || !verify_signature(base, profile->quit_branch.rva, profile->quit_branch.signature)) {
         log_line("WARN", "native menu disabled: quit-branch signature mismatch");
         return false;
     }
-    g_main_menu_quit_return = base + 0x00C8CDB1 + 5;
+    g_main_menu_quit_return = base + profile->quit_branch.rva + 5;
 
-    void* const button = base + 0x00CDAD80;
+    void* const button = base + profile->menu_button.rva;
     MH_STATUS status = MH_CreateHook(button, reinterpret_cast<void*>(&draw_menu_button),
                                      reinterpret_cast<void**>(&g_game_menu_button));
     if (status == MH_OK) {

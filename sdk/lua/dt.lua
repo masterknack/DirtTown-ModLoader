@@ -397,6 +397,39 @@ function dt_storage.save() end
 ---@field snow_m_h number
 ---@field raining boolean
 ---@field snowing boolean
+---@field cycle boolean Whether the automatic weather cycle is running
+---@field precipitation boolean Whether the current weather phase is wet/precipitating
+---@field overridden boolean Whether a mod currently overrides live weather
+
+---@class DtWeatherOptions
+---@field temp_c? number Air temperature in Celsius (clamped -50..60)
+---@field rain_mm_h? number Rain rate in mm/h (clamped 0..200)
+---@field snow_m_h? number Snowfall rate in m/h (clamped 0..5)
+---@field cycle? boolean Pause/resume automatic weather cycle (defaults to false when setting temp/rain/snow)
+---@field precipitation? boolean Precipitation phase flag (auto-derived from rain/snow if omitted)
+
+---@class DtWorldEnv
+---@field sun_hour number Sun time of day in hours (0..24)
+---@field sun_azimuth_deg number Sun azimuth angle in degrees (0..360)
+---@field sun_latitude_deg number Latitude angle in degrees (0..75)
+---@field day_minutes number Day cycle duration in minutes (0..120; 0 pauses sun movement)
+---@field cloud_coverage number Cloud coverage (0..1)
+---@field cloud_height number Cloud layer height in meters (50..2000)
+---@field cloud_shadow number Cloud shadow intensity (0..1)
+---@field night_stars number Star visibility intensity (0..0.5)
+---@field night_cycle_minutes number Night cycle duration in minutes (0..120)
+---@field overridden boolean Whether a mod currently overrides Look environment settings
+
+---@class DtWorldEnvOptions
+---@field sun_hour? number Sun time of day in hours (clamped 0..24)
+---@field sun_azimuth_deg? number Sun azimuth angle in degrees (clamped 0..360)
+---@field sun_latitude_deg? number Latitude angle in degrees (clamped 0..75)
+---@field day_minutes? number Day length in minutes (clamped 0..120; 0 freezes sun_hour)
+---@field cloud_coverage? number Cloud coverage (clamped 0..1)
+---@field cloud_height? number Cloud layer height in meters (clamped 50..2000)
+---@field cloud_shadow? number Cloud shadow intensity (clamped 0..1)
+---@field night_stars? number Star visibility intensity (clamped 0..0.5)
+---@field night_cycle_minutes? number Night cycle duration in minutes (clamped 0..120)
 
 ---@class DtWorldApi
 local dt_world = {}
@@ -411,6 +444,35 @@ function dt_world.height_at(x, z) end
 
 ---@return DtWeather?
 function dt_world.weather() end
+
+---Temporarily override live session weather (`temp_c`, `rain_mm_h`, `snow_m_h`, `cycle`, `precipitation`).
+---Passing `nil` restores this mod's weather override. Automatically restored on mod unload.
+---Requires capability `"weather_control"`.
+---@param opts DtWeatherOptions|nil
+---@return boolean ok
+---@return string? err
+function dt_world.set_weather(opts) end
+
+---Clear this mod's live weather override and restore prior engine weather values.
+---@return boolean removed
+function dt_world.clear_weather() end
+
+---Read live sky, sun, cloud, and night environment values from the active Look state.
+---Returns `nil` outside gameplay or when `"env_control"` is unavailable.
+---@return DtWorldEnv?
+function dt_world.env() end
+
+---Temporarily override live sky, sun, cloud, and night environment settings (e.g. `sun_hour`, `day_minutes`, `cloud_coverage`).
+---Passing `nil` restores this mod's environment override. Automatically restored on mod unload.
+---Requires capability `"env_control"`.
+---@param opts DtWorldEnvOptions|nil
+---@return boolean ok
+---@return string? err
+function dt_world.set_env(opts) end
+
+---Clear this mod's live environment override and restore prior Look values.
+---@return boolean removed
+function dt_world.clear_env() end
 
 ---@class DtCameraSnapshot
 ---@field pos DtVec3 Camera position in meters
@@ -520,6 +582,15 @@ function dt_hud.replace(name, draw) end
 ---@param name? DtNativeHudSlot Defaults to all slots owned by this mod
 function dt_hud.clear(name) end
 
+---@class DtVehiclePhysicsSnapshot
+---@field stock_engine_torque number Configured maximum torque in N*m
+---@field stock_engine_max_rpm number Configured RPM limit
+---@field idle_rpm number Configured idle speed in RPM
+---@field engine_torque number Torque supplied to the last wheel-drive step in N*m
+---@field engine_max_rpm number RPM limit supplied to the last wheel-drive step
+---@field gear_ratio_scale? number Effective multiplier for forward and reverse gear ratios
+---@field drive_force? number Longitudinal drive force requested by the solver before traction limits
+
 ---@class DtVehicleSnapshot
 ---@field id integer Session-stable vehicle ID (never a raw pointer)
 ---@field slot integer 1-based slot index in Sim.machines
@@ -531,9 +602,12 @@ function dt_hud.clear(name) end
 ---@field vel DtVec3 Linear velocity vector in m/s
 ---@field speed number Scalar speed in m/s
 ---@field speed_kmh number Scalar speed in km/h
+---@field rpm? number Live engine revolutions per minute for the active vehicle
+---@field rpm_max? number Configured engine maximum RPM for the active vehicle
 ---@field top_speed? number Configured max speed in m/s (available on the active driven vehicle)
 ---@field range? integer 1-based active gear/speed range index (available on the active driven vehicle)
 ---@field range_count? integer Total available speed ranges (available on the active driven vehicle)
+---@field physics? DtVehiclePhysicsSnapshot Active local native wheel-drive tuning and telemetry
 
 ---@class DtVehicleApi
 local dt_vehicle = {}
@@ -554,6 +628,50 @@ function dt_vehicle.get(id) end
 ---Return the number of live vehicles in the active world (`0` outside gameplay).
 ---@return integer
 function dt_vehicle.count() end
+
+---Request a local drive range or supported engine/transmission override for the active vehicle.
+---Pass nil to restore the game's setting. Changes apply on the next matching native step.
+---@param id integer
+---@param property "range"|"engine_torque"|"engine_max_rpm"|"gear_ratio_scale"
+---@param value? number Range is a 1-based integer.
+---@return boolean accepted
+---@return string? reason
+function dt_vehicle.set(id, property, value) end
+
+---Queue a vehicle delivery or terrain placement in the current local game.
+---@param class_name string Native drivable machine class
+---@param placement? "in_front"|{ x: number, z: number } Requires the vehicle_placement capability. Omit for delivery.
+---@return integer? request
+---@return string? reason
+function dt_vehicle.spawn(class_name, placement) end
+
+---Queue the return of a live vehicle spawned by this mod during the current map session.
+---@param id integer Scoped vehicle snapshot ID
+---@return integer? request
+---@return string? reason
+function dt_vehicle.remove(id) end
+
+---Read a request owned by this mod. The first read of a completed result consumes it.
+---@param request integer
+---@return "pending"|"done"|"failed"|nil status
+---@return integer|string|nil id_or_reason
+function dt_vehicle.result(request) end
+
+---@class DtEntitySnapshot : DtVehicleSnapshot
+---@field kind "player"|"station"|"machine" Category within the game's shared machine roster
+
+---@class DtEntityApi
+local dt_entity = {}
+
+---@return DtEntitySnapshot[]
+function dt_entity.list() end
+
+---@param id integer
+---@return DtEntitySnapshot?
+function dt_entity.get(id) end
+
+---@return integer
+function dt_entity.count() end
 
 ---@alias DtGameFeatureId "weather_cycle"|"weather_precipitation"|"open_edge_water"|"drive_right"|"hide_native_hud"
 
@@ -587,13 +705,13 @@ function dt_game.feature(id) end
 ---@return boolean applied
 function dt_game.set_feature_enabled(id, enabled, scope) end
 
----Clear this mod's override for `id` and restore prior state if no other mod overrides it.
----@param id DtGameFeatureId
+---Clear this mod's override for `id`, or all of this mod's feature overrides if omitted.
+---@param id? DtGameFeatureId
 ---@return boolean removed
 function dt_game.clear_feature(id) end
 
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.9-dev1")
+---@field api_version string ModLoader script API version (e.g. "0.8.9")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers
@@ -602,16 +720,17 @@ function dt_game.clear_feature(id) end
 ---@field time DtTimeApi Session and simulation elapsed clocks
 ---@field input DtInputApi Safe gameplay action/axis queries and standalone hotkeys
 ---@field ui DtUiApi Native in-game Dear ImGui panel, HUD, toast, and toolbar API
----@field world DtWorldApi Simulation time, terrain, and weather
+---@field world DtWorldApi Simulation time, terrain, live weather, and sky/sun/cloud environment
 ---@field camera DtCameraApi Camera pose and optics
 ---@field map DtMapApi Map and minimap state, active map identity, and markers
 ---@field hud DtNativeHudApi Native game HUD overrides
 ---@field vehicle DtVehicleApi Live vehicle/machine snapshots and active seat telemetry
+---@field entity DtEntityApi Read-only snapshots of the game's shared machine roster
 ---@field game DtGameApi Allowlisted reversible session feature toggles
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"vehicle_api"|"game_features"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"vehicle_api"|"vehicle_tuning"|"vehicle_lifecycle"|"entity_api"|"game_features"|"weather_control"|"env_control"|string
 ---@return boolean
 function dt.has(capability) end
 

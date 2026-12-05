@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 LOG = logging.getLogger('modloader')
-VERSION = '0.8.9-dev1'
+VERSION = '0.8.9'
 MOD_DIR = 'modloader'
 RUNTIME_DIR = '.runtime'
 CONFIG_FILE = 'config.toml'
@@ -35,6 +35,7 @@ REPORT_DIR = 'reports'
 REPORT_NAME = 'mod-report-latest.json'
 DEFAULT_RESTART_DELAY = 2.0
 SUPPORTED_HOOK_GAME_SHA256 = 'd8fddd701778b9c4e19ffeedc68243d49bac983c87e6900cc6d14f6997c0e898'
+FULL_GAME_27140130_SHA256 = '2c00bcf74f0c00ba3afa26fb5290cf8ffe9e77e64d12885ad0e3b2d5cff731ee'
 MOD_ID_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 _UNSET = object()
 

@@ -722,6 +722,16 @@ int main() {
     if (tick_sum.registered_tick_hooks != 2 || tick_sum.input_action_count != 3 ||
         tick_sum.runtime_errors != 3) return 109;
 
+    // The full build can continue sampling mouse/camera actions while paused.
+    // After pause detection, those samples must still appear muted to Lua.
+    for (unsigned int frame = 5; frame <= 8; ++frame) {
+        script_host_update_input_state({0, 1, 0}, {0.0f, 1.0f, 0.0f}, false);
+        script_host_dispatch_frame({0.06f, frame, 1920.0f, 1080.0f, false});
+    }
+    mock_ui.last_text.clear();
+    script_host_render_ui_panels(mock_bridge);
+    if (mock_ui.last_text != "ticks=6 t_edge=1 f_edge=1 axis=0.00 cap=true dt=0.0167") return 214;
+
     // Cursor mode API (v0.8.6-dev3): gated by g_cursor_hook_active, reset by set_visible(false).
     script_host_shutdown();
     g_cursor_hook_active.store(false, std::memory_order_release);
@@ -1432,7 +1442,12 @@ int main() {
         v1.dir_x = 0.0f; v1.dir_y = 0.0f; v1.dir_z = 1.0f; v1.yaw = 0.0f;
         v1.vel_x = 3.0f; v1.vel_y = 0.0f; v1.vel_z = 4.0f;
         v1.speed = 5.0f; v1.speed_kmh = 18.0f;
+        v1.rpm = 0.0f; v1.rpm_max = 2200.0f;
         v1.has_drive_info = true; v1.top_speed = 9.5f; v1.range = 2; v1.range_count = 3;
+        v1.has_physics = true; v1.has_gear_ratios = true;
+        v1.stock_engine_torque = 650.0f; v1.engine_torque = 780.0f;
+        v1.stock_engine_max_rpm = 2000.0f; v1.engine_max_rpm = 2200.0f;
+        v1.idle_rpm = 700.0f; v1.gear_ratio_scale = 1.125f; v1.drive_force = 100.0f;
 
         VehicleSnapshot v2{};
         v2.id = 2; v2.slot = 2; v2.name = "truck"; v2.active = false;
@@ -1443,6 +1458,7 @@ int main() {
         world_hud_set_test_feature_defaults(true, false, true, true, false);
         g_vehicle_api_active.store(true);
         g_game_features_active.store(true);
+        if (!world_hud_set_game_feature_override(L"other-mod", "open_edge_water", false)) return 199;
 
         const std::string v089_lua = R"LUA(
             assert(dt.has("vehicle_api") and dt.has("game_features"))
@@ -1452,10 +1468,35 @@ int main() {
             assert(list[2].id == 2 and list[2].name == "truck" and list[2].active == false)
             local act = dt.vehicle.active()
             assert(act ~= nil and act.id == 1 and act.speed == 5 and act.speed_kmh == 18)
+            assert(act.rpm == 0 and act.rpm_max == 2200)
+            assert(act.physics.stock_engine_torque == 650 and act.physics.engine_torque == 780)
+            assert(act.physics.stock_engine_max_rpm == 2000 and act.physics.engine_max_rpm == 2200)
+            assert(act.physics.idle_rpm == 700 and act.physics.gear_ratio_scale == 1.125)
+            assert(act.physics.drive_force == 100)
             assert(act.top_speed == 9.5 and act.range == 2 and act.range_count == 3)
             local got = dt.vehicle.get(2)
             assert(got ~= nil and got.name == "truck" and got.pos.x == -20)
+            assert(got.rpm == nil and got.rpm_max == nil and got.physics == nil)
             assert(dt.vehicle.get(999) == nil)
+            assert(not dt.has("vehicle_lifecycle") and not dt.has("entity_api"))
+            assert(dt.entity.count() == 0 and #dt.entity.list() == 0 and dt.entity.get(act.id) == nil)
+            local request, rejected = dt.vehicle.spawn("dirtbike")
+            assert(request == nil and rejected == "unsupported_build")
+            request, rejected = dt.vehicle.remove(act.id)
+            assert(request == nil and rejected == "unsupported_build")
+            assert(dt.vehicle.result(42) == nil)
+            assert(not pcall(dt.vehicle.remove, 0))
+            assert(not dt.has("vehicle_tuning"))
+            local accepted, reason = dt.vehicle.set(act.id, "range", 1)
+            assert(not accepted and reason == "unsupported_build")
+            assert(not pcall(dt.vehicle.set, act.id, "range", 0))
+            assert(not pcall(dt.vehicle.set, act.id, "range\0x", 1))
+            assert(not pcall(dt.vehicle.set, act.id, "top_speed", 100))
+            assert(not dt.has("vehicle_physics"))
+            accepted, reason = dt.vehicle.set(act.id, "engine_torque", 780)
+            assert(not accepted and reason == "unsupported_build")
+            assert(not pcall(dt.vehicle.set, act.id, "engine_max_rpm", math.huge))
+            assert(not pcall(dt.vehicle.set, act.id, "gear_ratio_scale", 0))
 
             local feats = dt.game.features()
             assert(#feats == 5)
@@ -1473,6 +1514,14 @@ int main() {
             wc = dt.game.feature("weather_cycle")
             assert(wc.enabled == true and wc.overridden == false)
 
+            assert(dt.game.set_feature_enabled("weather_cycle", false))
+            assert(dt.game.set_feature_enabled("weather_precipitation", true))
+            assert(dt.game.clear_feature())
+            assert(not dt.game.clear_feature())
+            assert(dt.game.feature("weather_cycle").enabled)
+            assert(not dt.game.feature("weather_precipitation").enabled)
+            assert(not dt.game.feature("open_edge_water").enabled and dt.game.feature("open_edge_water").overridden)
+
             -- Leave drive_right overridden to verify script_host_shutdown restores prior state.
             assert(dt.game.set_feature_enabled("drive_right", false))
             assert(dt.game.feature("drive_right").enabled == false)
@@ -1488,6 +1537,80 @@ int main() {
     world_hud_reset_test_state();
     g_vehicle_api_active.store(false);
     g_game_features_active.store(false);
+
+    // v0.8.9-dev2 regression: reversible live weather & Look* sky/environment control.
+    script_host_shutdown();
+    {
+        WorldWeatherSnapshot base_wx{};
+        base_wx.valid = true;
+        base_wx.temp_c = 14.0f;
+        base_wx.rain_mm_h = 0.0f;
+        base_wx.snow_m_h = 0.0f;
+        base_wx.cycle = true;
+        base_wx.precipitation = false;
+        world_hud_set_test_state(nullptr, &base_wx, nullptr, nullptr, false, false,
+                                 nullptr, 0, 0, 0, 0, 1.0f, 0.0f);
+
+        WorldEnvSnapshot base_env{};
+        base_env.valid = true;
+        base_env.sun_hour = 10.5f;
+        base_env.sun_azimuth_deg = 120.0f;
+        base_env.sun_latitude_deg = 45.0f;
+        base_env.day_minutes = 30.0f;
+        base_env.cloud_coverage = 0.25f;
+        base_env.cloud_height = 600.0f;
+        base_env.cloud_shadow = 0.4f;
+        base_env.night_stars = 0.2f;
+        base_env.night_cycle_minutes = 15.0f;
+        world_hud_set_test_env(&base_env);
+
+        g_weather_control_active.store(true);
+        g_env_control_active.store(true);
+
+        const std::string v089_dev2_lua = R"LUA(
+            assert(dt.has("weather_control") and dt.has("env_control"))
+            local w = dt.world.weather()
+            assert(w ~= nil and w.temp_c == 14 and w.cycle == true and w.overridden == false)
+
+            -- Invalid calls rejected cleanly
+            assert(not pcall(dt.world.set_weather, {}))
+            assert(not pcall(dt.world.set_weather, { temp_c = "hot" }))
+            assert(not pcall(dt.world.set_env, {}))
+            assert(not pcall(dt.world.set_env, { sun_hour = 0/0 }))
+
+            -- Set weather with clamping & auto-pause cycle + precipitation flag
+            assert(dt.world.set_weather({ temp_c = -120, rain_mm_h = 0, snow_m_h = 2.5 }))
+            w = dt.world.weather()
+            assert(w.temp_c == -50 and w.snow_m_h == 2.5 and w.snowing == true)
+            assert(w.cycle == false and w.precipitation == true and w.overridden == true)
+
+            assert(dt.world.clear_weather() == true)
+            w = dt.world.weather()
+            assert(w.temp_c == 14 and w.snow_m_h == 0 and w.cycle == true and w.overridden == false)
+
+            -- Set environment with clamping
+            local e = dt.world.env()
+            assert(e ~= nil and e.sun_hour == 10.5 and e.overridden == false)
+            assert(dt.world.set_env({ sun_hour = 21.5, day_minutes = 0, cloud_coverage = 1.5, night_stars = 0.9 }))
+            e = dt.world.env()
+            assert(e.sun_hour == 21.5 and e.day_minutes == 0 and e.cloud_coverage == 1.0 and e.night_stars == 0.5 and e.overridden == true)
+
+            -- Leave weather & env overridden to verify automatic rollback on script_host_shutdown.
+            assert(dt.world.set_weather({ rain_mm_h = 40, temp_c = 8 }))
+        )LUA";
+        if (!script_host_load_source(L"wx-env-test", L"WxEnvTest", L"WxEnvTest/scripts/init.lua", v089_dev2_lua, lua_err)) return 201;
+
+        script_host_shutdown();
+        WorldWeatherSnapshot wx_after{};
+        WorldEnvSnapshot env_after{};
+        if (!world_hud_get_weather(wx_after) || wx_after.overridden ||
+            wx_after.temp_c != 14.0f || wx_after.rain_mm_h != 0.0f || !wx_after.cycle) return 202;
+        if (!world_hud_get_env(env_after) || env_after.overridden ||
+            env_after.sun_hour != 10.5f || env_after.day_minutes != 30.0f || env_after.cloud_coverage != 0.25f) return 203;
+    }
+    world_hud_reset_test_state();
+    g_weather_control_active.store(false);
+    g_env_control_active.store(false);
 
     // Clean up test storage file & folder.
     script_host_shutdown();

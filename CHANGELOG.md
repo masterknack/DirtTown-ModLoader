@@ -4,9 +4,32 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
-- Added `v0.8.9-dev1` read-only vehicle inspection (`vehicle_api` capability): `dt.vehicle.list()`, `dt.vehicle.active()`, `dt.vehicle.get(id)`, and `dt.vehicle.count()` capturing live positions, headings, linear velocities, and active drive range/top-speed telemetry safely on the simulation thread without exposing raw engine pointers.
-- Added `v0.8.9-dev1` allowlisted, reversible session feature toggles (`game_features` capability): `dt.game.features()`, `dt.game.feature(id)`, `dt.game.set_feature_enabled(id, enabled [, "session"])`, and `dt.game.clear_feature(id)` for 5 verified mechanics (`weather_cycle`, `weather_precipitation`, `open_edge_water`, `drive_right`, `hide_native_hud`) with automatic original-state rollback on clear or mod unload.
-- Added `sdk/docs/VEHICLES_AND_FEATURES.md` and updated `sdk/lua/dt.lua` stubs.
+## [0.8.9] - 2026-12-05
+
+- Added full Steam build `27140130` support for Dynamic Overlay, ZIP and Lua mods, the native MODS panel, simulation ticks, cursor mode, terrain, camera, map identity, minimap markers, and the native minimap and vehicle HUD slots.
+- Added live vehicle snapshots and active-vehicle speed and RPM. Supported full-build vehicles also expose configured maximum speed and drive range. `dt.vehicle.active()` returns `nil` on foot and vehicle IDs expire on map unload.
+- Added reversible full-build local drive range selection with `dt.vehicle.set(id, "range", value)` and a Drive Range SDK example. The override expires on seat or map change.
+- Added local live engine torque, RPM limit, and gear-ratio tuning for supported wheel-driven vehicles on Steam build `27140130`. The Drive Range example displays settings consumed by the physics step and can restore the configured values.
+- Connected short native gameplay action events to the full-build `dt.input` sampler so trigger presses are available to frame and tick callbacks.
+- Added allowlisted `dt.game` feature toggles and bulk clearing for the calling mod. On the full build, supported toggles include native HUD visibility, weather cycle, and precipitation.
+- Added reversible weather and sky control through `dt.world.set_weather`, `dt.world.set_env`, and their corresponding clear functions. Weather overrides respect other active feature overrides.
+- Added the speedometer and tachometer SDK example, with temporary native HUD replacement while driving. The map marker example uses the active vehicle position while seated.
+- Fixed session tracking for opt-in Sentry Release Health reporting.
+
+- Restored Lua game-action sampling (`input_api`) on full Steam build `27140130` using its native action and binding layouts.
+- Added native local vehicle delivery, terrain placement and return (`dt.vehicle.spawn`, `remove`, and `result`) and read-only machine roster snapshots (`dt.entity.list`, `get`, and `count`) on full Steam build `27140130`. Place vehicles ahead of the player or at map X/Z coordinates with `vehicle_placement`. The loader restricts returns to the mod's vehicles.
+
+## [0.8.9-dev7] - 2026-12-04
+
+- Enabled live weather telemetry and reversible session weather overrides on full Steam build `27140130`. The weather cycle and precipitation phase also appear in `dt.game.features()` on that build.
+- Enabled live sky, sun, cloud, and night controls on full Steam build `27140130` through `dt.world.env`, `dt.world.set_env`, and `dt.world.clear_env`.
+- Share the original weather flags across `dt.world.set_weather` and `dt.game.set_feature_enabled`, so clearing one override preserves the other.
+- Support `dt.game.clear_feature()` without an ID to clear the calling mod's feature overrides, including the API Tester's **Clear All Feature Overrides** action.
+
+## [0.8.9-dev6] - 2026-12-04
+
+- Added local drive range telemetry and reversible tuning on full Steam build `27140130` through `dt.vehicle.set(id, "range", value)` and the Drive Range SDK example.
+- Expire vehicle IDs on map unload and only assign new IDs during a process. Return `nil` from `dt.vehicle.active()` while the player is on foot.
 
 ## [0.8.8] - 2026-12-04
 

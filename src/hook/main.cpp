@@ -42,7 +42,7 @@ DWORD WINAPI hook_thread(void*) {
         if (g_resource_status_event) SetEvent(g_resource_status_event);
     }
     if (write_hook_ready(g_runtime_directory)) {
-        log_line("INFO", "ready (session=%s, pid=%lu, api=%s, menu=%s, frame_ui=%s, tick=%s, input=%s, cursor=%s, world=%s, camera=%s, map=%s, hud=%s, vehicle=%s, features=%s)",
+        log_line("INFO", "ready (session=%s, pid=%lu, api=%s, menu=%s, frame_ui=%s, tick=%s, input=%s, cursor=%s, world=%s, camera=%s, map=%s, hud=%s, vehicle=%s, features=%s, weather=%s, env=%s)",
                  g_session_id.c_str(), GetCurrentProcessId(), g_resource_api_state.c_str(),
                  g_native_menu_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE",
                  g_in_game_ui_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE",
@@ -54,7 +54,9 @@ DWORD WINAPI hook_thread(void*) {
                  g_map_api_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE",
                  g_native_hud_api_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE",
                  g_vehicle_api_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE",
-                 g_game_features_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE");
+                 g_game_features_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE",
+                 g_weather_control_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE",
+                 g_env_control_active.load(std::memory_order_acquire) ? "ACTIVE" : "INACTIVE");
     } else {
         log_line("WARN", "failed to write hook handshake (session=%s)", g_session_id.c_str());
     }

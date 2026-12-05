@@ -274,6 +274,8 @@ class TestSentryTelemetry(unittest.TestCase):
         self.assertEqual(len(error_envelopes), 2)
         disable_telemetry()
         self.assertFalse(is_telemetry_active())
+        session_envelopes = [e for e in sent if any(item.type == 'session' for item in e.items)]
+        self.assertGreaterEqual(len(session_envelopes), 1)
 
 
 class TestNativeOnboardingAndConsent(unittest.TestCase):

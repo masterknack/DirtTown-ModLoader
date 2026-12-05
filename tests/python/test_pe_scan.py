@@ -1,15 +1,21 @@
+import hashlib
 import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from loader.pe_scan import (
     CAMERA_DUMP_AOB,
+    FULL_GAME_RESOURCE_OPEN_AOB,
+    FULL_SIM_STEP_AOB,
+    FULL_SIM_STEP_CALLSITE_AOB,
     HEIGHT_AT_GRID_AOB,
     IMGUI_RENDER_AOB,
     INPUT_ACTIVE_CHECK_AOB,
     INPUT_EVAL_SLOT_AOB,
     INPUT_FRAME_CALLSITE_AOB,
+    LOOK_SYNC_AOB,
     MOUSE_FOCUS_GATE_AOB,
     MOUSE_GRAB_GATE_AOB,
     RESOURCE_OPEN_AOB,
@@ -111,6 +117,94 @@ class PeScanTests(unittest.TestCase):
             info = probe_game_executable(no_iat)
             self.assertFalse(info['overlay_supported'])
             self.assertFalse(info['has_iat_allocator'])
+
+    def test_full_game_requires_matching_hash_unique_signature_and_allocator(self):
+        sample = _materialize_pattern(FULL_GAME_RESOURCE_OPEN_AOB)
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'dirttown.exe'
+            for label, text, imports, known, expected in (
+                ('known', sample, ('malloc', 'free'), True, True),
+                ('unknown', sample, ('malloc', 'free'), False, False),
+                ('ambiguous', sample + sample, ('malloc', 'free'), True, False),
+                ('missing allocator', sample, ('malloc',), True, False),
+            ):
+                with self.subTest(label=label):
+                    image = _build_synthetic_pe64(text, imports)
+                    exe.write_bytes(image)
+                    if known:
+                        with patch('loader.pe_scan.FULL_GAME_27140130_SHA256', hashlib.sha256(image).hexdigest()):
+                            info = probe_game_executable(exe)
+                    else:
+                        info = probe_game_executable(exe)
+                    self.assertEqual(info['overlay_supported'], expected)
+                    self.assertEqual(info['native_menu_supported'], expected)
+                    self.assertEqual(info['resource_open_rva'], 0x1000 if expected else None)
+
+    def test_full_game_environment_probe_requires_tick_and_verified_look_signature(self):
+        resource = _materialize_pattern(FULL_GAME_RESOURCE_OPEN_AOB)
+        look = _materialize_pattern(LOOK_SYNC_AOB)
+        step = _materialize_pattern(FULL_SIM_STEP_AOB)
+        callsite = bytearray(_materialize_pattern(FULL_SIM_STEP_CALLSITE_AOB))
+        site_offset = len(resource) + len(step) + len(look)
+        struct.pack_into('<i', callsite, 17, len(resource) - (site_offset + 21))
+        struct.pack_into('<i', callsite, 86, len(callsite) - 90)
+        look_offset = len(resource) + len(step)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'dirttown.exe'
+            for label, suffix, look_rva, expected in (
+                ('verified', b'', 0x1000 + look_offset, True),
+                ('wrong RVA', b'', 0x1000 + look_offset + 1, False),
+                ('ambiguous', look, 0x1000 + look_offset, False),
+            ):
+                with self.subTest(label=label):
+                    image = _build_synthetic_pe64(resource + step + look + callsite + struct.pack('<f', 1 / 60) + suffix)
+                    exe.write_bytes(image)
+                    with patch('loader.pe_scan.FULL_GAME_27140130_SHA256', hashlib.sha256(image).hexdigest()), \
+                         patch('loader.pe_scan.FULL_LOOK_SYNC_RVA', look_rva):
+                        info = probe_game_executable(exe)
+                    self.assertTrue(info['tick_events_supported'])
+                    self.assertEqual(info['env_control_supported'], expected)
+
+    def test_full_game_input_requires_both_verified_calls(self):
+        resource = _materialize_pattern(FULL_GAME_RESOURCE_OPEN_AOB)
+        section_rva = 0x1000
+        axis_rva, wrapper_rva = 0x1040, 0x1060
+        wrapper_call_rva, gameplay_call_rva = 0x106E, 0x1090
+        event_rva, event_calls = 0x10A0, (0x10B0, 0x10C0)
+        desc_rva = 0x1200
+        text = bytearray(resource.ljust(0x2000, b'\x90'))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'dirttown.exe'
+            for gameplay_target, wrapper_target, event_target, expected in (
+                (wrapper_rva, axis_rva, event_rva, True),
+                (wrapper_rva, axis_rva, event_rva + 1, True),
+                (wrapper_rva + 1, axis_rva, event_rva, False),
+                (wrapper_rva, axis_rva + 1, event_rva, False),
+            ):
+                with self.subTest(gameplay_target=gameplay_target, wrapper_target=wrapper_target, event_target=event_target):
+                    for location, target in ((gameplay_call_rva, gameplay_target),
+                                             (wrapper_call_rva, wrapper_target),
+                                             (event_calls[0], event_rva), (event_calls[1], event_target)):
+                        struct.pack_into('<Bi', text, location - section_rva, 0xE8, target - location - 5)
+                    image = _build_synthetic_pe64(text)
+                    exe.write_bytes(image)
+                    with patch.multiple(
+                        'loader.pe_scan',
+                        FULL_GAME_27140130_SHA256=hashlib.sha256(image).hexdigest(),
+                        FULL_ACTION_PRESSED_RVA=wrapper_rva,
+                        FULL_ACTION_AXIS_RVA=axis_rva,
+                        FULL_ACTION_PRESSED_AXIS_CALL_RVA=wrapper_call_rva,
+                        FULL_GAMEPLAY_INPUT_CALL_RVA=gameplay_call_rva,
+                        FULL_ACTION_EVENT_RVA=event_rva,
+                        FULL_ACTION_EVENT_CALLS=event_calls,
+                        FULL_ACTION_TABLE_RVA=desc_rva,
+                    ):
+                        info = probe_game_executable(exe)
+                    self.assertEqual(info['input_api_supported'], expected)
+                    self.assertEqual(info['input_action_events_supported'], expected and event_target == event_rva)
+                    self.assertEqual(info['input_hook_rva'], axis_rva if expected else None)
 
     def test_probe_game_executable_detects_tick_and_input_aob_independently(self):
         res = _materialize_pattern(RESOURCE_OPEN_AOB, fill_byte=0x55)

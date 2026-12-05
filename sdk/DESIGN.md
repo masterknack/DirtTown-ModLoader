@@ -88,15 +88,12 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 - See the [API guide](docs/WORLD_MAP_HUD.md) and [example mod](examples/lua_world_map_hud/) for contracts and gameplay entry points.
 
 ### Phase 6 — v0.8.9: Vehicles & Jolt Physics SDK
-- **Planned capabilities**: `vehicle_api`; read-only `entity_api` only if a shared registry and lifecycle are verified.
-- **Reverse engineering targets**:
-  - Machine class registry (`0x00A3AC50`) and safe `spawn` pipeline (`0x00A77150`) with lifecycle validation and rollback.
-  - Safe read/write wrappers for active Jolt `VehicleController`, `Engine`, `Transmission`, speed, position, and attachments; confirm ownership, thread affinity, stale-handle behavior, and cleanup on despawn/map change.
-- **Planned simple Lua API**:
-  - `dt.vehicle.list()` — active machines (`{ id, class, pos, speed, ... }`)
-  - `dt.vehicle.active()` — player's current vehicle telemetry and safe runtime parameter tuning
-  - `dt.vehicle.get(id)`, `dt.vehicle.set(id, property, value)`, and `dt.vehicle.spawn(class_name, pos)` — only RE-confirmed operations, validated on the safe simulation thread point; no raw engine pointers in Lua.
-- Add `dt.game.features()/feature(id)/set_feature_enabled(id, enabled, scope)` only for an explicit allowlist of reversible game mechanics. Default to session scope and restore prior state on mod unload. Keep campaign/progression unlocks and achievements separate; do not expose arbitrary dispatcher commands.
+- **Vehicle inspection**: `dt.vehicle.list()`, `active()`, `get(id)`, and `count()` report the current machine snapshots and active-seat telemetry.
+- **Full Steam build `27140130`**: `dt.vehicle.set(id, "range", value)` changes the local drive range until the seat changes or the override clears. The native action sampler adds `input_api` support for this build.
+- **Machine lifecycle**: `dt.vehicle.spawn(class_name, placement?)` and `dt.vehicle.remove(id)` queue native placement and returns. Results are available through `dt.vehicle.result(request)`. Placement can use the native delivery point, a point 6 m ahead of the player, or an X/Z location on the active site. Return validation checks mod ownership, the current slot, and attachments. Delivery also checks the engine's selection for the class.
+- **Read-only shared roster**: `dt.entity.list()`, `get(id)`, and `count()` expose entities from the machine registry. Removal invalidates the entity ID and map unload clears the session roster.
+- **Reversible features**: `dt.game.features()`, `feature(id)`, and `set_feature_enabled(id, enabled, scope)` expose an allowlist of session-scoped game mechanics. Their original state is restored when overrides clear.
+- **Local engine and transmission tuning**: `dt.vehicle.set(id, property, value)` supports `engine_torque`, `engine_max_rpm` and `gear_ratio_scale` for active vehicles using the supported wheel-drive solver. That solver consumes per-step settings and supplies forces to Jolt. `dt.vehicle.active().physics` reports baseline and applied values.
 
 ### Phase 7 — v0.8.10: Additive Content Vertical Slice
 - Verify whether the game registries support adding a new entry. Ship one end-to-end addon content type only if a real extensible registry is confirmed; otherwise record the blocker and mark the capability deferred.
@@ -141,5 +138,12 @@ This document defines the progressive SDK architecture from **v0.8.4** through *
 | `map_api` | `v0.8.8-dev1` | Map/minimap state, bounds, and custom mod markers (`dt.map.*`) |
 | `native_hud_api` | `v0.8.8-dev1` | Hide, reposition, extend, or replace native game HUD elements (`dt.hud.*`) |
 | `toml_doc` | `v0.8.8-dev2` | Zero-copy native TOML patching (`dt.on_toml` / `ctx.toml`) outside the 8 MiB Lua VM heap |
-| `vehicle_api` | `v0.8.9-dev1` | Safe live vehicle/machine snapshots and active seat telemetry (`dt.vehicle.*`) |
+| `vehicle_api` | `v0.8.9-dev1` | Safe live vehicle snapshots and active seat telemetry (`dt.vehicle.*`). Dev5 adds live engine RPM and full-build drive range count and configured maximum speed. |
+| `vehicle_tuning` | `v0.8.9-dev6` | Reversible local drive range selection with `dt.vehicle.set` on full Steam build `27140130`. |
+| `vehicle_physics` | `v0.8.9` | Reversible local engine and gear-ratio tuning for supported wheel-driven vehicles on full Steam build `27140130`. |
+| `vehicle_lifecycle` | `v0.8.9` | Native delivery and return of mod-owned vehicles in local sessions on full Steam build `27140130`. |
+| `vehicle_placement` | `v0.8.9` | Native placement ahead of the player or at map coordinates, with exact-slot return on full Steam build `27140130`. |
+| `entity_api` | `v0.8.9` | Read-only machine roster with invalidating entity IDs on full Steam build `27140130`. |
 | `game_features` | `v0.8.9-dev1` | Allowlisted reversible session feature toggles (`dt.game.features / feature / set_feature_enabled / clear_feature`) |
+| `weather_control` | `v0.8.9-dev2` | Reversible live session weather control (`dt.world.set_weather`, `dt.world.clear_weather`). Supports the full Steam build `27140130` from dev7. |
+| `env_control` | `v0.8.9-dev2` | Reversible live sky/sun/cloud/night environment control (`dt.world.env`, `dt.world.set_env`, `dt.world.clear_env`). Supports the full Steam build `27140130` from dev7. |

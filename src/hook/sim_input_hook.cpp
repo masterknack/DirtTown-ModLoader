@@ -2,6 +2,7 @@
 #include "scanner.hpp"
 #include "script_host.hpp"
 
+#include <array>
 #include <cmath>
 
 namespace dt_hook {
@@ -11,6 +12,11 @@ namespace {
 using SimStepFn = void(__fastcall*)(void*);
 using InputEvalSlotFn = float(__fastcall*)(const void*, const void*, uint8_t, uint8_t, uint32_t);
 using InputActiveCheckFn = bool(__fastcall*)(const void*, uint8_t, const void*);
+using FullActionAxisFn = float(__fastcall*)(const void*, uint8_t, uint8_t, uint8_t, const void*);
+using FullActionEventFn = void*(__fastcall*)(void*, const void*, const void*, uint8_t);
+using FullInputEvalFn = float(__fastcall*)(const void*, const void*, uint8_t, uint8_t, const void*, uint8_t);
+using FullKeyboardContextFn = void(__fastcall*)(uint32_t*, const void*, uint8_t, const void*);
+using FullGamepadContextFn = uint32_t(__fastcall*)(const void*, uint8_t, const void*);
 using SdlGetWindowFlagsFn = uint64_t(__fastcall*)(void*);
 
 constexpr size_t kActionDescStride = 0x38;
@@ -18,11 +24,31 @@ constexpr size_t kBindingEntryStride = 0x78;
 constexpr size_t kDeviceBlockStride = 0x28;
 constexpr size_t kMaxSupportedActions = 256;
 constexpr float kActionPressThreshold = 0.5f;
+constexpr uintptr_t kFullActionPressedRva = 0x0000B310;
+constexpr uintptr_t kFullActionAxisRva = 0x000096E0;
+constexpr uintptr_t kFullActionPressedAxisCallRva = 0x0000B33E;
+constexpr uintptr_t kFullInputEvalRva = 0x00003AB0;
+constexpr uintptr_t kFullActionEventRva = 0x0000A3F0;
+constexpr std::array<uintptr_t, 2> kFullActionEventCalls{0x007A3227, 0x007A346B};
+constexpr uintptr_t kFullKeyboardContextRva = 0x00008D00;
+constexpr uintptr_t kFullGamepadContextRva = 0x000085E0;
+constexpr uintptr_t kFullGameplayInputCallRva = 0x007962BA;
+constexpr uintptr_t kFullGameplayStartRva = 0x00790490;
+constexpr uintptr_t kFullGameplayEndRva = 0x007A4FD9;
+constexpr uintptr_t kFullActionTableRva = 0x01AF72C0;
+constexpr size_t kFullActionCount = 102;
+constexpr size_t kFullActionDescStride = 0x48;
+constexpr size_t kFullBindingStride = 0x120;
+constexpr size_t kFullDeviceStride = 0x60;
+constexpr size_t kFullSlotStride = 0x18;
 
 struct ActionMeta {
     uint8_t kind = 0;   // 0 = trigger, 1 = hold, 2 = bipolar axis
     uint8_t flag1 = 0;  // ActionDesc + 0x2C
     uint8_t flag2 = 0;  // ActionDesc + 0x2D
+    uint8_t group = 0;  // Full-build ActionDesc + 0x2A
+    bool disabled = false;
+    bool dispatches_event = false;
 };
 
 SimStepFn g_original_sim_step = nullptr;
@@ -31,6 +57,13 @@ const float* g_sim_dt_ptr = nullptr;
 std::atomic<unsigned long long> g_gameplay_tick_counter{0};
 
 InputActiveCheckFn g_original_input_active = nullptr;
+FullActionAxisFn g_original_full_action_axis = nullptr;
+FullActionEventFn g_original_full_action_event = nullptr;
+thread_local std::array<uint8_t, kFullActionCount> tl_full_action_events{};
+FullInputEvalFn g_full_eval = nullptr;
+FullKeyboardContextFn g_full_keyboard_context = nullptr;
+FullGamepadContextFn g_full_gamepad_context = nullptr;
+uintptr_t g_full_input_base = 0;
 InputEvalSlotFn g_eval_binding_slot = nullptr;
 const void* g_input_frame_return = nullptr;
 std::vector<ActionMeta> g_action_meta;
@@ -63,12 +96,14 @@ bool is_game_foreground_window() {
 }
 
 void __fastcall sim_step_detour(void* sim) {
+    const bool gameplay_step = g_gameplay_sim_step_return &&
+        __builtin_return_address(0) == g_gameplay_sim_step_return;
+    if (gameplay_step) world_hud_begin_vehicle_physics(sim);
     if (g_original_sim_step) {
         g_original_sim_step(sim);
     }
-    if (!g_gameplay_sim_step_return || __builtin_return_address(0) != g_gameplay_sim_step_return) {
-        return;
-    }
+    if (!gameplay_step) return;
+    world_hud_end_vehicle_physics();
     thread_local bool in_tick_detour = false;
     if (in_tick_detour) return;
     in_tick_detour = true;
@@ -83,6 +118,7 @@ void __fastcall sim_step_detour(void* sim) {
         const unsigned long long tick_num =
             g_gameplay_tick_counter.fetch_add(1, std::memory_order_relaxed) + 1;
         world_hud_capture_sim_snapshot(sim, dt);
+        world_hud_process_vehicle_commands(sim);
         script_host_dispatch_tick(dt, tick_num);
     } catch (...) {
         // Keep the simulation loop resilient to any unexpected failure.
@@ -184,6 +220,165 @@ bool read_module_ascii_cstr(const uint8_t* base, size_t image_size, const char* 
     return true;
 }
 
+void* __fastcall full_action_event_detour(void* out, const void* bindings, const void* event, uint8_t scope) {
+    auto* result = g_original_full_action_event(out, bindings, event, scope);
+    const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - g_full_input_base;
+    if (!result || result != out || g_panel_open || !is_game_foreground_window() ||
+        std::none_of(kFullActionEventCalls.begin(), kFullActionEventCalls.end(),
+                     [caller](uintptr_t call) { return caller == call + 5; })) {
+        return result;
+    }
+    const auto* vec = static_cast<const int32_t* const*>(out);
+    const auto begin = reinterpret_cast<uintptr_t>(vec[0]);
+    const auto end = reinterpret_cast<uintptr_t>(vec[1]);
+    if (!begin || end < begin || end - begin > kFullActionCount * sizeof(int32_t) ||
+        (end - begin) % sizeof(int32_t)) return result;
+    for (size_t i = 0; i < (end - begin) / sizeof(int32_t); ++i) {
+        const auto action = static_cast<size_t>(vec[0][i]);
+        if (action < g_action_meta.size() && g_action_meta[action].dispatches_event &&
+            !g_action_meta[action].disabled && g_action_meta[action].kind == 0) {
+            tl_full_action_events[action] = 1u;
+        }
+    }
+    return result;
+}
+
+float __fastcall full_action_axis_detour(const void* bindings, uint8_t action_group, uint8_t device_index,
+                                         uint8_t scope, const void* snap) {
+    const float game_result = g_original_full_action_axis(bindings, action_group, device_index, scope, snap);
+    const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - g_full_input_base;
+    // Both aggregate wrappers are called exclusively from this build's gameplay loop.
+    constexpr std::array<uintptr_t, 6> aggregate_returns{0xB2C5, 0xB2E1, 0xB2FD, 0xB343, 0xB35F, 0xB37B};
+    const bool gameplay_call = (caller >= kFullGameplayStartRva && caller < kFullGameplayEndRva) ||
+        std::find(aggregate_returns.begin(), aggregate_returns.end(), caller) != aggregate_returns.end();
+    if (!gameplay_call || g_input_sampled_this_frame.exchange(true, std::memory_order_acq_rel)) return game_result;
+
+    try {
+        if (!bindings || !snap || scope > 6 || !is_game_foreground_window() ||
+            g_panel_open || ui_is_imgui_capturing_input()) {
+            tl_full_action_events.fill(0);
+            script_host_clear_input_state(true);
+            return game_result;
+        }
+        const auto* vec = static_cast<const uint8_t* const*>(bindings);
+        const auto begin = reinterpret_cast<uintptr_t>(vec[0]);
+        const auto end = reinterpret_cast<uintptr_t>(vec[1]);
+        if (!begin || end < begin || end - begin != kFullActionCount * kFullBindingStride) {
+            tl_full_action_events.fill(0);
+            script_host_clear_input_state(true);
+            return game_result;
+        }
+
+        // The native reader provides 17 dwords to each evaluator. The first is
+        // the gamepad modifier mask. The remaining 16 hold keyboard chords.
+        std::array<std::array<uint32_t, 17>, 3> device_context{};
+        const void* keyboard = nullptr;
+        const void* gamepad = nullptr;
+        const auto* snapshot_bytes = static_cast<const uint8_t*>(snap);
+        std::memcpy(&keyboard, snapshot_bytes, sizeof(keyboard));
+        std::memcpy(&gamepad, snapshot_bytes + 0x18, sizeof(gamepad));
+        if (keyboard) g_full_keyboard_context(device_context[0].data() + 1, bindings, scope, snap);
+        if (gamepad) device_context[1][0] = g_full_gamepad_context(bindings, scope, gamepad);
+
+        for (size_t i = 0; i < g_action_meta.size(); ++i) {
+            const auto& meta = g_action_meta[i];
+            float positive = 0.0f;
+            float negative = 0.0f;
+            if (!meta.disabled) {
+                const auto* entry = vec[0] + i * kFullBindingStride;
+                const bool motion_group = meta.kind == 2 && meta.group <= 18 &&
+                    ((0x60F06u >> meta.group) & 1u) != 0;
+                for (size_t device = 0; device < device_context.size(); ++device) {
+                    if ((device == 0 && !keyboard) || (device == 1 && !gamepad)) continue;
+                    const auto* block = entry + device * kFullDeviceStride;
+                    for (size_t slot = 0; slot < (meta.kind == 2 ? 4u : 2u); ++slot) {
+                        const float value = g_full_eval(block + slot * kFullSlotStride, snap,
+                            meta.flag1, meta.flag2, device_context[device].data(), motion_group);
+                        float& best = slot < 2 ? positive : negative;
+                        if (std::isfinite(value) && value > best) best = value;
+                    }
+                }
+            }
+            const bool pressed = tl_full_action_events[i] || std::max(positive, negative) >= kActionPressThreshold;
+            g_eval_down_buf[i] = pressed;
+            g_eval_axis_buf[i] = meta.kind == 2
+                ? std::clamp(positive - negative, -1.0f, 1.0f)
+                : static_cast<float>(pressed);
+        }
+        tl_full_action_events.fill(0);
+        script_host_update_input_state(g_eval_down_buf, g_eval_axis_buf, false);
+    } catch (...) {
+        tl_full_action_events.fill(0);
+        script_host_clear_input_state(true);
+    }
+    return game_result;
+}
+
+bool install_full_input_hook(const uint8_t* base, size_t image_size) {
+    uintptr_t wrapper_rva = 0;
+    uintptr_t target_rva = 0;
+    if (image_size < kFullActionTableRva + kFullActionCount * kFullActionDescStride ||
+        base[kFullGameplayInputCallRva] != 0xE8 ||
+        base[kFullActionPressedAxisCallRva] != 0xE8 ||
+        !decode_rip_relative_rva(base, image_size, kFullGameplayInputCallRva, 1, 5, wrapper_rva) ||
+        !decode_rip_relative_rva(base, image_size, kFullActionPressedAxisCallRva, 1, 5, target_rva) ||
+        wrapper_rva != kFullActionPressedRva || target_rva != kFullActionAxisRva) {
+        log_line("WARN", "input_api disabled: full-build gameplay input call mismatch");
+        return false;
+    }
+    std::vector<ActionMeta> meta;
+    std::vector<std::string> names;
+    meta.reserve(kFullActionCount);
+    names.reserve(kFullActionCount);
+    for (size_t i = 0; i < kFullActionCount; ++i) {
+        const uint8_t* desc = base + kFullActionTableRva + i * kFullActionDescStride;
+        const auto* name_ptr = *reinterpret_cast<const char* const*>(desc);
+        std::string name;
+        if (desc[0x08] > 2 || !read_module_ascii_cstr(base, image_size, name_ptr, name)) {
+            log_line("WARN", "input_api disabled: invalid full-build ActionDesc at index %zu", i);
+            return false;
+        }
+        meta.push_back({desc[0x08], desc[0x2C], desc[0x2D], desc[0x2A], desc[0x2F] != 0, desc[0x29] != 0});
+        names.push_back(std::move(name));
+    }
+    g_action_meta = std::move(meta);
+    g_eval_down_buf.assign(kFullActionCount, 0);
+    g_eval_axis_buf.assign(kFullActionCount, 0.0f);
+    script_host_register_input_actions(names);
+    g_full_input_base = reinterpret_cast<uintptr_t>(base);
+    g_full_eval = reinterpret_cast<FullInputEvalFn>(g_full_input_base + kFullInputEvalRva);
+    g_full_keyboard_context = reinterpret_cast<FullKeyboardContextFn>(g_full_input_base + kFullKeyboardContextRva);
+    g_full_gamepad_context = reinterpret_cast<FullGamepadContextFn>(g_full_input_base + kFullGamepadContextRva);
+    void* target = const_cast<uint8_t*>(base + target_rva);
+    MH_STATUS status = MH_CreateHook(target, reinterpret_cast<void*>(&full_action_axis_detour),
+                                      reinterpret_cast<void**>(&g_original_full_action_axis));
+    if (status == MH_OK) {
+        status = MH_EnableHook(target);
+        if (status != MH_OK) MH_RemoveHook(target);
+    }
+    if (status != MH_OK) {
+        log_line("WARN", "input_api full-build hook failed (%d)", static_cast<int>(status));
+        return false;
+    }
+    const bool events_verified = std::all_of(kFullActionEventCalls.begin(), kFullActionEventCalls.end(),
+        [&](uintptr_t call) {
+            uintptr_t rva = 0;
+            return base[call] == 0xE8 && decode_rip_relative_rva(base, image_size, call, 1, 5, rva) &&
+                rva == kFullActionEventRva;
+        });
+    void* event_target = const_cast<uint8_t*>(base + kFullActionEventRva);
+    bool events_active = false;
+    if (events_verified && MH_CreateHook(event_target, reinterpret_cast<void*>(&full_action_event_detour),
+            reinterpret_cast<void**>(&g_original_full_action_event)) == MH_OK) {
+        events_active = MH_EnableHook(event_target) == MH_OK;
+        if (!events_active) MH_RemoveHook(event_target);
+    }
+    g_input_api_active.store(true, std::memory_order_release);
+    log_line("INFO", "input_api active (full Steam build, actions=%zu, action_events=%s)", kFullActionCount,
+             events_active ? "ACTIVE" : "INACTIVE");
+    return true;
+}
+
 } // namespace
 
 bool install_tick_hook() {
@@ -194,15 +389,19 @@ bool install_tick_hook() {
     const auto* base = reinterpret_cast<const uint8_t*>(module);
 
     uintptr_t sim_step_rva = 0;
+    const bool full = g_game_executable_hash == kFullGame27140130Sha256;
+    const char* step_pattern = full ? kFullSimStepAobPattern : kSimStepAobPattern;
+    const char* callsite_pattern = full ? kFullSimStepCallsiteAobPattern : kSimStepCallsiteAobPattern;
+    const uintptr_t dt_offset = full ? 82 : 26;
     size_t step_matches = 0;
-    if (!scan_module_text_unique(module, kSimStepAobPattern, sim_step_rva, &step_matches)) {
+    if (!scan_module_text_unique(module, step_pattern, sim_step_rva, &step_matches)) {
         log_line("WARN", "tick_events disabled: Sim::step AOB matches=%zu", step_matches);
         return false;
     }
 
     uintptr_t callsite_rva = 0;
     size_t site_matches = 0;
-    if (!scan_module_text_unique(module, kSimStepCallsiteAobPattern, callsite_rva, &site_matches)) {
+    if (!scan_module_text_unique(module, callsite_pattern, callsite_rva, &site_matches)) {
         log_line("WARN", "tick_events disabled: Sim::step callsite AOB matches=%zu", site_matches);
         return false;
     }
@@ -217,7 +416,7 @@ bool install_tick_hook() {
     }
 
     uintptr_t dt_rva = 0;
-    if (!decode_rip_relative_rva(base, image_size, callsite_rva + 26, 4, 8, dt_rva) ||
+    if (!decode_rip_relative_rva(base, image_size, callsite_rva + dt_offset, 4, 8, dt_rva) ||
         dt_rva + sizeof(float) > image_size) {
         log_line("WARN", "tick_events disabled: could not decode g_sim_dt address");
         return false;
@@ -260,6 +459,9 @@ bool install_input_hook() {
     const size_t image_size = module_pe_image_size(module);
     if (image_size == 0) return false;
     const auto* base = reinterpret_cast<const uint8_t*>(module);
+    if (g_game_executable_hash == kFullGame27140130Sha256) {
+        return install_full_input_hook(base, image_size);
+    }
 
     uintptr_t eval_slot_rva = 0;
     size_t eval_matches = 0;
@@ -366,17 +568,20 @@ bool install_cursor_mode_hook() {
     const size_t image_size = module_pe_image_size(module);
     if (image_size == 0) return false;
     const auto* base = reinterpret_cast<const uint8_t*>(module);
+    const bool full = g_game_executable_hash == kFullGame27140130Sha256;
+    const auto* grab_pattern = full ? kFullMouseGrabGateAobPattern : kMouseGrabGateAobPattern;
+    const auto* focus_pattern = full ? kFullMouseFocusGateAobPattern : kMouseFocusGateAobPattern;
 
     uintptr_t grab_gate_rva = 0;
     size_t grab_matches = 0;
-    if (!scan_module_text_unique(module, kMouseGrabGateAobPattern, grab_gate_rva, &grab_matches)) {
+    if (!scan_module_text_unique(module, grab_pattern, grab_gate_rva, &grab_matches)) {
         log_line("WARN", "cursor mode disabled: mouse grab gate AOB matches=%zu", grab_matches);
         return false;
     }
 
     uintptr_t focus_gate_rva = 0;
     size_t focus_matches = 0;
-    if (!scan_module_text_unique(module, kMouseFocusGateAobPattern, focus_gate_rva, &focus_matches)) {
+    if (!scan_module_text_unique(module, focus_pattern, focus_gate_rva, &focus_matches)) {
         log_line("WARN", "cursor mode disabled: mouse focus gate AOB matches=%zu", focus_matches);
         return false;
     }
@@ -384,11 +589,13 @@ bool install_cursor_mode_hook() {
     uintptr_t grab_flags_rva = 0;
     uintptr_t focus_flags_rva = 0;
     uintptr_t focus_jmp_rva = 0;
-    if (!decode_rip_relative_rva(base, image_size, grab_gate_rva + 8, 1, 5, grab_flags_rva) ||
+    const bool grab_matches_flags = full ||
+        decode_rip_relative_rva(base, image_size, grab_gate_rva + 8, 1, 5, grab_flags_rva);
+    if (!grab_matches_flags ||
         !decode_rip_relative_rva(base, image_size, focus_gate_rva + 8, 1, 5, focus_flags_rva) ||
-        !decode_rip_relative_rva(base, image_size, focus_gate_rva + 20, 1, 5, focus_jmp_rva) ||
-        grab_flags_rva != focus_flags_rva ||
-        focus_jmp_rva != grab_gate_rva + 34) {
+        !decode_rip_relative_rva(base, image_size, focus_gate_rva + (full ? 23 : 20), 1, 5, focus_jmp_rva) ||
+        focus_flags_rva != (full ? 0x0135DDA0 : grab_flags_rva) ||
+        focus_jmp_rva != grab_gate_rva + (full ? 0 : 34)) {
         log_line("WARN", "cursor mode disabled: mouse gate cross-check failed");
         return false;
     }
@@ -420,6 +627,7 @@ void sim_input_on_frame_begin(bool in_menu) {
     // Only clear when no gameplay sample occurred this frame (main menu / pause) or MODS panel is open.
     // Avoid clearing after a valid gameplay sample on mid-frame ImGui focus transitions.
     if (in_menu || !sampled || g_panel_open) {
+        tl_full_action_events.fill(0);
         script_host_clear_input_state(true);
     }
 }

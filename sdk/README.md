@@ -14,7 +14,7 @@ Guides, starter templates, LuaLS type definitions, examples, and architecture re
   Read [`docs/TICK_AND_INPUT.md`](docs/TICK_AND_INPUT.md).
 - **Trying the `v0.8.8` world, camera, map, or native HUD APIs?**
   Read [`docs/WORLD_MAP_HUD.md`](docs/WORLD_MAP_HUD.md).
-- **Trying the `v0.8.9-dev1` vehicles & reversible game features APIs?**
+- **Want vehicle telemetry, live drivetrain tuning, or reversible game features?**
   Read [`docs/VEHICLES_AND_FEATURES.md`](docs/VEHICLES_AND_FEATURES.md).
 - **Curious about upcoming SDK APIs (`v0.9.0`)?**
   Read [`DESIGN.md`](DESIGN.md).
@@ -26,8 +26,10 @@ Each release ships two SDK archives:
 - **`DirtTown-ModLoader-SDK-vX.Y.Z.zip`** — guides (`sdk/docs/`), architecture spec (`DESIGN.md`), LuaLS stubs (`sdk/lua/`), and starter templates (`sdk/templates/`), without example mod folders.
 - **`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`** — full SDK including runnable example mods under `sdk/examples/`.
 
-## What is Available in `v0.8.7`
+## What is Available in `v0.8.9`
 
+- **Current map, environment, and native HUD**: read the map identity, place minimap markers, or change supported native HUD slots with [World, Map & HUD](docs/WORLD_MAP_HUD.md).
+- **Vehicle telemetry, delivery, and entity snapshots**: read active-vehicle speed and RPM, select a drive range, tune the supported wheel drivetrain, or use the game's vehicle delivery and return flow. See [Vehicles & Reversible Game Features](docs/VEHICLES_AND_FEATURES.md).
 - **Resource overrides & direct `.zip` mods**: replace any file inside `data.pack` (TOML configs, meshes, textures, audio) by placing it at the matching path under `mods/<ModName>/`, or drop `mods/<ModName>.zip` straight into `mods/` without unpacking (preflight TOML validation catches syntax/type issues and typos before launch).
 - **Sandboxed Lua 5.4 resource patching (`v0.8.4+`)**: place scripts under `mods/<ModName>/scripts/*.lua` to patch TOML and text resources dynamically without replacing whole files:
   - `dt.on_resource(pattern, fn)` — exact path (`"machines/truck.toml"`) or wildcard (`"machines/*.toml"`).
@@ -44,7 +46,7 @@ Each release ships two SDK archives:
   - `dt.events.on / off / emit / state` — lifecycle events (`loading_enter`, `loading_exit`, `menu_enter`, `game_enter`, `pause_enter`, `pause_exit`, `state_change`, `focus_lost`, `focus_gained`), custom cross-mod messaging (`dt.events.emit`), and handle-based unsubscription across hooks/timers/hotkeys.
   - `dt.storage.get / set / delete / clear / save` — sandboxed per-mod JSON persistence under `modloader/mod-data/<mod_id>.json`.
   - `dt.events.after / every` & `dt.time.now / sim` — real-time and simulation-time timers and clocks.
-  - `dt.input.is_down / just_pressed / axis / is_captured` + standalone `dt.input.on_hotkey / off_hotkey` for background mods without UI.
+  - `dt.input.is_down / just_pressed / axis / is_captured` + standalone `dt.input.on_hotkey / off_hotkey` for background mods without UI. Game-action queries require `dt.has("input_api")`.
 - **IDE autocomplete**: add [`lua/dt.lua`](lua/dt.lua) to your Lua Language Server workspace library.
 - **ZIP packaging**: distribute `<ModName>/mod.toml` + overrides and/or `scripts/*.lua` in a ZIP; players can either drop the ZIP directly into `mods/` or install it with `modloader_dt.exe --install-mod <file>.zip`.
 
@@ -63,6 +65,9 @@ Each release ships two SDK archives:
 - [`examples/lua_ui_panel/`](examples/lua_ui_panel/) — live FPS telemetry HUD & interactive native UI panel example *(in `SDK-Examples` ZIP)*.
 - [`examples/lua_tick_input/`](examples/lua_tick_input/) — fixed-step simulation tick & live input monitor HUD example *(in `SDK-Examples` ZIP)*.
 - [`examples/lua_world_map_hud/`](examples/lua_world_map_hud/) — world data, map markers, and native vehicle HUD example *(in `SDK-Examples` ZIP)*.
+- [`examples/lua_realistic_vehicle_hud/`](examples/lua_realistic_vehicle_hud/) — speedometer and tachometer *(in `SDK-Examples` ZIP)*.
+- [`examples/lua_drive_range/`](examples/lua_drive_range/) — local drive range selector and engine/transmission tuning panel for the full Steam build *(in `SDK-Examples` ZIP)*.
+- [`examples/lua_vehicle_lifecycle/`](examples/lua_vehicle_lifecycle/) — native vehicle delivery, terrain placement, return, and entity snapshots *(in `SDK-Examples` ZIP)*.
 
 ---
 

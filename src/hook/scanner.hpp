@@ -43,18 +43,26 @@ size_t module_pe_image_size(HMODULE module);
 
 // Shared AOB patterns verified on Dirt Town Demo x64.
 extern const char* const kResourceOpenAobPattern;
+extern const char* const kFullGameResourceOpenAobPattern;
 extern const char* const kImGuiRenderAobPattern;
 extern const char* const kImGuiGetIOAobPattern;
 extern const char* const kSimStepAobPattern;
 extern const char* const kSimStepCallsiteAobPattern;
+extern const char* const kFullSimStepAobPattern;
+extern const char* const kFullSimStepCallsiteAobPattern;
 extern const char* const kInputEvalSlotAobPattern;
 extern const char* const kInputActiveCheckAobPattern;
 extern const char* const kInputFrameCallsiteAobPattern;
 extern const char* const kMouseGrabGateAobPattern;
 extern const char* const kMouseFocusGateAobPattern;
+extern const char* const kFullMouseFocusGateAobPattern;
+extern const char* const kFullMouseGrabGateAobPattern;
 extern const char* const kCameraDumpAobPattern;
+extern const char* const kFullCameraDumpAobPattern;
 extern const char* const kHeightAtGridAobPattern;
 extern const char* const kHudMinimapAobPattern;
+extern const char* const kFullHudMinimapAobPattern;
+extern const char* const kFullHudSeatAobPattern;
 extern const char* const kHudSiteMapAobPattern;
 extern const char* const kHudMissionAobPattern;
 extern const char* const kHudSeatAobPattern;
@@ -64,5 +72,6 @@ extern const char* const kImGuiSetNextWindowPosAobPattern;
 extern const char* const kImGuiEndAobPattern;
 extern const char* const kImGuiImageAobPattern;
 extern const char* const kImGuiAddImageAobPattern;
+extern const char* const kLookSyncAobPattern;
 
 } // namespace dt_hook
