@@ -10,40 +10,6 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 - Added issue reporting from MODS and manual or opt-in automatic ModLoader updates through GitHub Releases.
 - Fixed the telemetry control on launches that force telemetry off. The MODS panel shows the launch override across **Apply & Restart**, and dismissing **What's New** preserves the saved consent.
 
-## [0.8.10-dev6] - 2026-12-05
-
-- Added `dt.paint.add` on Steam build 27140130. It can register up to two custom swatches under the native palette in local gameplay. Updated Workshop Teal to exercise the native path.
-- Added **Report an issue** to the MODS panel, with a preview of the data offered for a public GitHub issue. The player types the problem and submits it in GitHub.
-- Added manual and opt-in automatic ModLoader updates from GitHub Releases. Stable is the default channel. Updates validate the asset digest and install only ModLoader after the game exits, with rollback if replacing either binary fails.
-
-## [0.8.10-dev5] - 2026-12-05
-
-- Added the experimental Workshop Teal SDK example. It appends a paint entry to `paints.toml` through the existing Lua resource overlay. A live test confirmed the patch ran. The forward station paint shop reads a fixed 24-color palette compiled into Steam build `27140130`, so this example adds no shop swatch.
-
-## [0.8.10-dev4] - 2026-12-05
-
-- Fixed balance HUD hook installation on Steam build 27140130. The trampoline jumps to the first untouched AVX instruction without trying to decode it.
-
-## [0.8.10-dev3] - 2026-12-05
-
-- Added HUD slots for the numbered tool belt and Debug dump panel. Both can be hidden or replaced, and the panel also supports move and extend.
-- Added direct visibility controls for the tool belt, balance, and debug panel to the World & HUD example. Startup logs now identify installed native HUD slots and hook failures by name.
-
-## [0.8.10-dev2] - 2026-12-05
-
-### Added
-
-- Added native HUD editing for the mission note, brief, stick card, balance, truck card, and track card on full Steam build 27140130.
-- Added `dt.hud.windows()` to query drawn native windows, including the station board, pause menu, and other tracked game screens. The World & HUD example lists the active windows and lets you select an installed slot to edit.
-
-## [0.8.10-dev1] - 2026-12-05
-
-### Added
-
-- Read the local player as a walker or the occupied machine with `dt.player.current()`.
-- Read, add, spend, or set native credits with `dt.economy`. Balance changes are limited to local gameplay ticks and can persist through normal game saves.
-- Added the Credit Manager example, SDK guide and LuaLS types for both APIs.
-
 ## [0.8.9] - 2026-12-05
 
 ### Added
@@ -59,18 +25,6 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 - Track Release Health sessions when Sentry crash reporting is enabled.
 - Preserve the `TomlDoc` lifetime fix for Lua handles retained after a resource callback.
-
-## [0.8.9-dev7] - 2026-12-04
-
-- Enabled live weather telemetry and reversible session weather overrides on full Steam build `27140130`. The weather cycle and precipitation phase also appear in `dt.game.features()` on that build.
-- Enabled live sky, sun, cloud, and night controls on full Steam build `27140130` through `dt.world.env`, `dt.world.set_env`, and `dt.world.clear_env`.
-- Share the original weather flags across `dt.world.set_weather` and `dt.game.set_feature_enabled`, so clearing one override preserves the other.
-- Support `dt.game.clear_feature()` without an ID to clear the calling mod's feature overrides, including the API Tester's **Clear All Feature Overrides** action.
-
-## [0.8.9-dev6] - 2026-12-04
-
-- Added local drive range telemetry and reversible tuning on full Steam build `27140130` through `dt.vehicle.set(id, "range", value)` and the Drive Range SDK example.
-- Expire vehicle IDs on map unload and only assign new IDs during a process. Return `nil` from `dt.vehicle.active()` while the player is on foot.
 
 ## [0.8.8] - 2026-12-04
 
