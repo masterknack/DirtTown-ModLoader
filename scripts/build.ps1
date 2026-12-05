@@ -104,7 +104,7 @@ try {
         return
     }
 
-    & $python -c "import PyInstaller, sentry_sdk" *> $null
+    & $python -c "from importlib.util import find_spec; raise SystemExit(0 if find_spec('PyInstaller') and find_spec('sentry_sdk') else 1)" *> $null
     if ($LASTEXITCODE -ne 0 -or $env:GITHUB_ACTIONS -eq 'true') {
         Invoke-Native $python @('-m', 'pip', 'install', '--disable-pip-version-check', '-r', (Join-Path $repoRoot 'requirements-build.txt'))
     }

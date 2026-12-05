@@ -143,7 +143,7 @@ def main(argv=None):
         if subprocess.run(['git', 'check-ignore', '-q', '--', str(version_root / 'modloader_dt.exe')], cwd=ROOT).returncode != 0:
             raise ValueError('Build output must be inside an ignored repo path')
         builder = ROOT / 'scripts/build.ps1'
-        shell = shutil.which('powershell.exe') or shutil.which('pwsh')
+        shell = shutil.which('pwsh') or shutil.which('powershell.exe')
         if not shell or not builder.is_file():
             raise ValueError('PowerShell or scripts/build.ps1 unavailable')
         for test_dir in ('tests/python', '.agents/workflow/tests'):
