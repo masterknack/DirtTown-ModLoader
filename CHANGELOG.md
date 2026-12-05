@@ -6,10 +6,17 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [0.8.10] - 2026-12-05
 
-- Added local player and credit APIs, expanded native HUD controls, and a build-gated paint shop extension for up to two custom swatches.
-- Added issue reporting from MODS and manual or opt-in automatic ModLoader updates through GitHub Releases.
-- Fixed the telemetry control on launches that force telemetry off. The MODS panel shows the launch override across **Apply & Restart**, and dismissing **What's New** preserves the saved consent.
+### Added
 
+- **Player and credits APIs:** Lua mods can read the local player as a walker or the machine currently occupied with `dt.player.current()`. The `dt.economy` API can read, add, spend, or set native credits during local gameplay ticks. Credit changes can persist through normal game saves.
+- **Expanded native HUD controls:** added verified slots for the numbered tool belt and Debug dump panel, plus direct visibility controls for the tool belt, balance and debug panel in the World & HUD example. The API Tester can inspect tracked native windows, including the station board and pause menu, and select installed HUD slots to edit. Startup diagnostics identify installed slots and report hook failures by name.
+- **Build-gated paint shop extension:** `dt.paint.add` can register up to two custom swatches beneath the game's native palette on Steam build `27140130`. The Workshop Teal SDK example demonstrates this native shop path in local gameplay. This build uses a fixed 24-color palette, so the example does not add a swatch on other builds or where the capability is unavailable.
+- **Issue reporting from MODS:** players can prepare a public GitHub issue from the in-game MODS panel. Before submitting, the panel previews the diagnostic data that would be included; the player supplies the issue description and submits it to GitHub.
+- **ModLoader updates:** players can check for updates manually or opt into automatic updates from GitHub Releases. Stable is the default update channel. The updater validates the downloaded asset digest and replaces only ModLoader after the game exits, with rollback if replacing either binary fails.
+
+### Fixed
+
+- Fixed the telemetry control when a launch option forces telemetry off. The MODS panel now shows the launch override through **Apply & Restart**, and dismissing **What's New** preserves the saved telemetry consent.
 ## [0.8.9] - 2026-12-05
 
 ### Added
