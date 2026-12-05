@@ -136,7 +136,10 @@ The product goal is to make the full game's meaningful systems observable and sa
 - On Steam build `27140130`, the forward station paint shop draws 24 RGB entries from a fixed executable table. Adding a `[[paint]]` record in `paints.toml` leaves that palette unchanged. A paint-shop addon needs a separately validated native extension point and a save/load test. ZIP resources outside the original archive still need their own registration path.
 - Connect ZIP addon install, manifest/ID/dependency/conflict validation, registration, in-game discoverability/use, and safe disable/removal. Test rollback and save compatibility. This is a bounded vertical slice, not a promise of arbitrary new machines or assets.
 
-### Phase 8 — v0.8.11: Network API MVP (Gated on Game Support)
+### Phase 8 — v0.8.11: Trainer, SDK Audit & Conditional Network API
+- `v0.8.11-dev1` adds the [Dirt Town Trainer](examples/lua_trainer/) example. It combines the existing player, map, economy, weather, vehicle, and HUD APIs in one local gameplay panel. Optional controls follow the current build capabilities. This milestone adds no new native API.
+- `v0.8.11-dev2` connects the existing vehicle lifecycle and native HUD feature APIs to the Trainer and documents the [current player and vehicle field contract](docs/PLAYER_AND_ECONOMY.md#player-and-vehicle-field-audit). In-game placement, return and HUD restoration require manual verification.
+- Audit discovered player and vehicle fields by units, bounds, thread, lifetime and save behavior. Expose writes through validated engine operations. Use the Trainer to verify the user-facing result and rollback where supported.
 - The binary contains Steam transport and matchmaking, but that is not yet a mod API. Confirm transport and lobby lifecycle, peer identity/roles, host authority, protocol compatibility, and a message path before designing `dt.net.*`.
 - If supported, expose bounded, validated mod messages and session/peer lifecycle through Lua; gameplay mutations remain host-authoritative and allowlisted.
 - Verify with a real host and client. If there is no safe integration point or testable authority model, leave `net_api` deferred and do not imply physics or object replication.

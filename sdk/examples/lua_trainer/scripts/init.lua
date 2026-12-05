@@ -3,11 +3,20 @@ if not dt.has("in_game_ui") then
     return
 end
 
-local pages = {"Player", "Credits", "Weather", "Vehicle", "HUD"}
+local pages = {"Player", "Credits", "Weather", "Vehicle", "Delivery", "HUD"}
 local page = pages[1]
 local status, status_color
 local amount, amount_step = 100, 100
 local pending_credits
+local delivery_request, delivered_vehicle
+local delivery_class = 1
+local delivery_classes = {
+    {id = "dirtbike", label = "Dirt bike"},
+    {id = "truck", label = "Pick-up"},
+    {id = "large_loader", label = "Loader"},
+}
+local delivery_available = dt.has("vehicle_lifecycle") and dt.has("vehicle_api")
+local native_hud_feature = "hide_native_hud"
 local slots = dt.has("native_hud_api") and dt.hud.list() or {}
 local hidden = {}
 local has_credits = dt.has("economy_api") and dt.has("tick_events")
@@ -35,6 +44,9 @@ end
 local function clear_session()
     pending_credits, status = nil, nil
     if #slots > 0 then dt.hud.clear() end
+    if dt.has("game_features") and dt.game.feature(native_hud_feature) then
+        dt.game.clear_feature(native_hud_feature)
+    end
     hidden = {}
     if dt.has("weather_control") then dt.world.clear_weather() end
 end
@@ -77,7 +89,9 @@ local function draw_player(ui)
     end
     ui.text(player.mode == "seated" and ("Driving " .. player.name) or "On foot")
     ui.text(string.format("Position (m): X %.1f  Y %.1f  Z %.1f", player.pos.x, player.pos.y, player.pos.z))
-    ui.text(string.format("Speed: %.1f km/h", player.speed_kmh))
+    ui.text(string.format("Speed: %.1f km/h  |  Heading: %.0f deg",
+        player.speed_kmh, math.deg(player.yaw) % 360))
+    ui.text(string.format("Velocity (m/s): X %.1f  Y %.1f  Z %.1f", player.vel.x, player.vel.y, player.vel.z))
     if player.mode == "seated" then
         ui.text(player.rpm and string.format("Engine: %.0f RPM", player.rpm) or "Engine RPM unavailable.")
     end
@@ -157,6 +171,9 @@ local function draw_vehicle(ui)
     end
     ui.text(string.format("%s  |  %.1f km/h", vehicle.name, vehicle.speed_kmh))
     if vehicle.rpm then ui.text(string.format("Engine: %.0f RPM", vehicle.rpm)) end
+    if vehicle.top_speed then
+        ui.text(string.format("Configured speed: %.1f km/h", vehicle.top_speed * 3.6))
+    end
     if not local_player() then
         ui.text("Vehicle tuning requires local gameplay.", "muted")
         return
@@ -177,9 +194,83 @@ local function draw_vehicle(ui)
     if ui.button("RPM limit +10%") then set_vehicle(vehicle, "engine_max_rpm", physics.stock_engine_max_rpm * 1.1) end
     if physics.gear_ratio_scale and ui.button("Gear ratios +10%") then set_vehicle(vehicle, "gear_ratio_scale", 1.1) end
     if ui.button("Restore engine tuning") then
-        if set_vehicle(vehicle, "engine_torque", nil) and set_vehicle(vehicle, "engine_max_rpm", nil)
-                and physics.gear_ratio_scale then
-            set_vehicle(vehicle, "gear_ratio_scale", nil)
+        local ok_torque, torque_error = dt.vehicle.set(vehicle.id, "engine_torque", nil)
+        local ok_rpm, rpm_error = dt.vehicle.set(vehicle.id, "engine_max_rpm", nil)
+        local ok_gears, gears_error = true, nil
+        if physics.gear_ratio_scale then
+            ok_gears, gears_error = dt.vehicle.set(vehicle.id, "gear_ratio_scale", nil)
+        end
+        local restored = ok_torque and ok_rpm and ok_gears
+        report(restored and "Engine tuning released." or
+            ("Restore incomplete: " .. tostring(torque_error or rpm_error or gears_error)), restored)
+    end
+end
+
+local function queue_delivery(action, id, reason)
+    if id then
+        delivery_request = {action = action, id = id}
+        report("Waiting for the simulation.", true)
+    else
+        report("Vehicle request rejected: " .. tostring(reason), false)
+    end
+end
+
+if delivery_available then
+    dt.events.on("map_unloaded", function()
+        delivery_request, delivered_vehicle = nil, nil
+    end)
+    dt.events.on_frame(function()
+        if not delivery_request then return end
+        local action = delivery_request.action
+        local state, value = dt.vehicle.result(delivery_request.id)
+        if state == "pending" then return end
+        delivery_request = nil
+        if state == "done" then
+            delivered_vehicle = action == "spawn" and value or nil
+            report(action == "spawn" and "Vehicle ready." or "Vehicle returned.", true)
+        else
+            report("Vehicle request failed: " .. tostring(value or "request expired"), false)
+        end
+    end)
+end
+
+local function draw_delivery(ui)
+    if not (delivery_available and local_player()) then
+        ui.text("Vehicle delivery requires supported local gameplay.", "muted")
+        return
+    end
+    if delivery_request then
+        ui.text("Waiting for the simulation.", "muted")
+        return
+    end
+    if delivered_vehicle then
+        local vehicle = dt.vehicle.get(delivered_vehicle)
+        if vehicle then
+            ui.text(string.format("%s at X %.1f  Z %.1f", vehicle.name, vehicle.pos.x, vehicle.pos.z))
+            if vehicle.active then
+                ui.text("Leave the driver's seat before returning the vehicle.", "muted")
+            elseif ui.button("Return Trainer vehicle") then
+                queue_delivery("remove", dt.vehicle.remove(delivered_vehicle))
+            end
+            return
+        end
+        delivered_vehicle = nil
+        report("Trainer vehicle is no longer on this map.", false)
+    end
+    ui.text("One Trainer vehicle at a time. Kept vehicles may be saved.", "muted")
+    for i, class in ipairs(delivery_classes) do
+        if i > 1 then ui.same_line() end
+        if ui.button(class.label, i == delivery_class) then delivery_class = i end
+    end
+    local class = delivery_classes[delivery_class].id
+    if ui.button("Deliver to site") then
+        queue_delivery("spawn", dt.vehicle.spawn(class))
+        return
+    end
+    if dt.has("vehicle_placement") then
+        ui.same_line()
+        if ui.button("Spawn 6 m ahead") then
+            queue_delivery("spawn", dt.vehicle.spawn(class, "in_front"))
         end
     end
 end
@@ -194,16 +285,24 @@ local function set_hud_hidden(slot, hide)
 end
 
 local function draw_hud(ui)
-    if #slots == 0 then
+    local whole_hud = dt.has("game_features") and dt.game.feature(native_hud_feature)
+    if whole_hud then
+        if ui.button("Hide all native HUD") then
+            local ok = dt.game.set_feature_enabled(native_hud_feature, true)
+            report(ok and "All native HUD hide requested." or "Native HUD hide unavailable.", ok)
+        end
+    end
+    if #slots == 0 and not whole_hud then
         ui.text("Native HUD controls unavailable on this build.", "muted")
         return
     end
-    if ui.button("Hide supported HUD") then
+    if #slots > 0 and ui.button("Hide supported HUD") then
         for _, slot in ipairs(slots) do set_hud_hidden(slot, true) end
     end
-    ui.same_line()
+    if #slots > 0 then ui.same_line() end
     if ui.button("Restore HUD") then
-        dt.hud.clear()
+        if #slots > 0 then dt.hud.clear() end
+        if whole_hud then dt.game.clear_feature(native_hud_feature) end
         hidden = {}
         report("Trainer HUD overrides released.", true)
     end
@@ -215,10 +314,10 @@ local function draw_hud(ui)
     end
 end
 
-local draw = {Player = draw_player, Credits = draw_credits, Weather = draw_weather, Vehicle = draw_vehicle, HUD = draw_hud}
+local draw = {Player = draw_player, Credits = draw_credits, Weather = draw_weather, Vehicle = draw_vehicle, Delivery = draw_delivery, HUD = draw_hud}
 dt.ui.panel("trainer", "Dirt Town Trainer", function(ui)
     for i, name in ipairs(pages) do
-        if i > 1 then ui.same_line() end
+        if i > 1 and i ~= 4 then ui.same_line() end
         if ui.button(name, name == page) and name ~= page then page, status = name, nil end
     end
     ui.separator()

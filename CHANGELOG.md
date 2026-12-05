@@ -6,6 +6,8 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 - Added Dirt Town Trainer to the SDK Examples. One in-game panel shows the current map and local player, queues credit changes on the simulation tick, applies reversible weather and vehicle tuning, and hides supported native HUD elements with per-slot and bulk controls.
 
+- Expanded the Trainer with heading and velocity, supported vehicle delivery or placement 6 m ahead, return of the exact vehicle created in the current map session, and all-native-HUD hide and restore. Engine restore attempts each supported override independently.
+
 ## [0.8.10] - 2026-12-05
 
 - Added local player and credit APIs, expanded native HUD controls, and a build-gated paint shop extension for up to two custom swatches.

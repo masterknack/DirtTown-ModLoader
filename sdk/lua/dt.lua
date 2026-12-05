@@ -763,7 +763,7 @@ local dt_paint = {}
 function dt_paint.add(id, r, g, b) end
 
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.11-dev1")
+---@field api_version string ModLoader script API version (e.g. "0.8.11-dev2")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers

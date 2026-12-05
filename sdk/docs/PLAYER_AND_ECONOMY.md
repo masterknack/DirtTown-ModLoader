@@ -25,3 +25,17 @@ Failures return nil and a reason.
 | balance_out_of_range | The resulting balance falls outside the supported range. |
 
 Try the [Credit Manager example](../examples/lua_credit_manager/) in a separate local save to explore the balance and player snapshot.
+
+## Player and vehicle field audit
+
+This table describes fields exposed by the current SDK on build 27140130. Snapshots are copied from the simulation. Editing a returned table has no game effect.
+
+| Surface | Fields and units | Access and lifetime |
+| --- | --- | --- |
+| Local player | `mode`, `id`, `slot`, `name`, `active` | Read-only via `player_api`. The ID refers to the walker or occupied machine in the loaded map. |
+| Player and vehicle movement | `pos` in metres, `dir` unit vector, `yaw` in radians, `vel` and `speed` in m/s, `speed_kmh` in km/h | Read-only via `player_api` or `vehicle_api`. The player transform refers to the occupied machine when seated. No teleport setter. |
+| Map identity | `id`, `name` from `dt.map.current()` | Read-only via `map_api`. Available while a map is loaded. |
+| Active vehicle | `rpm`, `rpm_max` in RPM, configured `top_speed` in m/s, `range`, `range_count` | Optional snapshot fields. The drive range has a session-only setter where supported. |
+| Active wheel-drive physics | Stock and effective torque, stock and effective RPM limits, idle RPM, gear ratio multiplier and optional drive force | See [Vehicles and Features](VEHICLES_AND_FEATURES.md) for setter bounds and release conditions. Stock values, idle RPM and sampled drive force are read-only. |
+| Economy | Balance in credits | Validated read/write on local simulation ticks. Successful changes can persist in saves. |
+| Condition, fuel, cargo and attachment ownership | No public field-level contract in this build | Deferred until their build-specific layout, lifetime and supported engine operations are verified. The entity roster can enumerate machines and implements. |
