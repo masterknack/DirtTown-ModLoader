@@ -8,7 +8,7 @@ Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** m
   - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.10.zip`
   - **Mod creators (SDK, with examples):** `DirtTown-ModLoader-SDK-Examples-v0.8.10.zip`
 - **Verified Steam release** Dirt Town for Windows x64, App ID `5275590`, build `27140130`. On later builds, Dynamic Overlay requires matching resource signatures and optional engine APIs activate only when their checks pass. Default launch falls back to Archive Mode if the resource hook is unavailable.
-- **Documentation:** [Changelog](CHANGELOG.md) | [Security Policy](SECURITY.md) | [Hook details](src/hook/README.md) | [Modding SDK](sdk/README.md) | [SDK Design](sdk/DESIGN.md) | [Release process](RELEASING.md)
+- **Documentation:** [Changelog](CHANGELOG.md) | [Security Policy](SECURITY.md) | [Hook details](src/hook/README.md) | [Modding SDK](sdk/README.md) | [SDK Design](sdk/DESIGN.md) | [Release process](RELEASING.md) | [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap)
 
 Version `0.8.9` brings Dynamic Overlay, ZIP and Lua mods, and the in-game MODS panel to the full Steam release. Lua mods can read speed and RPM, tune the engine and transmission on supported vehicles, spawn vehicles ahead of the player or at map coordinates, and return vehicles they spawned. The SDK also covers game actions, active map identity, minimap markers, native HUD visibility, weather, and sky control. [Modding SDK](sdk/README.md)
 
@@ -223,6 +223,14 @@ If Steam refuses to launch, the game exits immediately, or the session fails in 
 
 Run `.\modloader_dt.exe --help` for the full list of CLI flags.
 
+## Known Issues & Limitations
+
+- **Multiplayer:** Full multiplayer compatibility for Lua mods is not currently supported. Network-related capabilities are under development and will be introduced gradually as safe integration points are verified.
+- **Vehicle lifecycle:** Vehicle spawning and removal are currently designed for local gameplay sessions. Vehicle persistence depends on the native game's save mechanisms; session-scoped vehicle IDs do not persist across map reloads.
+- **Vehicle persistence (under investigation):** Spawned vehicles have been reported to disappear after reloading a multiplayer session. The root cause has not yet been confirmed. See [#2](https://github.com/masterknack/DirtTown-ModLoader/issues/2).
+
+For current bug reports and feature requests, see [GitHub Issues](https://github.com/masterknack/DirtTown-ModLoader/issues). Follow planned improvements and development progress on the [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap).
+
 ## Privacy, Crash Reporting & Telemetry
 
 DirtTown ModLoader includes **strictly opt-in** anonymous crash reporting and lightweight technical telemetry powered by **Sentry** (`sentry-sdk`).
@@ -243,22 +251,15 @@ DirtTown ModLoader includes **strictly opt-in** anonymous crash reporting and li
 
 ## Roadmap to v0.9.0
 
+Follow the [DirtTown-ModLoader Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap) for planned features and development progress.
+
 | Milestone | Status | Scope |
 | :--- | :--- | :--- |
-| **`v0.8.2`** | Published | Dynamic Overlay default, native Dear ImGui **MODS** panel, `load-order.toml`, `--install-mod`, `--set-order`, colored CLI, expanded `--mod-report`. |
-| **`v0.8.3`** | Published | Clean `modloader/` layout (`dt_hook.dll`, `config.toml`, hidden `.runtime/` & `.state.json`, lock/log cleanup, `debug` toggle), modular `src/` refactor, `win64` + `sdk` + `sdk-examples` release packages. |
-| **`v0.8.4`** | Published | Embedded sandboxed **Lua 5.4.7** runtime in `dt_hook.dll`, conflict-free `dt.on_resource` and comment-preserving `dt.toml.*` patching (scalars + flat arrays), `dt.has` capability probing, LuaLS stubs, and `lua_patch` SDK example. |
-| **`v0.8.5`** | Published | Fail-closed PE64 AOB signature scanning + IAT allocator resolution (`dt_hook.dll` + Python pre-check), `ImGui::Render()` frame hook, `dt.events.on_frame(frame)`, and native-styled `dt.ui.panel(...)` widgets (`Ctrl+F11` toggle) + `lua_ui_panel` SDK example. |
-| **`v0.8.6`** | Published | Simulation tick hook (`dt.events.on_tick`), native 84-action input layer (`dt.input.*`), in-game cursor mode (`Ctrl+F12`), per-panel `hotkey` / `show_in` / `auto_cursor`, lifecycle events (`loading`/`menu`/`gameplay`/`pause`/`focus`), timers (`dt.events.after`/`every`), and standalone hotkeys. |
-| **`v0.8.7`** | Published | Sandboxed `dt.storage`, Custom Event Bus (`dt.events.emit`), Simple HUD (`anchor` + `dt.notify()`), Opt-in Mod Toolbar, direct `.zip` mods in `mods/`, data-driven preflight TOML validator, redesigned user-friendly **MODS** panel with **Expert** mode, native Welcome / opt-in Sentry telemetry modal, and `SECURITY.md`. |
-| **`v0.8.8`** | Published | World, camera, map, and native HUD APIs, map lifecycle events, and large-file TOML patching through `dt.on_toml`. |
-| **`v0.8.9`** | Published | Full Steam build `27140130`, native action queries, vehicle telemetry, live drivetrain tuning, spawn and return, shared entity snapshots, and reversible game, weather, and sky controls. |
-| **`v0.8.10`** | Published | Local player and credits APIs, expanded HUD controls, custom paint swatches, issue reporting, opt-in updates, and telemetry restart fix. |
-| **`v0.8.11`** | Planned | Conditional network API MVP (`dt.net.*`, gated on verifying a safe game transport/integration point; otherwise explicitly deferred, with no physics-sync claims). |
+| **`v0.8.11`** | In development | Official demo trainer as an SDK reference example; conditional network API MVP (`dt.net.*`), gated on verifying a safe game transport/integration point. No guarantee of full multiplayer compatibility or physics synchronization. |
 | **`v0.8.12`** | Planned | SDK stabilization, capability/stub/doc reconciliation, unload/rollback verification, and API freeze preparation. |
-| **`v0.9.0`** | Planned | First full Modding SDK release (`DirtTown-ModLoader-SDK-v0.9.0.zip`) freezing only implemented and verified API contracts, beginner quick-start examples, and multi-mod SDK examples. |
+| **`v0.9.0`** | Planned | First full Modding SDK release (`DirtTown-ModLoader-SDK-v0.9.0.zip`), freezing only implemented and verified API contracts, with beginner quick-start and multi-mod examples. |
 
-See [sdk/DESIGN.md](sdk/DESIGN.md) for the detailed capability table and safety contracts.
+See [CHANGELOG.md](CHANGELOG.md) for released changes and [sdk/DESIGN.md](sdk/DESIGN.md) for the detailed capability table and safety contracts. Planned scope may change based on technical findings.
 
 ## Development & Building from Source
 
