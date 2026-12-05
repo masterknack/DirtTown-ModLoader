@@ -468,7 +468,7 @@ std::atomic<bool> g_vehicle_lifecycle_active{false};
 std::atomic<bool> g_vehicle_placement_active{false};
 std::atomic<bool> g_vehicle_catalog_active{false};
 std::array<bool, kSpawnClasses.size()> g_ship_classes{};
-bool g_ship_classes_ready = false;
+std::atomic<bool> g_ship_classes_ready{false};
 FullRemoveMachineFn g_original_full_remove_machine = nullptr;
 std::deque<VehicleCommand> g_vehicle_commands;
 std::unordered_map<uint32_t, SpawnedMachine> g_spawned_machines;
@@ -496,6 +496,7 @@ constexpr uintptr_t kFullTeleportFootprintRva = 0x00C7BA00;
 constexpr uintptr_t kFullTeleportClearanceRva = 0x00C7CC80;
 constexpr uintptr_t kFullTeleportMachineRva = 0x00E83030;
 constexpr uintptr_t kFullTeleportFreeIatRva = 0x0272CE90;
+constexpr uintptr_t kFullWalkerVtableRva = 0x01CFDD60;
 constexpr std::array<std::pair<uintptr_t, uintptr_t>, 6> kFullTeleportCalls{{
     {0x00C7E7FA, kFullTeleportFootprintRva},
     {0x00C7D62F, kFullTeleportClearanceRva},
@@ -2510,10 +2511,10 @@ const char* resolve_vehicle_placement(VehicleSpawnPlacement& placement) {
 }
 
 void capture_vehicle_spawn_catalog(const void* sim) {
-    if (!world_hud_vehicle_catalog_available()) return;
+    if (!world_hud_vehicle_catalog_available() || g_ship_classes_ready.load(std::memory_order_acquire)) return;
     {
         std::lock_guard<std::mutex> guard(g_world_mutex);
-        if (g_ship_classes_ready || sim != g_vehicle_sim_ptr || !g_map_current.loaded || !g_local_gameplay) return;
+        if (sim != g_vehicle_sim_ptr || !g_map_current.loaded || !g_local_gameplay) return;
     }
 
     // The game can load ship.toml on the first query. Resource callbacks can
@@ -2526,7 +2527,7 @@ void capture_vehicle_spawn_catalog(const void* sim) {
     }
     std::lock_guard<std::mutex> guard(g_world_mutex);
     g_ship_classes = installed;
-    g_ship_classes_ready = true;
+    g_ship_classes_ready.store(true, std::memory_order_release);
 }
 
 void world_hud_process_vehicle_commands(void* sim) {
@@ -2720,10 +2721,16 @@ const char* world_hud_teleport_local_player(float x, float z) {
 
     const uint8_t* owners = nullptr;
     int32_t owner = -1, seated_slot = 0;
+    uintptr_t walker_vtable = 0;
+    uint32_t body_id = UINT32_MAX;
+    const auto* walker_bytes = static_cast<const uint8_t*>(walker);
     if (!try_read_sim_field(bytes, 0x15138, owners) || !owners ||
         !try_read_sim_field(owners, static_cast<uint32_t>(slot * sizeof(owner)), owner) || owner != player_index ||
         !memory_writable(walker, 0xF20 + sizeof(seated_slot)) ||
-        !try_read_sim_field(static_cast<const uint8_t*>(walker), 0xF20, seated_slot)) {
+        !try_read_sim_field(walker_bytes, 0, walker_vtable) ||
+        walker_vtable != g_layout.module_base + kFullWalkerVtableRva ||
+        !try_read_sim_field(walker_bytes, 0xD80, body_id) || body_id == UINT32_MAX ||
+        !try_read_sim_field(walker_bytes, 0xF20, seated_slot)) {
         return "player_position_unavailable";
     }
     if (seated_slot >= 0) return "on_foot_required";
@@ -3184,7 +3191,7 @@ bool world_hud_vehicle_catalog_available() {
 std::vector<VehicleSpawnOption> world_hud_vehicle_spawn_options() {
     std::lock_guard<std::mutex> guard(g_world_mutex);
     std::vector<VehicleSpawnOption> out;
-    if (!g_local_gameplay || !g_ship_classes_ready) return out;
+    if (!g_local_gameplay || !g_ship_classes_ready.load(std::memory_order_relaxed)) return out;
 
     const bool placement = world_hud_vehicle_placement_available();
     out.reserve(kSpawnClasses.size());
@@ -3211,7 +3218,8 @@ const char* world_hud_queue_vehicle_command(const std::wstring& owner, std::stri
         if (class_name == "pipe" && placement.mode == VehicleSpawnPlacement::Mode::Delivery) {
             return "class_not_deliverable";
         }
-        if (g_ship_classes_ready && !g_ship_classes[static_cast<size_t>(candidate - kSpawnClasses.begin())]) {
+        if (g_ship_classes_ready.load(std::memory_order_relaxed) &&
+            !g_ship_classes[static_cast<size_t>(candidate - kSpawnClasses.begin())]) {
             return "class_not_registered";
         }
     }
