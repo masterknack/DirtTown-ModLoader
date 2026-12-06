@@ -1,5 +1,8 @@
 # DirtTown ModLoader
 
+> [!WARNING]
+> **Work in progress (WIP).** DirtTown ModLoader is under active development. You may encounter bugs, and many planned features are not yet available.
+
 Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** manager, and Steam session launcher for **Dirt Town** on Windows.
 
 - **Latest release** [`v0.8.10`](https://github.com/masterknack/DirtTown-ModLoader/releases/tag/v0.8.10)
