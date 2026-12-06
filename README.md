@@ -13,10 +13,6 @@ Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** m
 - **Verified Steam release** Dirt Town for Windows x64, App ID `5275590`, build `27140130`. On later builds, Dynamic Overlay requires matching resource signatures and optional engine APIs activate only when their checks pass. Default launch falls back to Archive Mode if the resource hook is unavailable.
 - **Documentation:** [Changelog](CHANGELOG.md) | [Security Policy](SECURITY.md) | [Hook details](src/hook/README.md) | [Modding SDK](sdk/README.md) | [SDK Design](sdk/DESIGN.md) | [Release process](RELEASING.md) | [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap)
 
-Version `0.8.9` brings Dynamic Overlay, ZIP and Lua mods, and the in-game MODS panel to the full Steam release. Lua mods can read speed and RPM, tune the engine and transmission on supported vehicles, spawn vehicles ahead of the player or at map coordinates, and return vehicles they spawned. The SDK also covers game actions, active map identity, minimap markers, native HUD visibility, weather, and sky control. [Modding SDK](sdk/README.md)
-
-Version `0.8.10` adds player and credit APIs, expanded native HUD controls, a paint shop extension, issue reporting from MODS, and opt-in ModLoader updates.
-
 ## What's new in 0.8.11
 
 - **Trainer 0.6.0** combines local teleportation, supported delivery and tuning, weather, part paint and native HUD controls. Install the Trainer from SDK Examples. [Trainer guide](sdk/examples/lua_trainer/)
