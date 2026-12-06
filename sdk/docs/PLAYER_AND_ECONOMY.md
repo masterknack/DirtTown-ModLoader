@@ -6,7 +6,7 @@ ModLoader v0.8.10-dev1 adds Lua access to the local player and the native credit
 | --- | --- | --- |
 | player_api | dt.player.current() | A copied machine snapshot with a mode of on_foot or seated, or nil when the local player context is unavailable. The ID and transform refer to the walker or the occupied machine. Query dt.map.current() for the map ID. |
 | player_teleport | dt.player.teleport({x, z}) | Relocates the on-foot local player on a valid gameplay tick. Returns true or false and a reason. |
-| game_session | dt.game.session() | A copied session mode and local mutation indicator, or nil outside a classified gameplay session. |
+| game_session | dt.game.session() | A copied session mode, local mutation indicator, and optional multiplayer role, or nil outside a classified gameplay session. |
 | economy_api | dt.economy.balance() | Native credits as a number, or nil without a local gameplay snapshot. |
 | economy_api | dt.economy.add(amount) | Adds positive credits and returns the balance. |
 | economy_api | dt.economy.spend(amount) | Deducts positive credits and returns the balance. Spending more than the balance fails. |
@@ -30,7 +30,7 @@ Try the [Credit Manager example](../examples/lua_credit_manager/) in a separate 
 
 ## Local relocation and session mode
 
-`dt.game.session()` reports `mode` as `local`, `multiplayer`, `replay`, or `editor`. `local_mutations` indicates a local gameplay context. Each game write API still checks its own prerequisites. The snapshot contains no peer names, IDs, player count, transport access or host authority.
+`dt.game.session()` reports `mode` as `local`, `multiplayer`, `replay`, or `editor`. Since v0.8.11-dev5, `role` is optionally `host` or `client` for recognized multiplayer sessions. It is absent outside multiplayer or when the role cannot be established, including after loss of the host. `local_mutations` indicates a local gameplay context and remains false for both multiplayer roles. Each write API checks its own prerequisites. Use the Trainer's **Player** tab to see the current session and role.
 
 `dt.player.teleport({x = 70, z = 145})` uses world metres in `dt.events.on_tick`. The local player must be on foot. The engine validates ground clearance and preserves heading while selecting height from the terrain. Calls can fail with `invalid_position`, `unsupported_build`, `tick_required`, `local_gameplay_required`, `on_foot_required`, `player_position_unavailable`, `position_outside_map`, `destination_blocked` or `tick_limit`. After a successful call, fresh snapshot data is available on a subsequent simulation tick.
 

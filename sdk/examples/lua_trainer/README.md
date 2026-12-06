@@ -4,7 +4,7 @@ Drop the standalone ZIP or the `lua_trainer` folder into `Dirt Town/mods/`. Star
 
 | Tab | What to try |
 | --- | --- |
-| **Player** | Check map, session mode and position. Save the current position as a map marker. On a supported local map, relocate on foot to that marker, to your first on-foot position, or near the selected vehicle. The destination must be clear. |
+| **Player** | Check map, session mode, multiplayer role when available, and position. Save the current position as a map marker. On a supported local map, relocate on foot to that marker, to your first on-foot position, or near the selected vehicle. The destination must be clear. |
 | **Credits** | Use the amount stepper to set, add or spend credits. The panel reports the before and after balance when the next valid tick applies the operation. Zero is allowed only for a set operation. Use a separate test save because the native balance can persist. |
 | **Weather** | Choose Dry, Rain or Snow. Set the sun time with Morning, Noon, Afternoon, Midnight or the hour slider. **Restore weather** and **Restore sun time** release the two overrides independently. |
 | **Vehicle** | Adjust the range, torque, RPM limit, gear ratios, tractive force or power where supported. Traction controls appear after a matching drive step. Leaving the seat clears live tuning. The same tab also contains **Model setup**, which adjusts model-wide configuration from 85% to 115% after restarting ModLoader. |
@@ -17,4 +17,4 @@ Model setup uses the game's machine TOML files through Dynamic Overlay. It cover
 
 The base game catalogue omits Medium Loader, Tractor, Bandvagn and Snowmobile. The **Enable extra delivery models** option requests registration of these stock models through `ship.toml` on the next launch. Registration fills missing entries and preserves existing definitions. Use these settings for local play and disable the Trainer before joining multiplayer.
 
-This example uses public Lua APIs. The native placement checks can reject the terrain or proximity to a machine. Return vehicles before unloading the map if you wish to remove them through the Trainer. Ownership expires on unload even if a vehicle remains in your save.
+The Delivery tab reports the current session when delivery, placement, and return are unavailable. These actions require local gameplay. The native placement checks can reject the terrain or proximity to a machine. Return vehicles before unloading the map if you wish to remove them through the Trainer. The game handles saving, and the Trainer's ownership expires on unload even if a vehicle remains in your save.

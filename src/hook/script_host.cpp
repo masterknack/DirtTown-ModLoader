@@ -3258,18 +3258,22 @@ void push_game_feature_table(lua_State* L, const GameFeatureSnapshot& f) {
 }
 
 int lua_dt_game_session(lua_State* L) {
-    const char* mode = world_hud_local_context_available() &&
+    const GameSessionSnapshot session = world_hud_local_context_available() &&
         g_host.game_state != GameState::Menu && g_host.game_state != GameState::Loading
-        ? world_hud_session_mode() : nullptr;
-    if (!mode) {
+        ? world_hud_game_session() : GameSessionSnapshot{};
+    if (!session.mode) {
         lua_pushnil(L);
         return 1;
     }
-    lua_createtable(L, 0, 2);
-    lua_pushstring(L, mode);
+    lua_createtable(L, 0, session.role ? 3 : 2);
+    lua_pushstring(L, session.mode);
     lua_setfield(L, -2, "mode");
-    lua_pushboolean(L, std::strcmp(mode, "local") == 0);
+    lua_pushboolean(L, std::strcmp(session.mode, "local") == 0);
     lua_setfield(L, -2, "local_mutations");
+    if (session.role) {
+        lua_pushstring(L, session.role);
+        lua_setfield(L, -2, "role");
+    }
     return 1;
 }
 

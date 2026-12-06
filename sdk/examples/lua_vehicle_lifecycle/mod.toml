@@ -1,7 +1,7 @@
 [mod]
 id = "lua-vehicle-lifecycle"
 name = "Vehicle Delivery"
-version = "1.0.0"
+version = "1.0.1"
 author = "MasterKnack"
 description = "Spawn and return a dirt bike, pick-up, or loader using native placement."
 enabled = true

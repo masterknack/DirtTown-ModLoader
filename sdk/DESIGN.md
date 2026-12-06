@@ -187,7 +187,7 @@ The product goal is to make the full game's meaningful systems observable and sa
 | `vehicle_traction` | `v0.8.11-dev4` | Reversible tractive force and power through the native force limiter on full Steam build `27140130`. |
 | `vehicle_spawn_catalog` | `v0.8.11-dev4` | Read registered delivery and placement classes in the active local game. |
 | `player_teleport` | `v0.8.11-dev4` | Native on-foot relocation with terrain validation on a local gameplay tick. |
-| `game_session` | `v0.8.11-dev4` | Read-only gameplay session classification on full Steam build `27140130`. |
+| `game_session` | `v0.8.11-dev4` | Read-only gameplay session classification on full Steam build `27140130`. An optional multiplayer role is available from `v0.8.11-dev5`. |
 | `vehicle_lifecycle` | `v0.8.9` | Native delivery and return of mod-owned vehicles in local sessions on full Steam build `27140130`. |
 | `vehicle_placement` | `v0.8.9` | Native placement ahead of the player or at map coordinates, with exact-slot return on full Steam build `27140130`. |
 | `entity_api` | `v0.8.9` | Read-only machine roster with invalidating entity IDs on full Steam build `27140130`. |

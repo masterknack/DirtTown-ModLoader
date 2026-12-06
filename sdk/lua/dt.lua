@@ -713,6 +713,7 @@ local dt_game = {}
 ---@class DtGameSession
 ---@field mode "local"|"multiplayer"|"replay"|"editor"
 ---@field local_mutations boolean Whether this is a local gameplay context. Each write API has its own checks.
+---@field role? "host"|"client" Read-only multiplayer role when recognized. Does not grant write access.
 
 ---Read the latest gameplay session classification on a verified build.
 ---@return DtGameSession?

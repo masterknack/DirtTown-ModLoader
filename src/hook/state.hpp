@@ -31,7 +31,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.11-dev4"
+#define MODLOADER_VERSION "0.8.11-dev5"
 #endif
 
 namespace dt_hook {
@@ -399,7 +399,11 @@ std::vector<VehicleSnapshot> world_hud_get_vehicles();
 bool world_hud_get_active_vehicle(VehicleSnapshot& out);
 bool world_hud_local_context_available();
 bool world_hud_local_gameplay_active();
-const char* world_hud_session_mode();
+struct GameSessionSnapshot {
+    const char* mode = nullptr;
+    const char* role = nullptr;
+};
+GameSessionSnapshot world_hud_game_session();
 bool world_hud_get_local_player(VehicleSnapshot& out);
 bool world_hud_player_teleport_available();
 const char* world_hud_teleport_local_player(float x, float z);

@@ -256,7 +256,10 @@ local function draw_player(ui)
         return
     end
     local session = dt.has("game_session") and dt.game.session()
-    if session then ui.text("Session: " .. session.mode, "muted") end
+    if session then
+        local label = session.role and (session.mode .. " (" .. session.role .. ")") or session.mode
+        ui.text("Session: " .. label, "muted")
+    end
     ui.text(player.mode == "seated" and ("Driving " .. player.name) or "On foot")
     ui.text(string.format("Position (m): X %.1f  Y %.1f  Z %.1f", player.pos.x, player.pos.y, player.pos.z))
     ui.text(string.format("Speed: %.1f km/h  |  Heading: %.0f deg",
@@ -653,6 +656,11 @@ local function draw_delivery(ui)
         ui.text("Vehicle delivery unavailable on this build.", "muted")
         return
     end
+    local session = dt.has("game_session") and dt.game.session()
+    if session and not session.local_mutations then
+        ui.text("Delivery, placement and return require local gameplay. Current session: " .. session.mode .. ".", "muted")
+        return
+    end
     if delivery_request then
         ui.text("Waiting for the simulation.", "muted")
         return
@@ -688,11 +696,12 @@ local function draw_delivery(ui)
         end
         ui.separator()
     end
-    if not local_player() then
+    local player = local_player()
+    if not player then
         ui.text("Vehicle delivery requires supported local gameplay.", "muted")
         return
     end
-    ui.text("Kept vehicles may be saved.", "muted")
+    ui.text("The game handles saving. Trainer return controls apply to this map session.", "muted")
     if has_setup then
         ui.text("Extra model registration applies after restart. Use it in local games.", "muted")
         local changed
@@ -730,8 +739,7 @@ local function draw_delivery(ui)
             return
         end
         local bounds = dt.has("map_api") and dt.map.bounds()
-        local player = local_player()
-        if bounds and player then
+        if bounds then
             placement_x = placement_x or player.pos.x
             placement_z = placement_z or player.pos.z
             placement_x = ui.slider("Spawn X (m)", placement_x, bounds.min_x, bounds.max_x, 1)

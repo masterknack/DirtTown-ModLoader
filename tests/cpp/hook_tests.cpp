@@ -1651,7 +1651,7 @@ int main() {
             assert(dt.has("economy_api") and dt.has("player_api"))
             assert(dt.has("game_session"))
             local session = assert(dt.game.session())
-            assert(session.mode == "local" and session.local_mutations)
+            assert(session.mode == "local" and session.local_mutations and session.role == nil)
             assert(not dt.has("vehicle_spawn_catalog") and #dt.vehicle.spawn_options() == 0)
             assert(dt.economy.balance() == 20.25)
             local player = assert(dt.player.current())
@@ -1673,8 +1673,11 @@ int main() {
                 else
                     assert(dt.economy.balance() == nil and dt.player.current() == nil)
                     local state = assert(dt.game.session())
-                    local modes = {"local", "multiplayer", "replay", "editor"}
+                    local modes = {"local", "multiplayer", "replay", "editor",
+                                   "multiplayer", "multiplayer", "multiplayer", "multiplayer"}
+                    local roles = {[2] = "client", [5] = "host"}
                     assert(state.mode == modes[tick] and not state.local_mutations)
+                    assert(state.role == roles[tick])
                     local updated, why = dt.economy.add(100)
                     assert(updated == nil and why == "local_gameplay_required")
                 end
@@ -1694,6 +1697,22 @@ int main() {
         sim[0x10490] = 1;
         world_hud_set_test_local_context(sim.data());
         script_host_dispatch_tick(1.0f / 60.0f, 4);
+        sim[0x10490] = 0;
+        sim[0x157E8] = 1;
+        sim[0x15069] = 1;
+        world_hud_set_test_local_context(sim.data());
+        script_host_dispatch_tick(1.0f / 60.0f, 5);
+        sim[0x15790] = 1;
+        world_hud_set_test_local_context(sim.data());
+        script_host_dispatch_tick(1.0f / 60.0f, 6);
+        sim[0x15790] = 0;
+        sim[0x15069] = 2;
+        world_hud_set_test_local_context(sim.data());
+        script_host_dispatch_tick(1.0f / 60.0f, 7);
+        sim[0x15069] = 1;
+        sim[0x157E8] = 2;
+        world_hud_set_test_local_context(sim.data());
+        script_host_dispatch_tick(1.0f / 60.0f, 8);
         std::memcpy(&balance, sim.data() + credits_offset, sizeof(balance));
         if (balance != 36.75 || script_host_summary().runtime_errors != initial_errors) return 231;
         script_host_shutdown();

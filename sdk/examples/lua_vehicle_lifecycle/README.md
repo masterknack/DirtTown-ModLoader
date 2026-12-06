@@ -8,7 +8,11 @@ native delivery point, **Spawn in front** for a location 6 m ahead, or set **X**
 and **Z** and click **Spawn at coordinates**. If the game is paused, resume
 to let the simulation process the request. The panel shows the resulting
 position and a **Send vehicle back** button. Leave the seat before returning it.
-The game handles saving according to its normal rules.
+The example tracks its vehicle only for the current map session. That reference
+expires when the map unloads, so the example cannot return a vehicle after a
+reload. The game controls whether the vehicle itself is saved and restored.
+Delivery and return require local gameplay. When session classification is
+available, the panel explains when those actions are unavailable.
 
 The mod reads shared roster snapshots through `dt.entity` and polls results
 from `dt.vehicle.spawn` and `dt.vehicle.remove`.

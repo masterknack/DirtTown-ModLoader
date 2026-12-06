@@ -441,7 +441,7 @@ const void* g_active_sim_ptr = nullptr;
 constexpr uint32_t kFullCreditsOffset = 0x111E8;
 constexpr double kMaxCredits = 1'000'000'000.0;
 bool g_local_gameplay = false;
-const char* g_session_mode = nullptr;
+GameSessionSnapshot g_game_session{};
 bool g_balance_valid = false;
 double g_balance = 0.0;
 const void* g_vehicle_sim_ptr = nullptr;
@@ -1472,12 +1472,19 @@ void capture_local_context_locked(const uint8_t* bytes) {
         try_read_sim_field(bytes, 0x157EA, replay) &&
         try_read_sim_field(bytes, 0x10490, restricted);
     g_local_gameplay = context_valid && network == 0 && replay == 0 && restricted == 0;
-    g_session_mode = nullptr;
+    g_game_session = {};
     if (context_valid) {
-        if (replay) g_session_mode = "replay";
-        else if (restricted) g_session_mode = "editor";
-        else if (network) g_session_mode = "multiplayer";
-        else g_session_mode = "local";
+        if (replay) g_game_session.mode = "replay";
+        else if (restricted) g_game_session.mode = "editor";
+        else if (network) {
+            g_game_session.mode = "multiplayer";
+            uint8_t host = 0xff, disconnected = 1;
+            // The native session attach copies its host flag into the Sim.
+            if (network == 1 && try_read_sim_field(bytes, 0x15069, host) && host <= 1 &&
+                try_read_sim_field(bytes, 0x15790, disconnected) && disconnected == 0) {
+                g_game_session.role = host ? "host" : "client";
+            }
+        } else g_game_session.mode = "local";
     }
     g_balance_valid = g_local_gameplay &&
         try_read_sim_field(bytes, kFullCreditsOffset, g_balance) && std::isfinite(g_balance);
@@ -2435,7 +2442,7 @@ void world_hud_on_frame_begin(bool in_menu, float view_w, float view_h) {
         if (in_menu) {
             std::lock_guard<std::mutex> guard(g_world_mutex);
             g_local_gameplay = false;
-            g_session_mode = nullptr;
+            g_game_session = {};
             g_balance_valid = false;
             g_world_time.valid = false;
             g_world_weather.valid = false;
@@ -3002,9 +3009,9 @@ bool world_hud_local_gameplay_active() {
     return g_local_gameplay;
 }
 
-const char* world_hud_session_mode() {
+GameSessionSnapshot world_hud_game_session() {
     std::lock_guard<std::mutex> guard(g_world_mutex);
-    return g_session_mode;
+    return g_game_session;
 }
 
 bool world_hud_get_local_player(VehicleSnapshot& out) {
@@ -3671,7 +3678,7 @@ void world_hud_reset_test_state() {
     std::lock_guard<std::mutex> guard(g_world_mutex);
     g_test_override_active = false;
     g_local_gameplay = false;
-    g_session_mode = nullptr;
+    g_game_session = {};
     g_balance_valid = false;
     g_native_windows_current.store(0, std::memory_order_release);
     g_native_windows_previous.store(0, std::memory_order_release);
