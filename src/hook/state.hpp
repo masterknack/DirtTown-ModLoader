@@ -7,6 +7,7 @@
 #include "third_party/minhook/include/MinHook.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -22,6 +23,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -31,7 +33,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.10"
+#define MODLOADER_VERSION "0.8.11"
 #endif
 
 namespace dt_hook {
@@ -399,20 +401,39 @@ std::vector<VehicleSnapshot> world_hud_get_vehicles();
 bool world_hud_get_active_vehicle(VehicleSnapshot& out);
 bool world_hud_local_context_available();
 bool world_hud_local_gameplay_active();
+struct GameSessionSnapshot {
+    const char* mode = nullptr;
+    const char* role = nullptr;
+};
+GameSessionSnapshot world_hud_game_session();
 bool world_hud_get_local_player(VehicleSnapshot& out);
+bool world_hud_player_teleport_available();
+const char* world_hud_teleport_local_player(float x, float z, const char*& detail);
+bool world_hud_vehicle_model_paint_available();
+bool world_hud_vehicle_model_paint_profile_available();
+const char* world_hud_set_vehicle_model_paint(std::string_view model, std::string_view part,
+                                              const std::array<float, 3>& rgb, bool save_in_profile);
 bool world_hud_get_balance(double& out);
 const char* world_hud_change_balance(double value, bool absolute, double& out);
 bool world_hud_get_vehicle_by_id(uint32_t id, VehicleSnapshot& out);
 size_t world_hud_vehicle_count();
 bool world_hud_vehicle_tuning_available();
 bool world_hud_vehicle_physics_available();
+bool world_hud_vehicle_traction_available();
 void world_hud_begin_vehicle_physics(const void* sim);
 void world_hud_end_vehicle_physics();
-enum class VehiclePhysicsProperty { EngineTorque, EngineMaxRpm, GearRatioScale };
+enum class VehiclePhysicsProperty { EngineTorque, EngineMaxRpm, GearRatioScale, Rimpull, EnginePower };
 const char* world_hud_set_vehicle_physics(const std::wstring& owner, uint32_t id,
                                          VehiclePhysicsProperty property, float value);
 bool world_hud_vehicle_lifecycle_available();
 bool world_hud_vehicle_placement_available();
+bool world_hud_vehicle_catalog_available();
+struct VehicleSpawnOption {
+    const char* class_name;
+    bool delivery;
+    bool placement;
+};
+std::vector<VehicleSpawnOption> world_hud_vehicle_spawn_options();
 struct VehicleSpawnPlacement {
     enum class Mode { Delivery, InFront, Coordinates };
     Mode mode = Mode::Delivery;

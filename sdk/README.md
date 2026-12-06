@@ -1,6 +1,6 @@
 # DirtTown ModLoader SDK
 
-Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.10` targets the full Windows x64 game (App ID `5275590`, build `27140130`) through Dynamic Overlay. Check optional capabilities with `dt.has(...)` after a game update.
+Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.11` targets the full Windows x64 game (App ID `5275590`, build `27140130`) through Dynamic Overlay. Check optional capabilities with `dt.has(...)` before using them.
 
 ## Start Here
 
@@ -16,23 +16,32 @@ Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on S
   Read [`docs/WORLD_MAP_HUD.md`](docs/WORLD_MAP_HUD.md).
 - **Want vehicle telemetry, live drivetrain tuning, or reversible game features?**
   Read [`docs/VEHICLES_AND_FEATURES.md`](docs/VEHICLES_AND_FEATURES.md).
+- **Want to list paintable parts and change vehicle colors during gameplay?**
+  Read [the model palette API](docs/LUA_SCRIPTING.md#experimental-live-model-palette).
+- **Want to relocate the local player or adjust credits?**
+  Read [`docs/PLAYER_AND_ECONOMY.md`](docs/PLAYER_AND_ECONOMY.md).
 - **Curious about upcoming SDK APIs (`v0.9.0`)?**
   Read [`DESIGN.md`](DESIGN.md).
 
 ## Release Packages
 
-Each release ships two SDK archives:
+Stable releases ship two SDK archives:
 
 - **`DirtTown-ModLoader-SDK-vX.Y.Z.zip`** — guides (`sdk/docs/`), architecture spec (`DESIGN.md`), LuaLS stubs (`sdk/lua/`), and starter templates (`sdk/templates/`), without example mod folders.
 - **`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`** — full SDK including runnable example mods under `sdk/examples/`.
 
-## What is Available in `v0.8.10`
+## What's new in 0.8.11
 
-- **Player and credits**: read the local walker or occupied vehicle and use the native credit balance during gameplay. See [Player and Economy](docs/PLAYER_AND_ECONOMY.md) and the [Credit Manager](examples/lua_credit_manager/) example.
+The [0.8.11 SDK guide](docs/SDK_0_8_11.md) covers the development milestones, new API contracts, compatibility checks, examples, persistence and outstanding Trainer work.
+
+## What is Available in `v0.8.11`
+
+- **Dirt Town Trainer** demonstrates local gameplay controls for the player, credits, weather, the sun, vehicle tuning and setup, delivery, model paint, and the native HUD. [Dirt Town Trainer](examples/lua_trainer/)
+- **Player and credits**: classify the game session and read the multiplayer role where available, inspect the local walker or occupied vehicle, relocate the local walker on foot, and use the native credit balance during gameplay. See [Player and Economy](docs/PLAYER_AND_ECONOMY.md) and the [Credit Manager](examples/lua_credit_manager/) example.
 - **Experimental paint shop swatches**: [Workshop Teal](examples/lua_workshop_teal/) demonstrates [append-only native palette registration](docs/LUA_SCRIPTING.md#experimental-paint-shop-swatches) through `dt.paint.add`.
-
-- **Current map, environment, and native HUD**: read the map identity, place minimap markers, or change supported native HUD slots with [World, Map & HUD](docs/WORLD_MAP_HUD.md).
-- **Vehicle telemetry, delivery, and entity snapshots**: read active-vehicle speed and RPM, select a drive range, tune a supported wheel drivetrain, or spawn mod-owned vehicles at the delivery point, ahead of the player, or at map coordinates. See [Vehicles & Reversible Game Features](docs/VEHICLES_AND_FEATURES.md).
+- **Current map, weather, and native HUD**: read the map identity, place minimap markers, override rain and snow or temperature, and change supported native HUD slots. [World, Map & HUD](docs/WORLD_MAP_HUD.md)
+- **Vehicle telemetry, delivery, and entity snapshots**: query the native delivery catalogue, read active-vehicle speed and RPM, tune supported wheel and traction drives, or spawn mod-owned vehicles at the delivery point, ahead of the player, or at map coordinates. See [Vehicles & Reversible Game Features](docs/VEHICLES_AND_FEATURES.md) and the [vehicle tuning matrix](docs/VEHICLE_TUNING_MATRIX.md).
+- **Experimental model paint**: discover 43 stock paint areas across six models, apply a local palette color on a gameplay tick, and opt into saving through the player profile shared across the player's worlds. Trainer 0.6.1 also offers restart-applied model paint settings for four Bandvagn parts. The expanded paint controls and profile reload await in-game verification. [Model paint API](docs/LUA_SCRIPTING.md#experimental-live-model-palette) · [Trainer](examples/lua_trainer/)
 - **Resource overrides & direct `.zip` mods**: replace any file inside `data.pack` (TOML configs, meshes, textures, audio) by placing it at the matching path under `mods/<ModName>/`, or drop `mods/<ModName>.zip` straight into `mods/` without unpacking (preflight TOML validation catches syntax/type issues and typos before launch).
 - **Sandboxed Lua 5.4 resource patching (`v0.8.4+`)**: place scripts under `mods/<ModName>/scripts/*.lua` to patch TOML and text resources dynamically without replacing whole files:
   - `dt.on_resource(pattern, fn)` — exact path (`"machines/truck.toml"`) or wildcard (`"machines/*.toml"`).
@@ -60,19 +69,27 @@ Each release ships two SDK archives:
 - [`docs/IN_GAME_UI.md`](docs/IN_GAME_UI.md) — guide to building native-styled in-game UI panels, HUDs, and `on_frame` hooks.
 - [`docs/TICK_AND_INPUT.md`](docs/TICK_AND_INPUT.md) — guide to fixed-timestep simulation hooks (`dt.events.on_tick`) and live action queries (`dt.input.*`).
 - [`docs/WORLD_MAP_HUD.md`](docs/WORLD_MAP_HUD.md) — active-map identity, camera, weather, terrain, and supported HUD slots.
+- [`docs/PLAYER_AND_ECONOMY.md`](docs/PLAYER_AND_ECONOMY.md) — session mode, player snapshots, on-foot relocation, and credits.
 - [`docs/VEHICLES_AND_FEATURES.md`](docs/VEHICLES_AND_FEATURES.md) — vehicle telemetry, physics, placement, entity snapshots, and reversible feature controls.
+- [`docs/VEHICLE_TUNING_MATRIX.md`](docs/VEHICLE_TUNING_MATRIX.md) — model-by-model tuning and readout availability.
+- [`docs/SDK_0_8_11.md`](docs/SDK_0_8_11.md) — changes across the 0.8.11 development cycle and how to use them.
 - [`DESIGN.md`](DESIGN.md) — SDK architecture specification and milestone roadmap (`v0.8.4` – `v0.9.0`).
 - [`lua/dt.lua`](lua/dt.lua) — LuaLS / EmmyLua type definitions.
 - [`templates/mod.toml`](templates/mod.toml) — starter mod manifest template.
 - [`templates/init.lua`](templates/init.lua) — starter Lua 5.4 script template.
-- [`examples/basic_override/`](examples/basic_override/) — minimal full-file resource override example *(in `SDK-Examples` ZIP)*.
-- [`examples/lua_patch/`](examples/lua_patch/) — conflict-free Lua 5.4 TOML patch example *(in `SDK-Examples` ZIP)*.
-- [`examples/lua_ui_panel/`](examples/lua_ui_panel/) — live FPS telemetry HUD & interactive native UI panel example *(in `SDK-Examples` ZIP)*.
-- [`examples/lua_tick_input/`](examples/lua_tick_input/) — fixed-step simulation tick & live input monitor HUD example *(in `SDK-Examples` ZIP)*.
-- [`examples/lua_world_map_hud/`](examples/lua_world_map_hud/) — world data, map markers, and native vehicle HUD example *(in `SDK-Examples` ZIP)*.
-- [`examples/lua_realistic_vehicle_hud/`](examples/lua_realistic_vehicle_hud/) — speedometer and tachometer *(in `SDK-Examples` ZIP)*.
-- [`examples/lua_drive_range/`](examples/lua_drive_range/) — local drive range selector and engine/transmission tuning panel for the full Steam build *(in `SDK-Examples` ZIP)*.
-- [`examples/lua_vehicle_lifecycle/`](examples/lua_vehicle_lifecycle/) — native vehicle delivery, terrain placement, return, and entity snapshots *(in `SDK-Examples` ZIP)*.
+The examples below are included in the `SDK-Examples` ZIP.
+
+- [`examples/basic_override/`](examples/basic_override/) — minimal full-file resource override example.
+- [`examples/lua_patch/`](examples/lua_patch/) — conflict-free Lua 5.4 TOML patch example.
+- [`examples/lua_ui_panel/`](examples/lua_ui_panel/) — live FPS telemetry HUD & interactive native UI panel example.
+- [`examples/lua_tick_input/`](examples/lua_tick_input/) — fixed-step simulation tick & live input monitor HUD example.
+- [`examples/lua_world_map_hud/`](examples/lua_world_map_hud/) — world data, weather requests, map markers, and native vehicle HUD.
+- [`examples/lua_realistic_vehicle_hud/`](examples/lua_realistic_vehicle_hud/) — speedometer and tachometer.
+- [`examples/lua_drive_range/`](examples/lua_drive_range/) — local drive range selector and engine/transmission tuning panel for the full Steam build.
+- [`examples/lua_vehicle_lifecycle/`](examples/lua_vehicle_lifecycle/) — native vehicle delivery, terrain placement, return, and entity snapshots.
+- [`examples/lua_credit_manager/`](examples/lua_credit_manager/) — native local credit balance and simulation-tick writes.
+- [`examples/lua_workshop_teal/`](examples/lua_workshop_teal/) — custom swatch registration for the native paint shop.
+- [`examples/lua_trainer/`](examples/lua_trainer/) — integrated local gameplay Trainer, including model paint and precipitation controls.
 
 ---
 

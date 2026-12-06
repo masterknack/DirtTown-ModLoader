@@ -5,17 +5,24 @@
 
 Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** manager, and Steam session launcher for **Dirt Town** on Windows.
 
-- **Latest release** [`v0.8.10`](https://github.com/masterknack/DirtTown-ModLoader/releases/tag/v0.8.10)
+- **Version documented** `v0.8.11`. [GitHub Releases](https://github.com/masterknack/DirtTown-ModLoader/releases)
 - **Release packages:**
-  - **Players (Windows x64):** `DirtTown-ModLoader-v0.8.10-win64.zip`
-  - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.10.zip`
-  - **Mod creators (SDK, with examples):** `DirtTown-ModLoader-SDK-Examples-v0.8.10.zip`
+  - **Players (Windows x64):** `DirtTown-ModLoader-v0.8.11-win64.zip`
+  - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.11.zip`
+  - **Mod creators (SDK, with examples):** `DirtTown-ModLoader-SDK-Examples-v0.8.11.zip`
 - **Verified Steam release** Dirt Town for Windows x64, App ID `5275590`, build `27140130`. On later builds, Dynamic Overlay requires matching resource signatures and optional engine APIs activate only when their checks pass. Default launch falls back to Archive Mode if the resource hook is unavailable.
 - **Documentation:** [Changelog](CHANGELOG.md) | [Security Policy](SECURITY.md) | [Hook details](src/hook/README.md) | [Modding SDK](sdk/README.md) | [SDK Design](sdk/DESIGN.md) | [Release process](RELEASING.md) | [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap)
 
 Version `0.8.9` brings Dynamic Overlay, ZIP and Lua mods, and the in-game MODS panel to the full Steam release. Lua mods can read speed and RPM, tune the engine and transmission on supported vehicles, spawn vehicles ahead of the player or at map coordinates, and return vehicles they spawned. The SDK also covers game actions, active map identity, minimap markers, native HUD visibility, weather, and sky control. [Modding SDK](sdk/README.md)
 
 Version `0.8.10` adds player and credit APIs, expanded native HUD controls, a paint shop extension, issue reporting from MODS, and opt-in ModLoader updates.
+
+## What's new in 0.8.11
+
+- **Trainer 0.6.1** combines local teleportation, supported delivery and tuning, weather, part paint and native HUD controls. Install the Trainer from SDK Examples. [Trainer guide](sdk/examples/lua_trainer/)
+- **Paint and weather** include 43 live stock paint areas, optional player-profile colors, Bandvagn paint settings applied on restart, and separate rain and snow intensity controls. A site's own colors can override the remembered profile color when it loads.
+- **SDK** adds the native delivery catalogue, local on-foot teleportation, tractive force and power control for supported vehicles, and read-only session roles. [0.8.11 SDK and API guide](sdk/docs/SDK_0_8_11.md)
+- **Compatibility** skips mods with missing replacement targets for the current launch and keeps their saved configuration. `--check-mods` still reports missing targets as errors.
 
 ## Screenshots
 
@@ -32,7 +39,7 @@ Version `0.8.10` adds player and credit APIs, expanded native HUD controls, a pa
 
 No Python installation is required to use the packaged executable.
 
-1. Download **`DirtTown-ModLoader-v0.8.10-win64.zip`** and verify it against the accompanying `.sha256` file. [Download v0.8.10](https://github.com/masterknack/DirtTown-ModLoader/releases/tag/v0.8.10)
+1. Download **`DirtTown-ModLoader-v0.8.11-win64.zip`** and verify it against the accompanying `.sha256` file. [GitHub Releases](https://github.com/masterknack/DirtTown-ModLoader/releases)
 2. Extract **`modloader_dt.exe`** and the **`modloader/`** folder (which includes `modloader/dt_hook.dll`) into your Dirt Town Steam installation folder, next to `dirttown.exe` and `data.pack`.
    - *Upgrading from `v0.8.2`?* Remove the old `modloader/dirt_town_mod_overlay.dll`. Existing `modloader/load-order.toml` and `modloader/game-archive.json` files are migrated automatically to `modloader/config.toml` and hidden `modloader/.state.json`.
 3. Close the game if it is running (Steam itself can stay open).
@@ -52,7 +59,9 @@ No Python installation is required to use the packaged executable.
 
 ## Dynamic Overlay vs. Archive Mode
 
-ModLoader supports two launch modes. Both apply exact-path replacements for files that already exist inside `data.pack`; **Dynamic Overlay** also executes sandboxed **Lua 5.4** resource patch scripts (`mods/<ModName>/scripts/*.lua`).
+ModLoader supports two launch modes. Both apply exact-path replacements for files in the current `data.pack`. **Dynamic Overlay** also executes sandboxed **Lua 5.4** resource patch scripts (`mods/<ModName>/scripts/*.lua`).
+
+If a replacement target is missing, both launch modes report the mod and path and skip that entire mod for the session, including its Lua scripts. Compatible mods still load and the saved enabled state stays the same. `--check-mods` reports a missing target in an enabled, selected mod as an error. An invalid or unreadable `data.pack` prevents startup.
 
 | Aspect | Dynamic Overlay | Archive Mode |
 | :--- | :--- | :--- |
@@ -230,7 +239,8 @@ Run `.\modloader_dt.exe --help` for the full list of CLI flags.
 
 - **Multiplayer:** Full multiplayer compatibility for Lua mods is not currently supported. Network-related capabilities are under development and will be introduced gradually as safe integration points are verified.
 - **Vehicle lifecycle:** Vehicle spawning and removal are currently designed for local gameplay sessions. Vehicle persistence depends on the native game's save mechanisms; session-scoped vehicle IDs do not persist across map reloads.
-- **Vehicle persistence (under investigation):** Spawned vehicles have been reported to disappear after reloading a multiplayer session. The root cause has not yet been confirmed. See [#2](https://github.com/masterknack/DirtTown-ModLoader/issues/2).
+- **Vehicle persistence:** 0.8.11 corrects native ownership for newly placed vehicles in solo play. The multiplayer reload report remains open. See [Issue #2](https://github.com/masterknack/DirtTown-ModLoader/issues/2).
+- **Trainer scope:** Physical wind, repair, refuelling, in-place recovery of overturned vehicles, Fly/No Clip and multiplayer mod actions remain unfinished. See the [0.8.11 SDK guide](sdk/docs/SDK_0_8_11.md).
 
 For current bug reports and feature requests, see [GitHub Issues](https://github.com/masterknack/DirtTown-ModLoader/issues). Follow planned improvements and development progress on the [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap).
 
@@ -258,7 +268,7 @@ Follow the [DirtTown-ModLoader Public Roadmap](https://trello.com/b/QNx3hvY7/dir
 
 | Milestone | Status | Scope |
 | :--- | :--- | :--- |
-| **`v0.8.11`** | In development | Official demo trainer as an SDK reference example; conditional network API MVP (`dt.net.*`), gated on verifying a safe game transport/integration point. No guarantee of full multiplayer compatibility or physics synchronization. |
+| **`v0.8.11`** | This version | Local Trainer, selected native player and vehicle APIs, part paint, precipitation controls and incompatible mod handling. Mod networking remains deferred. |
 | **`v0.8.12`** | Planned | SDK stabilization, capability/stub/doc reconciliation, unload/rollback verification, and API freeze preparation. |
 | **`v0.9.0`** | Planned | First full Modding SDK release (`DirtTown-ModLoader-SDK-v0.9.0.zip`), freezing only implemented and verified API contracts, with beginner quick-start and multi-mod examples. |
 

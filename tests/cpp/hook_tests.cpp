@@ -2,6 +2,8 @@
 #include "scanner.hpp"
 #include "script_host.hpp"
 #include "paint_shop.hpp"
+#include "vehicle_paint.hpp"
+#include "vehicle_paint_catalog.hpp"
 
 using namespace dt_hook;
 
@@ -111,6 +113,15 @@ int main() {
     paint_shop_truncate(1);
     if (paint_shop_count() != 1 || paint_shop_add("third.teal", teal)) return 235;
     paint_shop_truncate(0);
+    const auto* excavator_bucket = find_vehicle_paint_area("excavator", "bucket");
+    const auto* loader_bucket = find_vehicle_paint_area("large_loader", "bucket");
+    constexpr std::array<float, 3> color{0.25f, 0.5f, 0.75f};
+    if (std::size(kVehiclePaintAreas) != 43 || !excavator_bucket || !loader_bucket ||
+        excavator_bucket->palette_model != "excavator_bucket" ||
+        loader_bucket->palette_model != "large_bucket" ||
+        vehicle_paint_input_error("dozer", "track_frames", color) ||
+        find_vehicle_paint_area("bandvagn", "body") ||
+        find_vehicle_paint_area("hauler", "hood")) return 245;
     const std::wstring test_dir = module_directory();
     const std::wstring runtime_dir = test_dir + L"\\.runtime";
     CreateDirectoryW(runtime_dir.c_str(), nullptr);
@@ -1285,6 +1296,17 @@ int main() {
         assert(not dt.map.remove_marker("same-id"))
         assert(dt.map.set_marker("same-id", { x = 0, z = 0 }))
         assert(dt.map.clear_markers() == 1)
+        assert(dt.hud.set_visible("mission_note", false))
+        assert(dt.hud.set_visible("mission_note", true))
+        assert(not dt.hud.is_visible("mission_note"))
+        assert(not dt.has("vehicle_model_paint"))
+        assert(not dt.has("vehicle_model_paint_profile"))
+        assert(#dt.paint.model_parts() == 0)
+        assert(not pcall(dt.paint.set_model_part, "truck", "hood", 0.1, 0.2, 0.3, "yes"))
+        local ok, why = dt.paint.set_model_part("truck", "hood", 0.1, 0.2, 0.3)
+        assert(not ok and why == "unsupported_build")
+        ok, why = dt.paint.set_model_part("truck", "hood", -1e-100, 0.2, 0.3)
+        assert(not ok and why == "invalid_color")
     )LUA";
     if (!script_host_load_source(L"other-test", L"OtherTest", L"OtherTest/scripts/a.lua", second_marker_lua, lua_err)) return 168;
     auto markers = script_host_list_map_markers();
@@ -1537,6 +1559,7 @@ int main() {
             assert(act.physics.stock_engine_max_rpm == 2000 and act.physics.engine_max_rpm == 2200)
             assert(act.physics.idle_rpm == 700 and act.physics.gear_ratio_scale == 1.125)
             assert(act.physics.drive_force == 100)
+            assert(act.traction == nil)
             assert(act.top_speed == 9.5 and act.range == 2 and act.range_count == 3)
             local got = dt.vehicle.get(2)
             assert(got ~= nil and got.name == "truck" and got.pos.x == -20)
@@ -1550,6 +1573,13 @@ int main() {
             assert(request == nil and rejected == "unsupported_build")
             assert(dt.vehicle.result(42) == nil)
             assert(not pcall(dt.vehicle.remove, 0))
+            assert(not dt.has("player_teleport"))
+            local moved, move_reason = dt.player.teleport({x = 10, z = 20})
+            assert(moved == false and move_reason == "unsupported_build")
+            for _, point in ipairs({{}, {x = 1, z = math.huge}, {x = 1e100, z = -1}}) do
+                moved, move_reason = dt.player.teleport(point)
+                assert(moved == false and move_reason == "invalid_position")
+            end
             assert(not dt.has("vehicle_tuning"))
             local accepted, reason = dt.vehicle.set(act.id, "range", 1)
             assert(not accepted and reason == "unsupported_build")
@@ -1592,6 +1622,28 @@ int main() {
         )LUA";
         if (!script_host_load_source(L"veh-feat-test", L"VehFeatTest", L"VehFeatTest/scripts/init.lua", v089_lua, lua_err)) return 199;
 
+        v1.has_physics = false;
+        v1.has_traction = true;
+        v1.stock_rimpull = 100000; v1.rimpull = 110000;
+        v1.stock_engine_power = 150000; v1.engine_power = 165000;
+        world_hud_set_test_vehicles({v1, v2});
+        const std::string traction_lua = R"LUA(
+            local vehicle = assert(dt.vehicle.active())
+            assert(vehicle.physics == nil and dt.vehicle.get(2).traction == nil)
+            local drive = assert(vehicle.traction)
+            assert(drive.stock_rimpull == 100000 and drive.rimpull == 110000)
+            assert(drive.stock_engine_power == 150000 and drive.engine_power == 165000)
+            assert(drive.drive_force == 100)
+            assert(not dt.has("vehicle_traction"))
+            local accepted, reason = dt.vehicle.set(vehicle.id, "rimpull", 110000)
+            assert(not accepted and reason == "unsupported_build")
+            accepted, reason = dt.vehicle.set(vehicle.id, "engine_power", nil)
+            assert(not accepted and reason == "unsupported_build")
+            assert(not pcall(dt.vehicle.set, vehicle.id, "engine_power", math.huge))
+        )LUA";
+        if (!script_host_load_source(L"veh-traction-test", L"VehTractionTest",
+                                     L"VehTractionTest/scripts/init.lua", traction_lua, lua_err)) return 199;
+
         // Shutdown must automatically restore all overridden feature flags.
         script_host_shutdown();
         GameFeatureSnapshot restored{};
@@ -1619,6 +1671,10 @@ int main() {
         const auto initial_errors = script_host_summary().runtime_errors;
         const std::string source = R"LUA(
             assert(dt.has("economy_api") and dt.has("player_api"))
+            assert(dt.has("game_session"))
+            local session = assert(dt.game.session())
+            assert(session.mode == "local" and session.local_mutations and session.role == nil)
+            assert(not dt.has("vehicle_spawn_catalog") and #dt.vehicle.spawn_options() == 0)
             assert(dt.economy.balance() == 20.25)
             local player = assert(dt.player.current())
             assert(player.mode == "on_foot" and player.pos.x == 12.5 and player.id == 42)
@@ -1638,6 +1694,12 @@ int main() {
                     assert(dt.economy.add(36.75) == 36.75)
                 else
                     assert(dt.economy.balance() == nil and dt.player.current() == nil)
+                    local state = assert(dt.game.session())
+                    local modes = {"local", "multiplayer", "replay", "editor",
+                                   "multiplayer", "multiplayer", "multiplayer", "multiplayer"}
+                    local roles = {[2] = "client", [5] = "host"}
+                    assert(state.mode == modes[tick] and not state.local_mutations)
+                    assert(state.role == roles[tick])
                     local updated, why = dt.economy.add(100)
                     assert(updated == nil and why == "local_gameplay_required")
                 end
@@ -1649,6 +1711,30 @@ int main() {
         sim[0x157E8] = 1;
         world_hud_set_test_local_context(sim.data());
         script_host_dispatch_tick(1.0f / 60.0f, 2);
+        sim[0x157EA] = 1;
+        world_hud_set_test_local_context(sim.data());
+        script_host_dispatch_tick(1.0f / 60.0f, 3);
+        sim[0x157E8] = 0;
+        sim[0x157EA] = 0;
+        sim[0x10490] = 1;
+        world_hud_set_test_local_context(sim.data());
+        script_host_dispatch_tick(1.0f / 60.0f, 4);
+        sim[0x10490] = 0;
+        sim[0x157E8] = 1;
+        sim[0x15069] = 1;
+        world_hud_set_test_local_context(sim.data());
+        script_host_dispatch_tick(1.0f / 60.0f, 5);
+        sim[0x15790] = 1;
+        world_hud_set_test_local_context(sim.data());
+        script_host_dispatch_tick(1.0f / 60.0f, 6);
+        sim[0x15790] = 0;
+        sim[0x15069] = 2;
+        world_hud_set_test_local_context(sim.data());
+        script_host_dispatch_tick(1.0f / 60.0f, 7);
+        sim[0x15069] = 1;
+        sim[0x157E8] = 2;
+        world_hud_set_test_local_context(sim.data());
+        script_host_dispatch_tick(1.0f / 60.0f, 8);
         std::memcpy(&balance, sim.data() + credits_offset, sizeof(balance));
         if (balance != 36.75 || script_host_summary().runtime_errors != initial_errors) return 231;
         script_host_shutdown();
@@ -1702,6 +1788,10 @@ int main() {
             w = dt.world.weather()
             assert(w.temp_c == -50 and w.snow_m_h == 2.5 and w.snowing == true)
             assert(w.cycle == false and w.precipitation == true and w.overridden == true)
+
+            assert(dt.world.set_weather({ rain_mm_h = 6, snow_m_h = 0 }))
+            w = dt.world.weather()
+            assert(w.temp_c == 14 and w.rain_mm_h == 6 and w.overridden)
 
             assert(dt.world.clear_weather() == true)
             w = dt.world.weather()

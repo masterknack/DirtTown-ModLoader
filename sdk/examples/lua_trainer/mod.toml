@@ -1,0 +1,8 @@
+[mod]
+id = "lua-trainer"
+name = "Dirt Town Trainer"
+version = "0.6.1"
+author = "MasterKnack"
+description = "Adjust local credits, weather, sun time, vehicle setup and paint. Deliver and return vehicles and control supported HUD elements."
+enabled = true
+priority = 0

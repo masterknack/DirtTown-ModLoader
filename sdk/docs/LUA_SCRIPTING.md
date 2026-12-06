@@ -98,6 +98,26 @@ end
 
 [Workshop Teal](../examples/lua_workshop_teal/) uses `dt.paint.add(id, r, g, b)` during script initialization. The ID is scoped to the calling mod. Use 1–32 ASCII letters, digits, dots, underscores or hyphens, and RGB components from `0.0` to `1.0`. The native grid on build `27140130` has room for a shared row of two extra swatches. Registrations use script load order. A successful call returns `true`. Failure returns `false` and a reason (`unsupported`, `initialization_only`, `invalid_id`, `invalid_color`, `duplicate_id`, or `palette_full`). Gate scripts on `dt.has("paint_shop_api")`. Extra swatches are drawn only in local gameplay. The shop's 24 stock entries are compiled into the game, and overriding `paints.toml` has no effect on them.
 
+### Experimental live model palette
+
+On Steam build `27140130`, check `dt.has("vehicle_model_paint")`. From ModLoader `0.8.11-dev8`, `dt.paint.model_parts()` returns an array of entries shaped like `{model = "truck", parts = {"cab", "hood", ...}}`. It covers 43 stock paint areas across the pick-up, compactor, dozer, excavator, hauler and large loader, and returns an empty list when the capability is unavailable. The dev7 API supports only `truck` / `hood` and does not have `model_parts()`. Guard the function as well as the capability when supporting both versions.
+
+Call `dt.paint.set_model_part(model, part, r, g, b[, save_in_profile])` from `dt.events.on_tick` in local gameplay. RGB components must be finite numbers from `0` to `1`. Matching vehicles share the color through the local player's active model palette. The model and part keys come from `model_parts()`, including `excavator` / `bucket` and `large_loader` / `bucket`. The loader handles their native palette keys.
+
+```lua
+if dt.has("vehicle_model_paint") and type(dt.paint.model_parts) == "function" then
+    for _, model in ipairs(dt.paint.model_parts()) do
+        dt.log(model.model .. ": " .. table.concat(model.parts, ", "))
+    end
+end
+```
+
+[The Trainer example](../examples/lua_trainer/) queues changes from the panel and applies them in its next gameplay tick.
+
+The optional boolean `save_in_profile` defaults to `false` for a session-only change. From dev8, set it to `true` when `dt.has("vehicle_model_paint_profile")` to also update the native player profile. The game's normal save lifecycle writes the profile, which is shared across that player's worlds. A site with its own color for the same model part can override the remembered color on load. A successful call confirms the in-memory update. Persistence and reloading remain pending in-game verification.
+
+The call returns `true` after updating the requested palettes or `false, reason` on refusal. Reasons include `unsupported_build`, `tick_required`, `local_gameplay_required`, `unsupported_paint_area`, `invalid_color`, `palette_unavailable`, and `profile_paint_unavailable`. Invalid argument types raise a Lua error.
+
 ### Comment-Preserving TOML Helpers (`dt.toml`)
 
 All `dt.toml.*` helpers preserve existing comments, blank lines, and unrelated keys. Keys can be top-level (`"mass"`) or dotted `[section].key` paths (`"drive.engine_torque"`, `"body.color"`):

@@ -13,6 +13,7 @@ local slot_index = 1
 local terrain_height
 local marker_active = false
 local last_map_event = "none"
+local weather_status
 
 dt.events.on("map_loaded", function(map)
     last_map_event = "loaded " .. map.id
@@ -20,6 +21,7 @@ end)
 dt.events.on("map_unloaded", function(map)
     last_map_event = "unloaded " .. map.id
     terrain_height = nil
+    weather_status = nil
 end)
 
 if has_world and has_camera and dt.has("tick_events") then
@@ -31,7 +33,7 @@ if has_world and has_camera and dt.has("tick_events") then
 end
 
 dt.ui.panel("world_map_hud", "World & HUD", function(ui)
-    local current_map = has_world and dt.map.current()
+    local current_map = has_map and dt.map.current()
     local world = has_world and dt.world.time()
     local weather = has_world and dt.world.weather()
     local camera = has_camera and dt.camera.get()
@@ -41,10 +43,24 @@ dt.ui.panel("world_map_hud", "World & HUD", function(ui)
         ui.text("Map: none (" .. last_map_event .. ")", "muted")
     end
     if world then ui.text(string.format("World tick %d  |  %.1f s", world.tick, world.seconds)) end
-    if weather then ui.text(string.format("Temperature %.1f C  |  Rain %.1f mm/h", weather.temp_c, weather.rain_mm_h)) end
+    if weather then
+        ui.text(string.format("Temperature %.1f C  |  Rain %.1f mm/h  |  Snow %.1f mm/h",
+            weather.temp_c, weather.rain_mm_h, weather.snow_m_h * 1000))
+    end
     if weather and has_weather_control then
-        if ui.button("Set temperature to 22 C") then dt.world.set_weather({temp_c = 22, cycle = false}) end
-        if ui.button("Restore weather") then dt.world.clear_weather() end
+        local options
+        if ui.button("Set temperature to 22 C") then options = {temp_c = 22} end
+        if ui.button("Set rain to 20 mm/h") then options = {rain_mm_h = 20, snow_m_h = 0} end
+        if ui.button("Set snow to 10 mm/h") then options = {rain_mm_h = 0, snow_m_h = 0.01} end
+        if options then
+            local ok, reason = dt.world.set_weather(options)
+            weather_status = ok and "Weather override requested." or ("Weather rejected: " .. tostring(reason))
+        end
+        if ui.button("Restore weather") then
+            dt.world.clear_weather()
+            weather_status = "Weather override released."
+        end
+        if weather_status then ui.text(weather_status) end
     end
     local env = has_env_control and dt.world.env()
     if env then

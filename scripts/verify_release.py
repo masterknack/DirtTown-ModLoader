@@ -6,6 +6,9 @@ import argparse
 import hashlib
 import hmac
 import re
+import shutil
+import stat
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -32,6 +35,7 @@ REQUIRED_ENTRIES_BY_PROFILE = {
         "sdk/docs/TICK_AND_INPUT.md",
         "sdk/docs/WORLD_MAP_HUD.md",
         "sdk/docs/VEHICLES_AND_FEATURES.md",
+        "sdk/docs/VEHICLE_TUNING_MATRIX.md",
         "sdk/lua/dt.lua",
         "sdk/templates/mod.toml",
         "sdk/templates/init.lua",
@@ -47,6 +51,7 @@ REQUIRED_ENTRIES_BY_PROFILE = {
         "sdk/docs/TICK_AND_INPUT.md",
         "sdk/docs/WORLD_MAP_HUD.md",
         "sdk/docs/VEHICLES_AND_FEATURES.md",
+        "sdk/docs/VEHICLE_TUNING_MATRIX.md",
         "sdk/lua/dt.lua",
         "sdk/templates/mod.toml",
         "sdk/templates/init.lua",
@@ -96,6 +101,73 @@ PAINT_EXAMPLE_ENTRIES = {
     "sdk/examples/lua_workshop_teal/README.md",
 }
 
+SDK_0_8_11_GUIDE = "sdk/docs/SDK_0_8_11.md"
+
+TRAINER_EXAMPLE_ENTRIES = {
+    "sdk/examples/lua_trainer/mod.toml",
+    "sdk/examples/lua_trainer/scripts/init.lua",
+    "sdk/examples/lua_trainer/README.md",
+}
+
+# Exclusions apply both when collecting tracked SDK files and when checking ZIPs.
+FORBIDDEN_COMPONENTS = {
+    ".codex", ".git", ".github", ".agents", ".venv", "venv", "__pycache__",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", "cache", ".cache", "node_modules", "steamcmd",
+    "steamcmd.exe", "tests", "test", "testing", "tools", "tooling",
+}
+FORBIDDEN_SUFFIXES = {".pyc", ".pyo", ".pdb", ".pem", ".key", ".pfx", ".p12", ".credentials"}
+FORBIDDEN_NAMES = {
+    ".env", ".netrc", "_netrc", ".npmrc", ".pypirc", "credentials", "credentials.json",
+    "secrets.json", "token.json", "tokens.json", "id_rsa", "id_ed25519",
+}
+
+
+def _unsafe_path(name: str) -> bool:
+    parts = name.rstrip("/").split("/")
+    return (not name or name.startswith("/") or any(
+        not part or part in {".", ".."} or part[-1:] in {" ", "."}
+        or any(ord(char) < 32 or char in ':*?"<>|' for char in part)
+        or re.fullmatch(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", part)
+        for part in parts
+    ))
+
+
+def _forbidden_sdk_path(name: str) -> bool:
+    parts = name.rstrip("/").lower().split("/")
+    leaf = parts[-1]
+    return (bool(set(parts) & FORBIDDEN_COMPONENTS) or leaf in FORBIDDEN_NAMES
+            or any(part.startswith(("__test_", ".env.")) for part in parts)
+            or Path(leaf).suffix in FORBIDDEN_SUFFIXES)
+
+
+def stage_tracked_sdk(repo_root: str, stage_root: str, include_examples: bool) -> None:
+    """Copy only safe Git-tracked SDK files from the current checkout."""
+    repo, stage = Path(repo_root), Path(stage_root)
+    result = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "-z", "--", "sdk/"],
+        check=True, stdout=subprocess.PIPE,
+    )
+    for raw in result.stdout.split(b"\0"):
+        if not raw:
+            continue
+        name = raw.decode("utf-8", errors="strict")
+        if _unsafe_path(name) or _forbidden_sdk_path(name):
+            continue
+        if not include_examples and name.lower().startswith("sdk/examples/"):
+            continue
+        source = repo / name
+        # Never follow tracked symlinks or an SDK path redirected via a junction.
+        for parent in (source, *source.parents):
+            if parent == repo:
+                break
+            attributes = getattr(parent.lstat(), "st_file_attributes", 0)
+            if parent.is_symlink() or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError(f"SDK source contains a link: {name}")
+        target = stage / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+
+
 def verify_release_bundle(
     archive_path: Path,
     checksum_path: Path | None = None,
@@ -109,8 +181,16 @@ def verify_release_bundle(
     try:
         with zipfile.ZipFile(archive_path) as bundle:
             names = [entry.filename.replace("\\", "/") for entry in bundle.infolist()]
-            if len(names) != len(set(names)):
+            if len(names) != len({name.casefold() for name in names}):
                 raise ValueError("Release ZIP contains duplicate paths.")
+            if any(set(name.lower().split("/")) & {".codex", "steamcmd", "steamcmd.exe"} for name in names):
+                raise ValueError("Release ZIP contains local Codex or SteamCMD files.")
+            for entry, name in zip(bundle.infolist(), names):
+                mode = entry.external_attr >> 16
+                if _unsafe_path(name) or stat.S_ISLNK(mode):
+                    raise ValueError(f"Release ZIP contains an unsafe entry: {name}")
+                if profile != "release-win64" and _forbidden_sdk_path(name):
+                    raise ValueError(f"Release ZIP contains sensitive or test tooling entry: {name}")
             damaged = bundle.testzip()
             if damaged is not None:
                 raise ValueError(f"Release ZIP contains a damaged entry: {damaged}")
@@ -126,9 +206,28 @@ def verify_release_bundle(
         early_0_8_10 = version_number == (0, 8, 10) and version[4] in {"dev1", "dev2", "dev3", "dev4"}
         if profile == "sdk-examples" and version_number >= (0, 8, 10) and not early_0_8_10:
             required = required | PAINT_EXAMPLE_ENTRIES
+        if profile == "sdk-examples" and version_number >= (0, 8, 11):
+            required = required | TRAINER_EXAMPLE_ENTRIES
+        early_0_8_11 = version_number == (0, 8, 11) and version[4] in {
+            "dev1", "dev2", "dev3", "dev4", "dev5", "dev6", "dev7",
+        }
+        if profile in {"sdk", "sdk-examples"} and version_number >= (0, 8, 11) and not early_0_8_11:
+            required = required | {SDK_0_8_11_GUIDE}
     missing = sorted(required - set(names))
     if missing:
         raise ValueError(f"Release ZIP ({profile}) is missing required entries: {', '.join(missing)}")
+
+    if profile == "release-win64":
+        # Directory entries are optional; files must match the shipped contract exactly.
+        allowed_dirs = {"modloader/"}
+        unexpected = sorted(name for name in names if name not in required and name not in allowed_dirs)
+        if unexpected:
+            raise ValueError(f"Release ZIP ({profile}) contains unexpected entries: {', '.join(unexpected)}")
+    else:
+        unexpected = sorted(name for name in names if name not in {"LICENSE", "README.md", "sdk/"}
+                            and not name.startswith("sdk/"))
+        if unexpected:
+            raise ValueError(f"Release ZIP ({profile}) contains unexpected entries: {', '.join(unexpected)}")
 
     forbidden_prefixes = FORBIDDEN_PREFIXES_BY_PROFILE.get(profile, ())
     if forbidden_prefixes:

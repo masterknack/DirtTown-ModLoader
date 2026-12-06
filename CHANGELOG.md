@@ -2,6 +2,33 @@
 
 Notable changes and fixes for each version are listed here. Changes under **Unreleased** will be moved into a version entry when the next release is published.
 
+## [Unreleased]
+
+## [0.8.11] - 2026-12-06
+
+### Added
+
+- Added the Dirt Town Trainer SDK example. Its local gameplay panel provides player and vehicle readouts, credit controls, weather and sun-time controls, supported vehicle tuning and delivery, model paint, and native HUD controls.
+- Added on-foot teleportation to a saved marker, the initial on-foot position, or near a selected vehicle. Vehicle-adjacent requests check up to four candidate positions using the game's ground and collision rules.
+- Added the native vehicle delivery catalogue, placement at map coordinates or 6 metres ahead, and return of vehicles created by the Trainer during the current map session. An optional restart setting registers four stock models omitted from the original catalogue.
+- Added live tractive force and power tuning for supported drivetrains. The Trainer also saves model-wide settings for 16 machine configurations, applied when the game reads the model configuration after restarting ModLoader.
+- Added independent temperature, rain and snow intensity controls, alongside sun-time presets and a slider. Each weather field can be released while retaining the other requested fields.
+- Added direct painting for 43 stock parts across six models, with optional storage in the local player profile. The profile is shared across the player's worlds and a site's own color takes precedence on load. The Trainer also saves Bandvagn body, roof, stripe and wheel colors through model configuration applied after restart.
+- Added read-only session classification and optional host/client role reporting. Availability of local gameplay changes is shown in the Trainer.
+- Added an SDK paint-part catalogue, a [vehicle tuning matrix](sdk/docs/VEHICLE_TUNING_MATRIX.md), and a [0.8.11 SDK guide](sdk/docs/SDK_0_8_11.md). Updated examples cover model painting, weather, and vehicle delivery.
+
+### Fixed
+
+- Fixed startup when a mod targets a resource missing from the current `data.pack`. Dynamic Overlay and Archive Mode report and skip the entire incompatible mod for that session. `--check-mods` remains strict. Archive Mode leaves the archive untouched when no replacements remain and aborts on an invalid archive.
+- Fixed native player ownership for newly placed vehicles so supported local saves can restore them. The original multiplayer report remains unverified. [Issue #2](https://github.com/masterknack/DirtTown-ModLoader/issues/2)
+- Fixed the Vehicle Delivery example keeping a stale return control after the game reports that a vehicle is unavailable or no longer owned by the mod.
+- Fixed Trainer HUD restoration to release only the Trainer's own visibility rules. The game and other mods may still control their own rules.
+- Restored individual weather fields when their final override is released and preserved unrelated active overrides.
+
+### Trainer scope
+
+Some planned Trainer features remain unfinished in 0.8.11. Physical wind control, repair, refuelling, in-place vehicle upright, Fly/No Clip, and general multiplayer mod actions await verified game contracts. The paint profile reload and Bandvagn appearance after restart still require in-game verification.
+
 ## [0.8.10] - 2026-12-05
 
 ### Added

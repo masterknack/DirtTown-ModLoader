@@ -1,8 +1,8 @@
 [mod]
 id = "example-lua-world-map-hud"
 name = "Example Lua World, Map & HUD"
-version = "0.8.8-dev1"
+version = "0.8.11"
 author = "MasterKnack"
-description = "View simulation and camera data, place map markers, and try changes to the native vehicle HUD."
+description = "View world data, try weather controls, place map markers, and adjust native HUD elements."
 enabled = true
 priority = 0

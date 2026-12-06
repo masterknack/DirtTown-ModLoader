@@ -136,7 +136,17 @@ The product goal is to make the full game's meaningful systems observable and sa
 - On Steam build `27140130`, the forward station paint shop draws 24 RGB entries from a fixed executable table. Adding a `[[paint]]` record in `paints.toml` leaves that palette unchanged. A paint-shop addon needs a separately validated native extension point and a save/load test. ZIP resources outside the original archive still need their own registration path.
 - Connect ZIP addon install, manifest/ID/dependency/conflict validation, registration, in-game discoverability/use, and safe disable/removal. Test rollback and save compatibility. This is a bounded vertical slice, not a promise of arbitrary new machines or assets.
 
-### Phase 8 — v0.8.11: Network API MVP (Gated on Game Support)
+### Phase 8 — v0.8.11: Trainer, SDK Audit & Conditional Network API
+See the [0.8.11 SDK guide](docs/SDK_0_8_11.md) for the complete development history and migration notes.
+- `v0.8.11-dev1` adds the [Dirt Town Trainer](examples/lua_trainer/) example. It combines the existing player, map, economy, weather, vehicle, and HUD APIs in one local gameplay panel. Optional controls follow the current build capabilities. This milestone adds no new native API.
+- `v0.8.11-dev2` connects the existing vehicle lifecycle and native HUD feature APIs to the Trainer and documents the [current player and vehicle field contract](docs/PLAYER_AND_ECONOMY.md#player-and-vehicle-field-audit). In-game placement, return and HUD restoration require manual verification.
+- `v0.8.11-dev3` adds Trainer controls for sun time, all 12 classes accepted by the delivery API, and model-wide configuration for 16 machines and variants using the existing TOML and storage APIs. The setup applies on restart. Live adjustments continue to use the verified native drive range and wheel-drive interfaces. In-game verification is pending.
+- `v0.8.11-dev4` adds verified-build SDK interfaces for the native vehicle catalogue, local on-foot relocation, session mode and live tractive force and power. The Trainer combines tuning in **Vehicle** and uses the catalogue to show registered models. The launcher reports optional capabilities detected in the executable. In-game acceptance remains pending.
+- `v0.8.11-dev5` exposes the optional host or client role in the read-only session snapshot and explains delivery availability in the Trainer.
+- `v0.8.11-dev6` fixes native owner assignment for locally placed vehicles. Game saves can restore the vehicle. The mod's return authority stays scoped to the current map session.
+- `v0.8.11-dev7` adds obstruction details to relocation, nearby safe-position retries in the Trainer, scoped HUD restoration, independent temperature control, and experimental pick-up hood painting.
+- `v0.8.11-dev8` expands [model paint](docs/LUA_SCRIPTING.md#experimental-live-model-palette) to 43 stock areas with a discoverable catalogue and optional player-profile storage. The Trainer also exposes rain and snow intensity through the [existing weather API](docs/WORLD_MAP_HUD.md). In-game checks for the expanded palette, profile reload and intensity controls are pending.
+- Audit discovered player and vehicle fields by units, bounds, thread, lifetime and save behavior. Expose writes through validated engine operations. Use the Trainer to verify the user-facing result and rollback where supported.
 - The binary contains Steam transport and matchmaking, but that is not yet a mod API. Confirm transport and lobby lifecycle, peer identity/roles, host authority, protocol compatibility, and a message path before designing `dt.net.*`.
 - If supported, expose bounded, validated mod messages and session/peer lifecycle through Lua; gameplay mutations remain host-authoritative and allowlisted.
 - Verify with a real host and client. If there is no safe integration point or testable authority model, leave `net_api` deferred and do not imply physics or object replication.
@@ -179,8 +189,12 @@ The product goal is to make the full game's meaningful systems observable and sa
 | `vehicle_api` | `v0.8.9` | Live vehicle snapshots and active-seat speed, engine RPM, and available drive-range telemetry (`dt.vehicle.*`). |
 | `vehicle_tuning` | `v0.8.9` | Reversible local drive range selection with `dt.vehicle.set` on full Steam build `27140130`. |
 | `vehicle_physics` | `v0.8.9` | Reversible local engine and gear-ratio tuning for supported wheel-driven vehicles on full Steam build `27140130`. |
+| `vehicle_traction` | `v0.8.11-dev4` | Reversible tractive force and power through the native force limiter on full Steam build `27140130`. |
+| `vehicle_spawn_catalog` | `v0.8.11-dev4` | Read registered delivery and placement classes in the active local game. |
+| `player_teleport` | `v0.8.11-dev4` | Native on-foot relocation with terrain validation on a local gameplay tick. |
+| `game_session` | `v0.8.11-dev4` | Read-only gameplay session classification on full Steam build `27140130`. An optional multiplayer role is available from `v0.8.11-dev5`. |
 | `vehicle_lifecycle` | `v0.8.9` | Native delivery and return of mod-owned vehicles in local sessions on full Steam build `27140130`. |
-| `vehicle_placement` | `v0.8.9` | Native placement ahead of the player or at map coordinates, with exact-slot return on full Steam build `27140130`. |
+| `vehicle_placement` | `v0.8.9` | Native placement and exact-slot return on full Steam build `27140130`. Placements from dev6 onward register native local-player ownership for normal saves. |
 | `entity_api` | `v0.8.9` | Read-only machine roster with invalidating entity IDs on full Steam build `27140130`. |
 | `game_features` | `v0.8.9` | Allowlisted reversible session feature toggles (`dt.game.features / feature / set_feature_enabled / clear_feature`) |
 | `weather_control` | `v0.8.9` | Reversible live session weather control (`dt.world.set_weather`, `dt.world.clear_weather`). Supported on Steam build `27140130`. |
@@ -188,4 +202,6 @@ The product goal is to make the full game's meaningful systems observable and sa
 | `player_api` | `v0.8.10-dev1` | Local walker or occupied machine snapshot through `dt.player.current`. |
 | `economy_api` | `v0.8.10-dev1` | Read and change native credits in local gameplay through `dt.economy`. |
 | `paint_shop_api` | `v0.8.10-dev6` | Register a swatch during script initialization on Steam build `27140130`. Colors appear in a shared extra row during local gameplay. |
+| `vehicle_model_paint` | `v0.8.11-dev7` | Set colors in the active local model palette on Steam build `27140130`. Dev8 adds `dt.paint.model_parts()` and expands the stock catalogue. |
+| `vehicle_model_paint_profile` | `v0.8.11-dev8` | Optionally update the local player profile shared across worlds. The game writes it during normal play. A site's own color takes precedence on load. |
 | `net_api` | Deferred | No mod-facing network API; Steam transport discovery does not establish a safe message or replication contract. |

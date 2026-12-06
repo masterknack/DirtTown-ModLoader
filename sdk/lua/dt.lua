@@ -446,8 +446,9 @@ function dt_world.height_at(x, z) end
 function dt_world.weather() end
 
 ---Temporarily override live session weather (`temp_c`, `rain_mm_h`, `snow_m_h`, `cycle`, `precipitation`).
----Passing `nil` restores this mod's weather override. Automatically restored on mod unload.
----Requires capability `"weather_control"`.
+---Each call replaces this mod's rule. Pass retained fields to release individual fields.
+---Passing `nil` clears the rule. Values are restored on a simulation tick when no mod retains them.
+---Invalid, non-finite or empty option tables raise a Lua error. Requires `"weather_control"`.
 ---@param opts DtWeatherOptions|nil
 ---@return boolean ok
 ---@return string? err
@@ -560,11 +561,14 @@ function dt_hud.list() end
 ---@return DtNativeHudWindow[]
 function dt_hud.windows() end
 
+---Hide a supported slot for this mod with false. Pass true to release this mod's hide rule.
 ---@param name DtNativeHudSlot
 ---@param visible boolean
----@return boolean applied
+---@return boolean applied False when the slot is inactive
 function dt_hud.set_visible(name, visible) end
 
+---Return whether an active slot is allowed by the combined mod hide rules.
+---The game can still decide whether to draw the slot. Inactive slots return false.
 ---@param name DtNativeHudSlot
 ---@return boolean visible
 function dt_hud.is_visible(name) end
@@ -596,6 +600,13 @@ function dt_hud.clear(name) end
 ---@field gear_ratio_scale? number Effective multiplier for forward and reverse gear ratios
 ---@field drive_force? number Longitudinal drive force requested by the solver before traction limits
 
+---@class DtVehicleTractionSnapshot
+---@field stock_rimpull number Configured maximum tractive force in newtons
+---@field rimpull number Tractive force limit supplied to the last matching step in newtons
+---@field stock_engine_power number Configured engine power in watts
+---@field engine_power number Engine power supplied to the last matching step in watts
+---@field drive_force? number Requested drive force in newtons
+
 ---@class DtVehicleSnapshot
 ---@field id integer Session-stable vehicle ID (never a raw pointer)
 ---@field slot integer 1-based slot index in Sim.machines
@@ -608,11 +619,17 @@ function dt_hud.clear(name) end
 ---@field speed number Scalar speed in m/s
 ---@field speed_kmh number Scalar speed in km/h
 ---@field rpm? number Live engine revolutions per minute for the active vehicle
----@field rpm_max? number Configured engine maximum RPM for the active vehicle
+---@field rpm_max? number Effective sampled engine RPM limit for the active vehicle, including any live wheel-drive override
 ---@field top_speed? number Configured max speed in m/s (available on the active driven vehicle)
 ---@field range? integer 1-based active gear/speed range index (available on the active driven vehicle)
 ---@field range_count? integer Total available speed ranges (available on the active driven vehicle)
 ---@field physics? DtVehiclePhysicsSnapshot Active local native wheel-drive tuning and telemetry
+---@field traction? DtVehicleTractionSnapshot Active local tractive-force tuning and telemetry
+
+---@class DtVehicleSpawnOption
+---@field class string Native class identifier
+---@field delivery boolean The class is registered and accepted by the delivery API
+---@field placement boolean The class is registered and the terrain placement capability is available
 
 ---@class DtVehicleApi
 local dt_vehicle = {}
@@ -637,14 +654,20 @@ function dt_vehicle.count() end
 ---Request a local drive range or supported engine/transmission override for the active vehicle.
 ---Pass nil to restore the game's setting. Changes apply on the next matching native step.
 ---@param id integer
----@param property "range"|"engine_torque"|"engine_max_rpm"|"gear_ratio_scale"
+---@param property "range"|"engine_torque"|"engine_max_rpm"|"gear_ratio_scale"|"rimpull"|"engine_power"
 ---@param value? number Range is a 1-based integer.
 ---@return boolean accepted
 ---@return string? reason
 function dt_vehicle.set(id, property, value) end
 
+---Return allowlisted entries from the game's current ship catalogue.
+---Returns an empty list until the catalogue is ready or outside local gameplay.
+---@return DtVehicleSpawnOption[]
+function dt_vehicle.spawn_options() end
+
 ---Queue a vehicle delivery or terrain placement in the current local game.
----@param class_name string Native drivable machine class
+---Newly placed machines receive a native local player owner for normal game saves.
+---@param class_name string Native machine or supported prop class
 ---@param placement? "in_front"|{ x: number, z: number } Requires the vehicle_placement capability. Omit for delivery.
 ---@return integer? request
 ---@return string? reason
@@ -657,6 +680,7 @@ function dt_vehicle.spawn(class_name, placement) end
 function dt_vehicle.remove(id) end
 
 ---Read a request owned by this mod. The first read of a completed result consumes it.
+---Older completed results may be evicted if the queue fills. Map unload clears pending and completed requests.
 ---@param request integer
 ---@return "pending"|"done"|"failed"|nil status
 ---@return integer|string|nil id_or_reason
@@ -692,6 +716,15 @@ function dt_entity.count() end
 ---@class DtGameApi
 local dt_game = {}
 
+---@class DtGameSession
+---@field mode "local"|"multiplayer"|"replay"|"editor"
+---@field local_mutations boolean Whether this is a local gameplay context. Each write API has its own checks.
+---@field role? "host"|"client" Read-only multiplayer role when recognized. Does not grant write access.
+
+---Read the latest gameplay session classification on a verified build.
+---@return DtGameSession?
+function dt_game.session() end
+
 ---Return the allowlisted reversible session features and their current states.
 ---@return DtGameFeature[]
 function dt_game.features() end
@@ -724,6 +757,14 @@ local dt_player = {}
 ---Read the local player's current gameplay transform and movement mode.
 ---@return DtPlayerSnapshot|nil
 function dt_player.current() end
+
+---Relocate the on-foot local player on a valid gameplay tick.
+---The engine preserves heading and validates clearance and ground. At most one native relocation attempt per tick across callers.
+---@param destination { x: number, z: number } World coordinates in metres
+---@return boolean applied
+---@return string? reason
+---@return ("map_edge"|"water"|"slope"|"solid")? detail Native clearance detail when recognized.
+function dt_player.teleport(destination) end
 
 ---@class DtEconomyApi
 local dt_economy = {}
@@ -762,8 +803,30 @@ local dt_paint = {}
 ---@return string? reason
 function dt_paint.add(id, r, g, b) end
 
+---@class DtPaintModel
+---@field model string Stock model key
+---@field parts string[] Paintable parts for this model
+
+---List stock model and part keys. Added in 0.8.11-dev8. Returns an empty list without `vehicle_model_paint`.
+---Use `type(dt.paint.model_parts) == "function"` for compatibility with earlier versions.
+---@return DtPaintModel[]
+function dt_paint.model_parts() end
+
+---Set a part color in the local player's active model palette on a gameplay tick.
+---Requires `vehicle_model_paint`. Applies to all matching instances using that palette.
+---Returns false and a reason on refusal. Invalid argument types raise a Lua error.
+---@param model string Stock model key from model_parts()
+---@param part string Paint area from the selected model
+---@param r number Red in [0, 1]
+---@param g number Green in [0, 1]
+---@param b number Blue in [0, 1]
+---@param save_in_profile? boolean Added in dev8, default false. Requires vehicle_model_paint_profile when true. Shared across the player's worlds. A site's own color takes precedence. Saving and reload need in-game verification.
+---@return boolean applied
+---@return string? reason
+function dt_paint.set_model_part(model, part, r, g, b, save_in_profile) end
+
 ---@class DtApi
----@field api_version string ModLoader script API version (e.g. "0.8.10")
+---@field api_version string ModLoader script API version (e.g. "0.8.11-dev2")
 ---@field overlay_mode "DYNAMIC"|"ARCHIVE" Active overlay mode
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers
@@ -780,12 +843,12 @@ function dt_paint.add(id, r, g, b) end
 ---@field entity DtEntityApi Read-only snapshots of the game's shared machine roster
 ---@field player DtPlayerApi Local player movement mode and transform
 ---@field economy DtEconomyApi Native credit balance for local gameplay
----@field paint DtPaintApi Native paint-shop swatches
+---@field paint DtPaintApi Native model palette and paint-shop swatches
 ---@field game DtGameApi Allowlisted reversible session feature toggles
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_lifecycle"|"vehicle_placement"|"entity_api"|"game_features"|"weather_control"|"env_control"|"player_api"|"economy_api"|"paint_shop_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"economy_api"|"paint_shop_api"|string
 ---@return boolean
 function dt.has(capability) end
 
