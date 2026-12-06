@@ -382,6 +382,21 @@ def _dynamic_overlay_hashes(root, overlay, zip_mods_root=None):
     return hashes
 
 
+def _verify_session_archive(root, archive, before_stamp):
+    fingerprint = archive_fingerprint(root)
+    archive_check(archive)
+    if stamp(archive) != before_stamp:
+        raise RuntimeError('data.pack changed while validating the archive; launch cancelled')
+    warn_archive_baseline(root, initialize=True, current=fingerprint)
+    return fingerprint
+
+
+def _resolve_session_mods(root, archive, profile):
+    with archive.open('rb') as stream:
+        names = {record[0] for record in entries(stream)}
+    return mods(root, names, profile, include_catalog=True, skip_missing_resources=True)
+
+
 def _launch_archive_once(root, interval, heartbeat, startup_timeout,
                          app_id, profile, log_path, native_menu, debug_mode=False,
                          shutdown_event=None, no_telemetry=False):
@@ -394,14 +409,12 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
     if has_recovery_artifacts(root):
         raise RuntimeError('Previous session artifacts found. Close game, then run --recover')
     original_stamp = stamp(original)
-    original_fp = archive_fingerprint(root)
-    warn_archive_baseline(root, initialize=True, current=original_fp)
-    with original.open('rb') as f:
-        overlay, mod_ids, catalog = mods(root, {r[0] for r in entries(f)}, profile, include_catalog=True)
+    original_fp = _verify_session_archive(root, original, original_stamp)
+    overlay, mod_ids, catalog = _resolve_session_mods(root, original, profile)
     telemetry_ctx = {
         'overlay_mode': 'ARCHIVE',
         'active_mods': len(mod_ids),
-        'zip_mods': sum(1 for c in catalog if c.get('source_type') == 'zip' and c.get('enabled')),
+        'zip_mods': sum(1 for c in catalog if c.get('source_type') == 'zip' and c['name'] in mod_ids),
         'lua_scripts': 0,
         'uses_profile': bool(profile),
     }
@@ -422,7 +435,9 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
     if not overlay:
         LOG.warning('No active overrides; starting vanilla game through Steam (AppID %s)', app_id)
         ensure_game_stopped(root)
-        vanilla_hash = original_fp['sha256'] if stamp(original) == original_stamp else digest(original)
+        if stamp(original) != original_stamp and archive_fingerprint(root) != original_fp:
+            raise RuntimeError('data.pack changed while preparing Archive Mode; launch cancelled')
+        vanilla_hash = original_fp['sha256']
         manifest, hook_watcher = _prepare_mod_list_hook(
             root, exe, overlay, startup_timeout, log_path, session_id, mod_ids, {}, vanilla_hash,
             native_menu=native_menu, catalog=catalog, profile_name=profile,
@@ -456,6 +471,8 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
             transition['restart'] = False
         return result, transition
 
+    if stamp(original) != original_stamp and archive_fingerprint(root) != original_fp:
+        raise RuntimeError('data.pack changed while preparing Archive Mode; launch cancelled')
     build(root, staged, overlay)
     file_hashes = archive_resource_hashes(staged, overlay)
     archive_hash = digest(staged)
@@ -464,8 +481,9 @@ def _launch_archive_once(root, interval, heartbeat, startup_timeout,
         LOG.info('Prepared resource: %s (mod=%s id=%s sha256=%s)',
                  relative, owner, mod_ids[owner], file_hash)
     ensure_game_stopped(root)
-    original_hash = original_fp['sha256'] if stamp(original) == original_stamp else digest(original)
-    info = {'original': original_hash, 'staged': archive_hash}
+    if stamp(original) != original_stamp and archive_fingerprint(root) != original_fp:
+        raise RuntimeError('data.pack changed while building the mod archive; run --recover before retrying')
+    info = {'original': original_fp['sha256'], 'staged': archive_hash}
     with state.open('x') as f:
         json.dump(info, f)
         f.flush()
@@ -538,13 +556,8 @@ def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
         LOG.info('Reusing verified data.pack (unchanged; sha256=%s)',
                  archive_before['sha256'][:12])
     else:
-        archive_check(archive)
-        before_stamp = stamp(archive)
-        archive_before = archive_fingerprint(root)
-        warn_archive_baseline(root, initialize=True, current=archive_before)
-    with archive.open('rb') as stream:
-        overlay, mod_ids, catalog = mods(root, {record[0] for record in entries(stream)}, profile,
-                                         include_catalog=True)
+        archive_before = _verify_session_archive(root, archive, before_stamp)
+    overlay, mod_ids, catalog = _resolve_session_mods(root, archive, profile)
     overlay, zip_script_roots = stage_zip_mods_for_dynamic(root, overlay, catalog)
     zip_mods_root = (runtime_dir(root) / 'zip-mods') if zip_script_roots else None
     available_profiles = _load_available_profiles(root) if native_menu else None
@@ -559,7 +572,7 @@ def _launch_dynamic_once(root, interval, heartbeat, startup_timeout,
         'overlay_mode': 'DYNAMIC',
         'build_compat': probe_compat,
         'active_mods': len(mod_ids),
-        'zip_mods': sum(1 for c in catalog if c.get('source_type') == 'zip' and c.get('enabled')),
+        'zip_mods': sum(1 for c in catalog if c.get('source_type') == 'zip' and c['name'] in mod_ids),
         'lua_scripts': len(active_scripts),
         'uses_profile': bool(profile),
     }

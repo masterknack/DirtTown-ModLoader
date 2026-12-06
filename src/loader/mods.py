@@ -155,6 +155,10 @@ def _parse_zip_mod_entries(zip_path, valid_resources):
         len(top_segments) == 1
         and all(len(parts) >= 2 for _info, parts in file_entries)
         and next(iter(top_segments)).casefold() not in resource_roots
+        # A wrapper with root-level replacements needs a manifest. Without it,
+        # stripping an unknown resource directory could match by basename.
+        and (any(len(parts) == 2 and parts[1].casefold() == 'mod.toml' for _info, parts in file_entries)
+             or all(len(parts) > 2 or _is_mod_doc_file(parts[1]) for _info, parts in file_entries))
     )
     rel_map = {}
     seen_rel = set()
@@ -387,8 +391,8 @@ def _inspect_inactive_mod(mod_path, names, source_type='dir', zip_rel_map=None, 
     return files, scripts, first_error[:240], warnings
 
 
-def analyze_mods(root, names, profile=None, vanilla_toml_loader=None):
-    """Resolve exact-path overrides (folders & .zip mods) and explain profile selection and conflicts."""
+def analyze_mods(root, names, profile=None, vanilla_toml_loader=None, *, skip_missing_resources=False):
+    """Resolve exact-path overrides. Launches may skip mods with missing targets."""
     root = Path(root)
     folder = root / 'mods'
     folder.mkdir(exist_ok=True)
@@ -521,14 +525,36 @@ def analyze_mods(root, names, profile=None, vanilla_toml_loader=None):
             raise ValueError('Profile references missing mod folders: ' + ', '.join(missing))
     for order_key, priority, name, mod_id, source_type, mod_path, zip_rel_map, row in sorted(
             found, key=lambda item: item[0]):
+        if source_type == 'zip':
+            sources = [(rel, info) for rel, info in sorted(zip_rel_map.items())
+                       if rel.casefold() != 'mod.toml']
+        else:
+            sources = []
+            for path in sorted(mod_path.rglob('*')):
+                if path.is_symlink():
+                    raise ValueError(f'Symlink in mod: {path}')
+                if not path.is_file() or path == mod_path / 'mod.toml':
+                    continue
+                rel = path.relative_to(mod_path).as_posix()
+                validate(rel)
+                sources.append((rel, path))
+
+        missing = [rel for rel, _ in sources
+                   if rel not in names and not _is_mod_script_path(rel) and not _is_mod_doc_file(rel)]
+        if missing:
+            if not skip_missing_resources:
+                raise ValueError(f'Unknown resource: {name}/{missing[0]}')
+            row['status'] = 'incompatible'
+            row['validation_error'] = f'Missing from data.pack: {missing[0]}'[:240]
+            for rel in missing:
+                LOG.warning('Skipping incompatible mod %s: replacement target missing from data.pack: %s', name, rel)
+            continue
+
         mod_files = []
         mod_scripts = []
         if source_type == 'zip':
             with zipfile.ZipFile(mod_path, 'r') as bundle:
-                for rel in sorted(zip_rel_map or {}):
-                    if rel.casefold() == 'mod.toml':
-                        continue
-                    info = zip_rel_map[rel]
+                for rel, info in sources:
                     if _is_mod_script_path(rel):
                         if info.file_size > MAX_SCRIPT_FILE_BYTES:
                             raise ValueError(f'Lua script exceeds 1 MiB limit: {name}/{rel}')
@@ -539,9 +565,7 @@ def analyze_mods(root, names, profile=None, vanilla_toml_loader=None):
                         mod_scripts.append(rel)
                         continue
                     if rel not in names:
-                        if _is_mod_doc_file(rel):
-                            continue
-                        raise ValueError(f'Unknown resource: {name}/{rel}')
+                        continue
                     if rel.lower().endswith('.toml'):
                         text = bundle.read(info).decode('utf-8-sig')
                         vanilla_text = vanilla_toml_loader(rel) if vanilla_toml_loader else None
@@ -553,13 +577,7 @@ def analyze_mods(root, names, profile=None, vanilla_toml_loader=None):
                     member_ref = ZipModMember(mod_path, info.filename, name, rel)
                     candidates.setdefault(rel, []).append((order_key, priority, name, mod_id, member_ref))
         else:
-            for p in sorted(mod_path.rglob('*')):
-                if p.is_symlink():
-                    raise ValueError(f'Symlink in mod: {p}')
-                if not p.is_file() or p == mod_path / 'mod.toml':
-                    continue
-                rel = p.relative_to(mod_path).as_posix()
-                validate(rel)
+            for rel, p in sources:
                 if _is_mod_script_path(rel):
                     if p.stat().st_size > MAX_SCRIPT_FILE_BYTES:
                         raise ValueError(f'Lua script exceeds 1 MiB limit: {name}/{rel}')
@@ -567,9 +585,7 @@ def analyze_mods(root, names, profile=None, vanilla_toml_loader=None):
                     mod_scripts.append(rel)
                     continue
                 if rel not in names:
-                    if _is_mod_doc_file(rel):
-                        continue
-                    raise ValueError(f'Unknown resource: {name}/{rel}')
+                    continue
                 if rel.lower().endswith('.toml'):
                     text = p.read_text(encoding='utf-8-sig')
                     vanilla_text = vanilla_toml_loader(rel) if vanilla_toml_loader else None
@@ -691,9 +707,9 @@ def build_mod_catalog(rows):
     return result
 
 
-def mods(root, names, profile=None, include_mod_ids=False, include_catalog=False):
+def mods(root, names, profile=None, include_mod_ids=False, include_catalog=False, *, skip_missing_resources=False):
     """Resolve exact-path replacements for all archive resource types."""
-    overlay, rows, conflicts = analyze_mods(root, names, profile)
+    overlay, rows, conflicts = analyze_mods(root, names, profile, skip_missing_resources=skip_missing_resources)
     for row in rows:
         kind_tag = ' [zip]' if row.get('source_type') == 'zip' else ''
         if row['status'] == 'active':

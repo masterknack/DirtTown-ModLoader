@@ -74,6 +74,10 @@ local has_model_paint = dt.has("vehicle_model_paint") and dt.has("tick_events")
     and type(dt.paint.model_parts) == "function"
 local pending_paint
 local paint_rgb = {64, 144, 192}
+local bandvagn_parts = {"body", "roof", "stripe", "wheels"}
+local bandvagn_paint_key = "bandvagn_paint_"
+local has_bandvagn_paint = has_model_paint and has_setup and dt.has("resource_patch") and dt.has("toml_patch")
+local bandvagn_paint_feedback
 local amount_steps = {0.01, 1, 100, 1000}
 local weather_presets = {
     {label = "Dry", options = {rain_mm_h = 0, snow_m_h = 0}},
@@ -182,6 +186,82 @@ if has_setup then
         end
     end
 end
+local function is_rgb(color)
+    if type(color) ~= "table" or #color ~= 3 then return false end
+    for i = 1, 3 do
+        if type(color[i]) ~= "number" or not (color[i] >= 0 and color[i] <= 1) then return false end
+    end
+    return true
+end
+
+local function patch_bandvagn_wheel_tint(text, tint, color)
+    if type(tint) ~= "string" then return nil end
+    -- Preserve the stock wheel selector. The TOML SDK returns inline tables as raw text.
+    local prefix, suffix = tint:match('^(%{[ \t]*tint[ \t]*=[ \t]*)%[[%d%.eE+%-, \t]+%]([ \t]*,[ \t]*under[ \t]*=[ \t]*"bv_w_"[ \t]*%})$')
+    if not prefix then return nil end
+    local rgb = string.format("[%.6f, %.6f, %.6f]", color[1], color[2], color[3])
+    local section
+    local count = 0
+    local patched = text:gsub("[^\r\n]+", function(line)
+        if line:match("^[ \t]*%[") then
+            section = line:match("^[ \t]*%[([%w_]+)%]")
+            return line
+        end
+        if section == "paint_tints" then
+            local assignment, value = line:match("^([ \t]*wheels[ \t]*=[ \t]*)(.*)$")
+            if assignment and value:sub(1, #tint) == tint then
+                local tail = value:sub(#tint + 1)
+                if tail:match("^[ \t]*$") or tail:match("^[ \t]*#") then
+                    count = count + 1
+                    return assignment .. prefix .. rgb .. suffix .. tail
+                end
+            end
+        end
+        return line
+    end)
+    if count == 1 then return patched end
+end
+
+if has_bandvagn_paint then
+    local startup = {}
+    for _, part in ipairs(bandvagn_parts) do
+        local color = dt.storage.get(bandvagn_paint_key .. part)
+        if is_rgb(color) then startup[part] = color end
+    end
+    if next(startup) then
+        bandvagn_paint_feedback = "Saved paint is waiting for the game to read Bandvagn."
+        dt.on_resource("machines/bandvagn.toml", function(ctx)
+            local text = ctx.text
+            local applied, skipped = 0, 0
+            for _, part in ipairs(bandvagn_parts) do
+                local color = startup[part]
+                if color then
+                    local base_key, tint_key = "paint." .. part, "paint_tints." .. part
+                    local tint = dt.toml.get(text, tint_key)
+                    local patched
+                    if is_rgb(dt.toml.get(text, base_key)) then
+                        if part == "wheels" then
+                            patched = patch_bandvagn_wheel_tint(text, tint, color)
+                        elseif is_rgb(tint) then
+                            patched = dt.toml.set(text, tint_key, color)
+                        end
+                    end
+                    if patched then
+                        text = dt.toml.set(patched, base_key, color)
+                        applied = applied + 1
+                    else
+                        skipped = skipped + 1
+                    end
+                end
+            end
+            bandvagn_paint_feedback = string.format("Bandvagn resource read: %d colors changed, %d skipped.",
+                applied, skipped)
+            dt.log(bandvagn_paint_feedback)
+            if applied > 0 then return text end
+        end)
+    end
+end
+
 local hud_names = {
     balance = "Balance", brief = "Brief", debug_dump = "Debug dump", minimap = "Minimap",
     mission_note = "Mission note", site_map = "Site map", stick_card = "Stick card",
@@ -890,13 +970,38 @@ local function draw_hud(ui)
     end
 end
 
+local function save_bandvagn_color(part, color)
+    local key = bandvagn_paint_key .. part
+    local previous = dt.storage.get(key)
+    if not dt.storage.set(key, color) then
+        report("Could not save Bandvagn paint settings.", false)
+        return
+    end
+    if not dt.storage.save() then
+        dt.storage.set(key, previous)
+        report("Could not write Bandvagn paint to disk.", false)
+        return
+    end
+    report(color and "Bandvagn paint saved. Restart ModLoader to apply."
+        or "Bandvagn paint override removed. Restart ModLoader to apply.", true)
+end
+
 local function draw_paint(ui)
     if not has_model_paint or not local_player() then
         ui.text("Model paint requires a supported local game.", "muted")
         return
     end
-    paint_models = paint_models or dt.paint.model_parts()
-    if #paint_models == 0 then return end
+    if not paint_models then
+        paint_models = dt.paint.model_parts()
+        if #paint_models == 0 then
+            paint_models = nil
+            return
+        end
+        if has_bandvagn_paint then
+            paint_models[#paint_models + 1] = {model = "bandvagn", parts = bandvagn_parts, restart = true}
+        end
+    end
+    local previous_model, previous_part = paint_model_index, paint_part_index
     local next_model = ui.button("Previous paint model") and -1 or 0
     ui.same_line()
     if ui.button("Next paint model") then next_model = 1 end
@@ -912,10 +1017,28 @@ local function draw_paint(ui)
     if ui.button("Next part") then paint_part_index = paint_part_index % #entry.parts + 1 end
     local part = entry.parts[paint_part_index]
     ui.text("Part: " .. part:gsub("_", " "))
-    ui.text("Applies to matching vehicles using your local palette.", "muted")
+    if entry.restart then
+        ui.text("Changes all Bandvagns after restarting ModLoader. Use in local play.", "muted")
+        if previous_model ~= paint_model_index or previous_part ~= paint_part_index then
+            local color = dt.storage.get(bandvagn_paint_key .. part)
+            if is_rgb(color) then
+                for i = 1, 3 do paint_rgb[i] = math.floor(color[i] * 255 + 0.5) end
+            end
+        end
+    else
+        ui.text("Applies to matching vehicles using your local palette.", "muted")
+    end
     paint_rgb[1] = ui.slider("Red", paint_rgb[1], 0, 255, 1)
     paint_rgb[2] = ui.slider("Green", paint_rgb[2], 0, 255, 1)
     paint_rgb[3] = ui.slider("Blue", paint_rgb[3], 0, 255, 1)
+    if entry.restart then
+        if ui.button("Save Bandvagn color for restart") then
+            save_bandvagn_color(part, {paint_rgb[1] / 255, paint_rgb[2] / 255, paint_rgb[3] / 255})
+        end
+        if ui.button("Clear Bandvagn color for restart") then save_bandvagn_color(part, nil) end
+        if bandvagn_paint_feedback then ui.text(bandvagn_paint_feedback, "muted") end
+        return
+    end
     local apply = ui.button("Apply color")
     local remember = false
     if dt.has("vehicle_model_paint_profile") then

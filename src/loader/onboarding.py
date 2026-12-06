@@ -4,6 +4,11 @@ import os
 from .config import VERSION, read_config
 
 RELEASE_HIGHLIGHTS = {
+    '0.8.11': [
+        'The SDK Examples include Dirt Town Trainer, with local player, credit, weather, vehicle and HUD controls.',
+        'The Trainer provides supported vehicle delivery, tuning and paint controls. Availability depends on the game build and session.',
+        'Mods with replacement paths missing from data.pack are skipped for the session, while compatible mods continue loading.',
+    ],
     '0.8.11-dev2': [
         'The SDK Examples now include Dirt Town Trainer. Install it to inspect the player, manage credits, and adjust weather and the native HUD, and deliver or tune vehicles in local gameplay.',
     ],

@@ -107,4 +107,6 @@ Starting in **`v0.8.7`**, players can install your mod in **two** equally suppor
 Rules checked automatically for both direct `.zip` mods and `--install-mod`:
 - No path traversal (`..`), drive letters, symlinks, zip bombs, or unsafe filenames.
 - Every `.toml` file must parse cleanly as valid UTF-8 TOML and pass preflight type validation against `data.pack`.
-- Every non-manifest, non-script file must exist in `data.pack`.
+- Replacement targets must match the full path in the current `data.pack`.
+- On launch, a missing replacement target skips the entire mod, including its Lua scripts. The log names the mod and missing path. `--check-mods` and `--install-mod` reject missing replacement targets.
+- When wrapping root-level replacement files in a direct ZIP mod, include `mod.toml` inside the wrapper to identify it as a mod folder.

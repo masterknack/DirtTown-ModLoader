@@ -49,7 +49,9 @@ No Python installation is required to use the packaged executable.
 
 ## Dynamic Overlay vs. Archive Mode
 
-ModLoader supports two launch modes. Both apply exact-path replacements for files that already exist inside `data.pack`; **Dynamic Overlay** also executes sandboxed **Lua 5.4** resource patch scripts (`mods/<ModName>/scripts/*.lua`).
+ModLoader supports two launch modes. Both apply exact-path replacements for files in the current `data.pack`. **Dynamic Overlay** also executes sandboxed **Lua 5.4** resource patch scripts (`mods/<ModName>/scripts/*.lua`).
+
+If a replacement target is missing, both launch modes report the mod and path and skip that entire mod for the session, including its Lua scripts. Compatible mods still load and the saved enabled state stays the same. `--check-mods` reports a missing target in an enabled, selected mod as an error. An invalid or unreadable `data.pack` prevents startup.
 
 | Aspect | Dynamic Overlay | Archive Mode |
 | :--- | :--- | :--- |

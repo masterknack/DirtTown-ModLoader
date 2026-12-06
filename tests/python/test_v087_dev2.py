@@ -15,7 +15,7 @@ from loader.mods import (
     set_mod_enabled,
     stage_zip_mods_for_dynamic,
 )
-from loader.onboarding import compute_onboarding_payload
+from loader.onboarding import compute_onboarding_payload, get_release_highlights
 from loader.session import _collect_active_scripts, _dynamic_overlay_hashes, _make_telemetry_choice_handler
 from loader.telemetry import (
     _before_send,
@@ -313,6 +313,13 @@ class TestNativeOnboardingAndConsent(unittest.TestCase):
             upgrade = compute_onboarding_payload(root, version='0.8.8')
             self.assertTrue(upgrade['telemetry_enabled'])
             self.assertEqual(upgrade['mode'], 'WHATS_NEW')
+
+    def test_0811_release_highlights_and_dev2_override(self):
+        stable = get_release_highlights('0.8.11')
+        self.assertTrue(any('Trainer' in entry for entry in stable))
+        self.assertTrue(any('missing from data.pack' in entry for entry in stable))
+        self.assertNotEqual(stable, get_release_highlights('0.8.11-dev2'))
+        self.assertEqual(stable, get_release_highlights('0.8.11-dev8'))
 
     def test_manifest_onboarding_rows_and_choice_ipc_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
