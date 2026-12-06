@@ -19,8 +19,8 @@ Version `0.8.10` adds player and credit APIs, expanded native HUD controls, a pa
 
 ## What's new in 0.8.11
 
-- **Trainer 0.6.1** combines local teleportation, supported delivery and tuning, weather, part paint and native HUD controls. Install the Trainer from SDK Examples. [Trainer guide](sdk/examples/lua_trainer/)
-- **Paint and weather** include 43 live stock paint areas, optional player-profile colors, Bandvagn paint settings applied on restart, and separate rain and snow intensity controls. A site's own colors can override the remembered profile color when it loads.
+- **Trainer 0.6.0** combines local teleportation, supported delivery and tuning, weather, part paint and native HUD controls. Install the Trainer from SDK Examples. [Trainer guide](sdk/examples/lua_trainer/)
+- **Paint and weather** include 43 live stock paint areas, optional player-profile colors, and separate rain and snow intensity controls. A site's own colors can override the remembered profile color when it loads.
 - **SDK** adds the native delivery catalogue, local on-foot teleportation, tractive force and power control for supported vehicles, and read-only session roles. [0.8.11 SDK and API guide](sdk/docs/SDK_0_8_11.md)
 - **Compatibility** skips mods with missing replacement targets for the current launch and keeps their saved configuration. `--check-mods` still reports missing targets as errors.
 
@@ -240,7 +240,7 @@ Run `.\modloader_dt.exe --help` for the full list of CLI flags.
 - **Multiplayer:** Full multiplayer compatibility for Lua mods is not currently supported. Network-related capabilities are under development and will be introduced gradually as safe integration points are verified.
 - **Vehicle lifecycle:** Vehicle spawning and removal are currently designed for local gameplay sessions. Vehicle persistence depends on the native game's save mechanisms; session-scoped vehicle IDs do not persist across map reloads.
 - **Vehicle persistence:** 0.8.11 corrects native ownership for newly placed vehicles in solo play. The multiplayer reload report remains open. See [Issue #2](https://github.com/masterknack/DirtTown-ModLoader/issues/2).
-- **Trainer scope:** Physical wind, repair, refuelling, in-place recovery of overturned vehicles, Fly/No Clip and multiplayer mod actions remain unfinished. See the [0.8.11 SDK guide](sdk/docs/SDK_0_8_11.md).
+- **Trainer scope:** Bandvagn painting was unavailable in the Paint tab during testing and is deferred to the next version. Physical wind, repair, refuelling, in-place recovery of overturned vehicles, Fly/No Clip and multiplayer mod actions remain unfinished. See the [0.8.11 SDK guide](sdk/docs/SDK_0_8_11.md).
 
 For current bug reports and feature requests, see [GitHub Issues](https://github.com/masterknack/DirtTown-ModLoader/issues). Follow planned improvements and development progress on the [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap).
 

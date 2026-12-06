@@ -13,7 +13,7 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 - Added the native vehicle delivery catalogue, placement at map coordinates or 6 metres ahead, and return of vehicles created by the Trainer during the current map session. An optional restart setting registers four stock models omitted from the original catalogue.
 - Added live tractive force and power tuning for supported drivetrains. The Trainer also saves model-wide settings for 16 machine configurations, applied when the game reads the model configuration after restarting ModLoader.
 - Added independent temperature, rain and snow intensity controls, alongside sun-time presets and a slider. Each weather field can be released while retaining the other requested fields.
-- Added direct painting for 43 stock parts across six models, with optional storage in the local player profile. The profile is shared across the player's worlds and a site's own color takes precedence on load. The Trainer also saves Bandvagn body, roof, stripe and wheel colors through model configuration applied after restart.
+- Added direct painting for 43 stock parts across six models, with optional storage in the local player profile. The profile is shared across the player's worlds and a site's own color takes precedence on load.
 - Added read-only session classification and optional host/client role reporting. Availability of local gameplay changes is shown in the Trainer.
 - Added an SDK paint-part catalogue, a [vehicle tuning matrix](sdk/docs/VEHICLE_TUNING_MATRIX.md), and a [0.8.11 SDK guide](sdk/docs/SDK_0_8_11.md). Updated examples cover model painting, weather, and vehicle delivery.
 
@@ -27,7 +27,7 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ### Trainer scope
 
-Some planned Trainer features remain unfinished in 0.8.11. Physical wind control, repair, refuelling, in-place vehicle upright, Fly/No Clip, and general multiplayer mod actions await verified game contracts. The paint profile reload and Bandvagn appearance after restart still require in-game verification.
+Some planned Trainer features remain unfinished in 0.8.11. Physical wind control, repair, refuelling, in-place vehicle upright, Fly/No Clip, and general multiplayer mod actions await verified game contracts. Bandvagn was absent from the Trainer's Paint tab during testing. Bandvagn painting is deferred to the next version.
 
 ## [0.8.10] - 2026-12-05
 
