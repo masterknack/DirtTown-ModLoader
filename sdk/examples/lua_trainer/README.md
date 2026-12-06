@@ -18,6 +18,50 @@ Model setup uses the game's machine TOML files through Dynamic Overlay. It cover
 
 See the [vehicle tuning matrix](../../docs/VEHICLE_TUNING_MATRIX.md) for the controls available for each model and the required live snapshots.
 
+## Paint API example
+
+This minimal script discovers the pick-up hood, then queues one color change for the next gameplay tick when its button is pressed. It uses the session palette and reports any refusal. For other model and part keys, inspect the entries returned by `dt.paint.model_parts()`.
+
+```lua
+if not (dt.has("in_game_ui") and dt.has("tick_events")
+    and dt.has("vehicle_model_paint") and type(dt.paint.model_parts) == "function") then
+    return
+end
+
+local pending = false
+local found
+local status = "Choose Apply color in local gameplay."
+
+dt.events.on_tick(function()
+    if not pending then return end
+    pending = false
+    local ok, reason = dt.paint.set_model_part("truck", "hood", 0.1, 0.6, 0.8)
+    status = ok and "Color applied to the active palette." or ("Paint rejected: " .. tostring(reason))
+end)
+
+dt.events.on("map_unloading", function() pending = false end)
+
+dt.ui.panel("paint_example", "Paint example", function(ui)
+    if found == nil then
+        local models = dt.paint.model_parts()
+        if #models > 0 then
+            found = false
+            for _, model in ipairs(models) do
+                if model.model == "truck" then
+                    for _, part in ipairs(model.parts) do
+                        if part == "hood" then found = true end
+                    end
+                end
+            end
+        end
+    end
+    if found and ui.button("Apply color") then pending = true end
+    ui.text(status)
+end, {open = true, auto_cursor = true, show_in = "gameplay"})
+```
+
+To request profile persistence, check `dt.has("vehicle_model_paint_profile")` and pass `true` as the sixth argument to `set_model_part`. The game writes that profile during its normal save lifecycle and shares it across the player's worlds. A site's own color for the same part takes precedence on load. Verify save and reload behavior with the game build being used.
+
 The base game catalogue omits Medium Loader, Tractor, Bandvagn and Snowmobile. The **Enable extra delivery models** option requests registration of these stock models through `ship.toml` on the next launch. Registration fills missing entries and preserves existing definitions. Use these settings for local play and disable the Trainer before joining multiplayer.
 
 The Delivery tab reports the current session when delivery, placement, and return are unavailable. These actions require local gameplay. The native placement checks can reject the terrain or proximity to a machine. New placements receive a native local player owner for the game's save system. Return vehicles before unloading the map if you wish to remove them through the Trainer. The Trainer's authority to return a vehicle expires on unload.

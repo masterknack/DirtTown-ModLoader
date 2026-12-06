@@ -44,7 +44,26 @@ Each listener receives a fresh deep copy of `{ id, name, resource?, bounds?, loa
 
 World time and weather use a verified simulation layout. On compatible builds with different executable hashes, terrain and camera probes can still activate independently. Camera mode can be `unknown` when its offset cannot be confirmed.
 
-Each `dt.world.set_weather` call replaces the caller's weather rule. To release one weather field and retain another, submit the fields you still want. The next valid simulation tick restores fields with no remaining override to their captured game values. A simulation wind control is currently unavailable.
+Each `dt.world.set_weather` call replaces the caller's weather rule. To release one weather field and retain another, submit the fields you still want. The next valid simulation tick restores fields with no remaining override to their captured game values. Other mods may still hold their own rules. A simulation wind control is currently unavailable.
+
+Rain is specified in millimetres per hour (`rain_mm_h`, clamped to 0–200) and snow in metres per hour (`snow_m_h`, clamped to 0–5). For a UI showing snow in mm/h, divide by 1000 before passing it. Temperature is in degrees Celsius and is clamped to -50–60. Numeric values must be finite. Setting temperature or a precipitation rate pauses the weather cycle unless `cycle` is supplied explicitly. Setting a rate also derives the precipitation phase unless `precipitation` is supplied explicitly.
+
+```lua
+if dt.has("weather_control") then
+    local ok, reason = dt.world.set_weather({
+        temp_c = -2,
+        rain_mm_h = 0,
+        snow_m_h = 25 / 1000, -- 25 mm/h
+    })
+    if not ok then
+        dt.warn("Weather update failed: " .. tostring(reason))
+    end
+end
+```
+
+Later, release temperature while retaining the two precipitation rates with `dt.world.set_weather({rain_mm_h = 0, snow_m_h = 25 / 1000})`. When the mod no longer needs its rule, call `dt.world.clear_weather()`.
+
+`set_weather` returns `true` when the rule is accepted, or `false, reason` when the capability is unavailable. An empty table, a non-finite number, or an incorrect field type raises a Lua error. `clear_weather` returns whether the caller had a rule to clear. The [Trainer](../examples/lua_trainer/) demonstrates interactive controls and separate resets.
 
 An explicit `dt.game.set_feature_enabled` override takes precedence for the `weather_cycle` and `weather_precipitation` flags. Clearing it returns control to the active weather override, or to the original game setting when there is no weather override.
 

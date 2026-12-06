@@ -446,8 +446,9 @@ function dt_world.height_at(x, z) end
 function dt_world.weather() end
 
 ---Temporarily override live session weather (`temp_c`, `rain_mm_h`, `snow_m_h`, `cycle`, `precipitation`).
----Passing `nil` restores this mod's weather override. Automatically restored on mod unload.
----Requires capability `"weather_control"`.
+---Each call replaces this mod's rule. Pass retained fields to release individual fields.
+---Passing `nil` clears the rule. Values are restored on a simulation tick when no mod retains them.
+---Invalid, non-finite or empty option tables raise a Lua error. Requires `"weather_control"`.
 ---@param opts DtWeatherOptions|nil
 ---@return boolean ok
 ---@return string? err
@@ -802,18 +803,20 @@ function dt_paint.add(id, r, g, b) end
 ---@field model string Stock model key
 ---@field parts string[] Paintable parts for this model
 
----List stock model and part keys. Returns an empty list without `vehicle_model_paint`.
+---List stock model and part keys. Added in 0.8.11-dev8. Returns an empty list without `vehicle_model_paint`.
+---Use `type(dt.paint.model_parts) == "function"` for compatibility with earlier versions.
 ---@return DtPaintModel[]
 function dt_paint.model_parts() end
 
 ---Set a part color in the local player's active model palette on a gameplay tick.
 ---Requires `vehicle_model_paint`. Applies to all matching instances using that palette.
+---Returns false and a reason on refusal. Invalid argument types raise a Lua error.
 ---@param model string Stock model key from model_parts()
 ---@param part string Paint area from the selected model
 ---@param r number Red in [0, 1]
 ---@param g number Green in [0, 1]
 ---@param b number Blue in [0, 1]
----@param save_in_profile? boolean Default false. Requires vehicle_model_paint_profile when true. The game saves the profile shared across the player's worlds.
+---@param save_in_profile? boolean Added in dev8, default false. Requires vehicle_model_paint_profile when true. Shared across the player's worlds. A site's own color takes precedence. Saving and reload need in-game verification.
 ---@return boolean applied
 ---@return string? reason
 function dt_paint.set_model_part(model, part, r, g, b, save_in_profile) end
