@@ -662,6 +662,7 @@ function dt_vehicle.set(id, property, value) end
 function dt_vehicle.spawn_options() end
 
 ---Queue a vehicle delivery or terrain placement in the current local game.
+---Newly placed machines receive a native local player owner for normal game saves.
 ---@param class_name string Native machine or supported prop class
 ---@param placement? "in_front"|{ x: number, z: number } Requires the vehicle_placement capability. Omit for delivery.
 ---@return integer? request

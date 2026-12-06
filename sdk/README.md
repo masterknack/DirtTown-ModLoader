@@ -1,6 +1,6 @@
 # DirtTown ModLoader SDK
 
-Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.11-dev5` targets the full Windows x64 game (App ID `5275590`, build `27140130`) through Dynamic Overlay. Check optional capabilities with `dt.has(...)` after a game update.
+Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.11-dev6` targets the full Windows x64 game (App ID `5275590`, build `27140130`) through Dynamic Overlay. Check optional capabilities with `dt.has(...)` after a game update.
 
 ## Start Here
 
@@ -26,7 +26,7 @@ Each release ships two SDK archives:
 - **`DirtTown-ModLoader-SDK-vX.Y.Z.zip`** — guides (`sdk/docs/`), architecture spec (`DESIGN.md`), LuaLS stubs (`sdk/lua/`), and starter templates (`sdk/templates/`), without example mod folders.
 - **`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`** — full SDK including runnable example mods under `sdk/examples/`.
 
-## What is Available in `v0.8.11-dev5`
+## What is Available in `v0.8.11-dev6`
 
 - **Dirt Town Trainer** uses the public SDK for local player and vehicle snapshots, credits, weather and sun time, live drivetrain tuning, model-wide setup, vehicle delivery and native HUD visibility. [Dirt Town Trainer](examples/lua_trainer/)
 - **Player and credits**: classify the game session and read the multiplayer role where available, inspect the local walker or occupied vehicle, relocate the local walker on foot, and use the native credit balance during gameplay. See [Player and Economy](docs/PLAYER_AND_ECONOMY.md) and the [Credit Manager](examples/lua_credit_manager/) example.

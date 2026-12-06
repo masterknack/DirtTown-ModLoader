@@ -189,7 +189,7 @@ The product goal is to make the full game's meaningful systems observable and sa
 | `player_teleport` | `v0.8.11-dev4` | Native on-foot relocation with terrain validation on a local gameplay tick. |
 | `game_session` | `v0.8.11-dev4` | Read-only gameplay session classification on full Steam build `27140130`. An optional multiplayer role is available from `v0.8.11-dev5`. |
 | `vehicle_lifecycle` | `v0.8.9` | Native delivery and return of mod-owned vehicles in local sessions on full Steam build `27140130`. |
-| `vehicle_placement` | `v0.8.9` | Native placement ahead of the player or at map coordinates, with exact-slot return on full Steam build `27140130`. |
+| `vehicle_placement` | `v0.8.9` | Native placement and exact-slot return on full Steam build `27140130`. Placements from dev6 onward register native local-player ownership for normal saves. |
 | `entity_api` | `v0.8.9` | Read-only machine roster with invalidating entity IDs on full Steam build `27140130`. |
 | `game_features` | `v0.8.9` | Allowlisted reversible session feature toggles (`dt.game.features / feature / set_feature_enabled / clear_feature`) |
 | `weather_control` | `v0.8.9` | Reversible live session weather control (`dt.world.set_weather`, `dt.world.clear_weather`). Supported on Steam build `27140130`. |

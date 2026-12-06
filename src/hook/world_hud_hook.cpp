@@ -107,6 +107,7 @@ struct NativeCatalogKey {
 };
 using FullShipClassFn = bool(__fastcall*)(const NativeCatalogKey*);
 using FullPlaceMachineFn = int32_t(__fastcall*)(void*, const NativeStringView*, float, float, float);
+using FullAssignMachineOwnerFn = void(__fastcall*)(void*, size_t, int32_t);
 using FullSendMachineBackFn = int32_t(__fastcall*)(void*, const NativeStringView*, void*);
 using FullMachineOccupiedFn = bool(__fastcall*)(const void*, size_t);
 using FullFindSendBackSlotFn = int32_t(__fastcall*)(void*, int32_t, const NativeStringView*);
@@ -117,6 +118,8 @@ constexpr uintptr_t kFullShipClassRva = 0x00C77D60;
 constexpr uintptr_t kFullShipClassCheckCallRva = 0x00FBF1C8;
 constexpr uintptr_t kFullPlaceMachineRva = 0x00FD5920;
 constexpr uintptr_t kFullPlaceMachineCallRva = 0x00ADEB96;
+constexpr uintptr_t kFullAssignMachineOwnerRva = 0x00FC2A20;
+constexpr uintptr_t kFullAssignMachineOwnerCallRva = 0x00FE0681;
 constexpr uintptr_t kFullSendMachineBackRva = 0x00FE4230;
 constexpr uintptr_t kFullMachineOccupiedRva = 0x00FC0AC0;
 constexpr uintptr_t kFullPlacedRemoveCallRva = 0x00FDD689;
@@ -1740,12 +1743,17 @@ bool install_world_camera_hooks() {
                     }
                     uintptr_t place_rva = 0;
                     uintptr_t remove_rva = 0;
-                    if (base[kFullPlaceMachineCallRva] == 0xE8 && base[kFullPlacedRemoveCallRva] == 0xE8 &&
+                    uintptr_t owner_rva = 0;
+                    if (kFullAssignMachineOwnerCallRva + 5 <= image_size &&
+                        base[kFullPlaceMachineCallRva] == 0xE8 && base[kFullPlacedRemoveCallRva] == 0xE8 &&
+                        base[kFullAssignMachineOwnerCallRva] == 0xE8 &&
                         decode_rip_relative_rva(base, image_size, kFullPlaceMachineCallRva, 1, 5, place_rva) &&
                         decode_rip_relative_rva(base, image_size, kFullPlacedRemoveCallRva, 1, 5, remove_rva) &&
-                        place_rva == kFullPlaceMachineRva && remove_rva == kFullRemoveMachineRva) {
+                        decode_rip_relative_rva(base, image_size, kFullAssignMachineOwnerCallRva, 1, 5, owner_rva) &&
+                        place_rva == kFullPlaceMachineRva && remove_rva == kFullRemoveMachineRva &&
+                        owner_rva == kFullAssignMachineOwnerRva) {
                         g_vehicle_placement_active.store(true, std::memory_order_release);
-                        log_line("INFO", "vehicle_placement active (full build, native placement and slot return)");
+                        log_line("INFO", "vehicle_placement active (full build, native placement, ownership and slot return)");
                     }
                 }
                 log_line("INFO", "vehicle_api active (full build, motion and seat)");
@@ -2576,12 +2584,17 @@ void world_hud_process_vehicle_commands(void* sim) {
         } else {
             const NativeStringView name{command.class_name.data(), command.class_name.size()};
             int32_t slot = -1;
+            int32_t player_index = -1;
             const bool positioned = command.placement.mode != VehicleSpawnPlacement::Mode::Delivery;
             if (positioned) {
-                command.error = resolve_vehicle_placement(command.placement);
-                if (!command.error) {
-                    const auto place = reinterpret_cast<FullPlaceMachineFn>(g_layout.module_base + kFullPlaceMachineRva);
-                    slot = place(sim, &name, command.placement.x, command.placement.z, 0.0f);
+                if (!try_read_sim_field(bytes, 0x15134, player_index) || player_index < 0 || player_index >= 8) {
+                    command.error = "local_gameplay_required";
+                } else {
+                    command.error = resolve_vehicle_placement(command.placement);
+                    if (!command.error) {
+                        const auto place = reinterpret_cast<FullPlaceMachineFn>(g_layout.module_base + kFullPlaceMachineRva);
+                        slot = place(sim, &name, command.placement.x, command.placement.z, 0.0f);
+                    }
                 }
             } else {
                 const auto spawn = reinterpret_cast<FullSpawnMachineFn>(g_layout.module_base + kFullSpawnMachineRva);
@@ -2602,16 +2615,25 @@ void world_hud_process_vehicle_commands(void* sim) {
                 const int32_t companion_slot = get_companion(sim, static_cast<size_t>(slot));
                 const void* companion = companion_slot >= 0
                     ? full_machine_at(sim, static_cast<size_t>(companion_slot)) : nullptr;
-                std::lock_guard<std::mutex> guard(g_world_mutex);
-                const auto [it, inserted] = g_vehicle_ptr_to_id.try_emplace(machine, g_next_vehicle_id);
-                if (!inserted) {
-                    command.error = "spawn_returned_existing_machine";
-                } else {
-                    ++g_next_vehicle_id;
-                    command.vehicle_id = it->second;
-                    g_spawned_machines.emplace(it->second,
-                        SpawnedMachine{machine, companion, static_cast<size_t>(slot), command.owner, command.class_name,
-                                       positioned});
+                {
+                    std::lock_guard<std::mutex> guard(g_world_mutex);
+                    const auto [it, inserted] = g_vehicle_ptr_to_id.try_emplace(machine, g_next_vehicle_id);
+                    if (!inserted) {
+                        command.error = "spawn_returned_existing_machine";
+                    } else {
+                        ++g_next_vehicle_id;
+                        command.vehicle_id = it->second;
+                        g_spawned_machines.emplace(it->second,
+                            SpawnedMachine{machine, companion, static_cast<size_t>(slot), command.owner,
+                                           command.class_name, positioned});
+                    }
+                }
+                if (positioned && !command.error) {
+                    // The save records this native owner. Restoring an ownerless placement as a
+                    // delivery makes the engine reclaim it during its departed-player cleanup.
+                    const auto assign_owner = reinterpret_cast<FullAssignMachineOwnerFn>(
+                        g_layout.module_base + kFullAssignMachineOwnerRva);
+                    assign_owner(sim, static_cast<size_t>(slot), player_index);
                 }
             }
         }

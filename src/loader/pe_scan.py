@@ -73,6 +73,13 @@ FULL_PLAYER_TELEPORT_CALLS = (
     (0x00E830B9, 0x00E81E90),
     (0x00C747AC, 0x00E81E90),
 )
+# Verified full-build native paths used by placement, exact-slot removal, and
+# the game's local delivery-owner assignment.
+FULL_VEHICLE_PLACEMENT_CALLS = (
+    (0x00ADEB96, 0x00FD5920),
+    (0x00FDD689, 0x00FD96A0),
+    (0x00FE0681, 0x00FC2A20),
+)
 FULL_ACTION_PRESSED_RVA = 0x0000B310
 FULL_ACTION_AXIS_RVA = 0x000096E0
 FULL_ACTION_PRESSED_AXIS_CALL_RVA = 0x0000B33E
@@ -435,6 +442,16 @@ def _drive_getter_sites_present(text_bytes, text_va, getters, calls):
     )
 
 
+def _direct_calls_present(text_bytes, text_va, calls):
+    return all(
+        0 <= site - text_va <= len(text_bytes) - 5
+        and 0 <= target - text_va < len(text_bytes)
+        and text_bytes[site - text_va] == 0xE8
+        and site + 5 + struct.unpack_from('<i', text_bytes, site - text_va + 1)[0] == target
+        for site, target in calls
+    )
+
+
 def probe_game_executable(exe_path: Path | str) -> dict:
     """Check whether dirttown.exe supports Dynamic Overlay (known hash or unique AOB + IAT)."""
     exe_path = Path(exe_path)
@@ -447,6 +464,7 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         'vehicle_physics_supported': False,
         'vehicle_traction_supported': False,
         'vehicle_spawn_catalog_supported': False,
+        'vehicle_placement_supported': False,
         'game_session_supported': False,
         'cursor_mode_supported': False,
         'world_api_supported': False,
@@ -627,12 +645,11 @@ def probe_game_executable(exe_path: Path | str) -> dict:
             )
             if full:
                 result['camera_api_supported'] = camera is not None
-                result['player_teleport_supported'] = result['world_api_supported'] and all(
-                    0 <= site - text_va <= len(text_bytes) - 5
-                    and 0 <= target - text_va < len(text_bytes)
-                    and text_bytes[site - text_va] == 0xE8
-                    and site + 5 + struct.unpack_from('<i', text_bytes, site - text_va + 1)[0] == target
-                    for site, target in FULL_PLAYER_TELEPORT_CALLS
+                result['player_teleport_supported'] = result['world_api_supported'] and _direct_calls_present(
+                    text_bytes, text_va, FULL_PLAYER_TELEPORT_CALLS
+                )
+                result['vehicle_placement_supported'] = result['world_api_supported'] and _direct_calls_present(
+                    text_bytes, text_va, FULL_VEHICLE_PLACEMENT_CALLS
                 )
             elif camera is not None and camera + 0x7A <= len(text_bytes):
                 yaw = struct.unpack_from('<I', text_bytes, camera + 4)[0]

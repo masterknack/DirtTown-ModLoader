@@ -10,7 +10,8 @@ to let the simulation process the request. The panel shows the resulting
 position and a **Send vehicle back** button. Leave the seat before returning it.
 The example tracks its vehicle only for the current map session. That reference
 expires when the map unloads, so the example cannot return a vehicle after a
-reload. The game controls whether the vehicle itself is saved and restored.
+reload. Newly placed vehicles receive a local player owner for the game's save
+system. This applies to placements made with v0.8.11-dev6 or later.
 Delivery and return require local gameplay. When session classification is
 available, the panel explains when those actions are unavailable.
 

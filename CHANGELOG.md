@@ -16,7 +16,8 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 - Added the native delivery catalogue and more specific refusal reasons. The Trainer can place selected classes at map coordinates, optionally register four missing stock models at restart, and manage the exact vehicles it created.
 - Added local on-foot relocation and read-only session classification to the ModLoader SDK. The Trainer can navigate to a saved marker, the initial on-foot position, or near a selected vehicle. The launcher's status command reports optional features detected offline.
 - Added read-only host and client role reporting to the SDK session snapshot and the Trainer. Delivery panels explain when the current session blocks vehicle requests.
-- Fixed the Vehicle Delivery example keeping a stale return control after the game reports the vehicle is unavailable or the mod no longer owns it. This panel fix was found while investigating the separate save/reload report in [issue #2](https://github.com/masterknack/DirtTown-ModLoader/issues/2).
+- Fixed the Vehicle Delivery example keeping a stale return control after the game reports the vehicle is unavailable or the mod no longer owns it.
+- Fixed missing native player ownership for newly placed vehicles. Without it, the game could restore a placed vehicle from a local save and immediately reclaim it as ownerless. [Issue #2](https://github.com/masterknack/DirtTown-ModLoader/issues/2)
 
 ## [0.8.10] - 2026-12-05
 
