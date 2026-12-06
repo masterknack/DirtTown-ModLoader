@@ -83,6 +83,7 @@ def show_status(root):
                     ('vehicle_spawn_catalog_supported', 'vehicle delivery catalogue'),
                     ('vehicle_placement_supported', 'local vehicle placement'),
                     ('vehicle_model_paint_supported', 'vehicle model paint'),
+                    ('vehicle_model_paint_profile_supported', 'vehicle model paint profile saving'),
                     ('vehicle_physics_supported', 'wheel-drive tuning'),
                     ('vehicle_traction_supported', 'tractive-force tuning'),
                 )

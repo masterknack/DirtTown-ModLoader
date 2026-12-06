@@ -100,9 +100,9 @@ end
 
 ### Experimental live model palette
 
-On Steam build `27140130`, check `dt.has("vehicle_model_paint")` and call `dt.paint.set_model_part("truck", "hood", r, g, b)` from `dt.events.on_tick` in local gameplay. The initial allowlist covers the stock pick-up hood. Components are finite sRGB numbers from `0` to `1`. The game applies the color to the local player's active model palette, so all pick-ups using that palette share the hood color. Treat the color as a session change until save and reload behavior is verified.
+On Steam build `27140130`, check `dt.has("vehicle_model_paint")`. Use `dt.paint.model_parts()` to list entries shaped like `{model = "truck", parts = {"cab", "hood", ...}}`. It covers 43 stock paint areas across the pick-up, compactor, dozer, excavator, hauler and large loader and returns an empty list on unsupported builds. Call `dt.paint.set_model_part(model, part, r, g, b[, save_in_profile])` from `dt.events.on_tick` in local gameplay. Components are finite sRGB numbers from `0` to `1`. Matching vehicles share the color through the local player's active model palette.
 
-The call returns `true` after updating the palette or `false, reason` on refusal. Reasons include `unsupported_build`, `tick_required`, `local_gameplay_required`, `unsupported_paint_area`, `invalid_color`, and `palette_unavailable`. Invalid argument types raise a Lua error. The [Dirt Town Trainer](../examples/lua_trainer/) shows the control in its **Paint** tab.
+The optional boolean `save_in_profile` defaults to `false` for a session-only change. Set it to `true` when `dt.has("vehicle_model_paint_profile")` to also update the native player profile. The game's normal save lifecycle writes the profile, which is shared across that player's worlds. A site with its own color for the same model part can override the remembered color on load. The call returns `true` after updating the requested palettes or `false, reason` on refusal. Reasons include `unsupported_build`, `tick_required`, `local_gameplay_required`, `unsupported_paint_area`, `invalid_color`, `palette_unavailable`, and `profile_paint_unavailable`. Invalid argument types raise a Lua error. The [Dirt Town Trainer](../examples/lua_trainer/) shows both actions in its **Paint** tab.
 
 ### Comment-Preserving TOML Helpers (`dt.toml`)
 

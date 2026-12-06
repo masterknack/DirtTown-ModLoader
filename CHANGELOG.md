@@ -21,7 +21,9 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 - Fixed the Trainer's vehicle-adjacent teleport by checking up to four candidate points with the game's ground and collision rules. Rejected destinations can report water, slope, solid overlap, or the edge of the map.
 - Fixed Trainer HUD restoration to release only its own visibility overrides. Game visibility rules and other mods' overrides continue to apply.
 - Added an independent temperature control to the Trainer and restored individual weather fields when the last override for the field is released.
-- Added direct pick-up hood painting to the Trainer and a vehicle tuning matrix to the SDK. Paint changes the local player's shared pick-up palette during gameplay.
+- Added independent rain and snow intensity controls to the Trainer's Weather tab.
+- Expanded direct Trainer painting to 43 stock parts across six models, with optional persistence through the local player's native profile. Added a discoverable model and part catalogue to the SDK.
+- Added a vehicle tuning matrix to the SDK.
 
 ## [0.8.10] - 2026-12-05
 

@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "vehicle_paint_catalog.hpp"
 #include "mod_storage.hpp"
 #include "script_host.hpp"
 #include "paint_shop.hpp"
@@ -784,6 +785,8 @@ int lua_dt_has(lua_State* L) {
         supported = world_hud_player_teleport_available();
     } else if (!supported && std::strcmp(cap, "vehicle_model_paint") == 0) {
         supported = world_hud_vehicle_model_paint_available();
+    } else if (!supported && std::strcmp(cap, "vehicle_model_paint_profile") == 0) {
+        supported = world_hud_vehicle_model_paint_profile_available();
     } else if (!supported && std::strcmp(cap, "economy_api") == 0) {
         supported = world_hud_local_context_available();
     } else if (!supported && std::strcmp(cap, "game_session") == 0) {
@@ -3512,10 +3515,38 @@ int lua_dt_paint_add(lua_State* L) {
     return error ? 2 : 1;
 }
 
+int lua_dt_paint_model_parts(lua_State* L) {
+    lua_newtable(L);
+    if (!world_hud_vehicle_model_paint_available()) return 1;
+
+    lua_Integer model_index = 1;
+    for (size_t first = 0; first < std::size(kVehiclePaintAreas);) {
+        const auto model = kVehiclePaintAreas[first].model;
+        size_t end = first + 1;
+        while (end < std::size(kVehiclePaintAreas) && kVehiclePaintAreas[end].model == model) ++end;
+
+        lua_createtable(L, 0, 2);
+        lua_pushlstring(L, model.data(), model.size());
+        lua_setfield(L, -2, "model");
+        lua_createtable(L, static_cast<int>(end - first), 0);
+        for (size_t i = first; i < end; ++i) {
+            const auto part = kVehiclePaintAreas[i].part;
+            lua_pushlstring(L, part.data(), part.size());
+            lua_rawseti(L, -2, static_cast<lua_Integer>(i - first + 1));
+        }
+        lua_setfield(L, -2, "parts");
+        lua_rawseti(L, -2, model_index++);
+        first = end;
+    }
+    return 1;
+}
+
 int lua_dt_paint_set_model_part(lua_State* L) {
     size_t model_size = 0, part_size = 0;
     const char* model = luaL_checklstring(L, 1, &model_size);
     const char* part = luaL_checklstring(L, 2, &part_size);
+    if (!lua_isnoneornil(L, 6)) luaL_checktype(L, 6, LUA_TBOOLEAN);
+    const bool save_in_profile = lua_toboolean(L, 6) != 0;
     std::array<float, 3> rgb{};
     const char* error = nullptr;
     for (size_t i = 0; i < rgb.size(); ++i) {
@@ -3526,7 +3557,7 @@ int lua_dt_paint_set_model_part(lua_State* L) {
     if (!error) {
         if (!world_hud_vehicle_model_paint_available()) error = "unsupported_build";
         else if (!tl_in_tick_dispatch || g_host.game_state != GameState::Gameplay) error = "tick_required";
-        else error = world_hud_set_vehicle_model_paint({model, model_size}, {part, part_size}, rgb);
+        else error = world_hud_set_vehicle_model_paint({model, model_size}, {part, part_size}, rgb, save_in_profile);
     }
     lua_pushboolean(L, error == nullptr);
     if (error) lua_pushstring(L, error);
@@ -3952,7 +3983,8 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "hud");
 
     static const luaL_Reg paint_api[] = {
-        {"add", lua_dt_paint_add}, {"set_model_part", lua_dt_paint_set_model_part}, {nullptr, nullptr}};
+        {"add", lua_dt_paint_add}, {"model_parts", lua_dt_paint_model_parts},
+        {"set_model_part", lua_dt_paint_set_model_part}, {nullptr, nullptr}};
     luaL_newlib(L, paint_api);
     lua_setfield(L, -2, "paint");
 

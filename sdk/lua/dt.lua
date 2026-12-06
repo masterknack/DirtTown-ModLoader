@@ -798,16 +798,25 @@ local dt_paint = {}
 ---@return string? reason
 function dt_paint.add(id, r, g, b) end
 
+---@class DtPaintModel
+---@field model string Stock model key
+---@field parts string[] Paintable parts for this model
+
+---List stock model and part keys. Returns an empty list without `vehicle_model_paint`.
+---@return DtPaintModel[]
+function dt_paint.model_parts() end
+
 ---Set a part color in the local player's active model palette on a gameplay tick.
 ---Requires `vehicle_model_paint`. Applies to all matching instances using that palette.
----@param model "truck" Native stock model key
----@param part "hood" Native stock paint area
+---@param model string Stock model key from model_parts()
+---@param part string Paint area from the selected model
 ---@param r number Red in [0, 1]
 ---@param g number Green in [0, 1]
 ---@param b number Blue in [0, 1]
+---@param save_in_profile? boolean Default false. Requires vehicle_model_paint_profile when true. The game saves the profile shared across the player's worlds.
 ---@return boolean applied
 ---@return string? reason
-function dt_paint.set_model_part(model, part, r, g, b) end
+function dt_paint.set_model_part(model, part, r, g, b, save_in_profile) end
 
 ---@class DtApi
 ---@field api_version string ModLoader script API version (e.g. "0.8.11-dev2")
@@ -832,7 +841,7 @@ function dt_paint.set_model_part(model, part, r, g, b) end
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"economy_api"|"paint_shop_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"economy_api"|"paint_shop_api"|string
 ---@return boolean
 function dt.has(capability) end
 

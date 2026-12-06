@@ -2706,8 +2706,12 @@ bool world_hud_vehicle_model_paint_available() {
     return g_world_api_active.load(std::memory_order_acquire) && static_cast<bool>(g_vehicle_paint_backend);
 }
 
+bool world_hud_vehicle_model_paint_profile_available() {
+    return world_hud_vehicle_model_paint_available() && g_vehicle_paint_backend.profile_supported;
+}
+
 const char* world_hud_set_vehicle_model_paint(std::string_view model, std::string_view part,
-                                              const std::array<float, 3>& rgb) {
+                                              const std::array<float, 3>& rgb, bool save_in_profile) {
     if (!world_hud_vehicle_model_paint_available()) return "unsupported_build";
     if (!tl_live_sim_ptr) return "tick_required";
     {
@@ -2716,7 +2720,8 @@ const char* world_hud_set_vehicle_model_paint(std::string_view model, std::strin
             return "local_gameplay_required";
         }
     }
-    return apply_vehicle_model_paint(g_vehicle_paint_backend, const_cast<void*>(tl_live_sim_ptr), model, part, rgb);
+    return apply_vehicle_model_paint(g_vehicle_paint_backend, const_cast<void*>(tl_live_sim_ptr),
+                                     model, part, rgb, save_in_profile);
 }
 
 const char* world_hud_teleport_local_player(float x, float z, const char*& detail) {

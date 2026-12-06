@@ -2,6 +2,7 @@
 
 #include "scanner.hpp"
 #include "state.hpp"
+#include "vehicle_paint_catalog.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -15,15 +16,16 @@ constexpr std::uintptr_t kModelEmplaceCallRva = 0x00CD03CC;
 constexpr std::uintptr_t kModelEmplaceRva = 0x00C46430;
 constexpr std::uintptr_t kAreaEmplaceCallRva = 0x00CD03FD;
 constexpr std::uintptr_t kAreaEmplaceRva = 0x00C45F90;
+constexpr std::uintptr_t kProfileModelEmplaceCallRva = 0x00CCFB72;
+constexpr std::uintptr_t kProfileWriteCallRva = 0x0079E63E;
+constexpr std::uintptr_t kProfileWriteRva = 0x009D3290;
 
 constexpr std::size_t kActivePaletteOffset = 0x11220;
 constexpr std::size_t kPaletteDirtyOffset = 0x11250;
+constexpr std::size_t kProfilePaletteOffset = 0x11258;
 constexpr std::size_t kModelAreaTreeOffset = 0x40;
 constexpr std::size_t kAreaRgbOffset = 0x40;
-
-// Canonical paint keys in the stock machines/truck.toml and ui/paint/truck.toml.
-constexpr char kPaintModel[] = "truck";
-constexpr char kPaintArea[] = "hood";
+constexpr std::size_t kRgbBytes = 3 * sizeof(float);
 
 struct NativePaintKeyView {
     const char* data;
@@ -99,6 +101,29 @@ std::byte* emplace(std::uintptr_t fn, std::byte* tree, const NativePaintKeyView&
     return reinterpret_cast<PaintEmplaceFn>(fn)(tree, tree_end(tree), &view);
 }
 
+std::byte* model_areas(const VehiclePaintBackend& backend, std::byte* models, const NativePaintKeyView& key) {
+    auto* const model = emplace(backend.model_emplace, models, key);
+    if (model == tree_end(models) || !writable(model, kModelAreaTreeOffset + sizeof(NativePaintTree))) {
+        return nullptr;
+    }
+    auto* const areas = model + kModelAreaTreeOffset;
+    return valid_tree(areas) ? areas : nullptr;
+}
+
+std::byte* part_color(const VehiclePaintBackend& backend, std::byte* areas, const NativePaintKeyView& key) {
+    auto* const area = emplace(backend.area_emplace, areas, key);
+    if (area == tree_end(areas) || !writable(area, kAreaRgbOffset + kRgbBytes)) return nullptr;
+    return area + kAreaRgbOffset;
+}
+
+const char* paint_input_error(const VehiclePaintArea* paint, const std::array<float, 3>& rgb) {
+    if (!paint) return "unsupported_paint_area";
+    for (const float channel : rgb) {
+        if (!std::isfinite(channel) || channel < 0.0f || channel > 1.0f) return "invalid_color";
+    }
+    return nullptr;
+}
+
 } // namespace
 
 VehiclePaintBackend resolve_vehicle_paint_backend(HMODULE module, std::string_view executable_hash) {
@@ -127,49 +152,55 @@ VehiclePaintBackend resolve_vehicle_paint_backend(HMODULE module, std::string_vi
     }
 
     const auto module_address = reinterpret_cast<std::uintptr_t>(base);
-    return {module_address + kModelEmplaceRva, module_address + kAreaEmplaceRva};
+    const bool profile_supported = matches_call(kProfileModelEmplaceCallRva, kModelEmplaceRva) &&
+                                   matches_call(kProfileWriteCallRva, kProfileWriteRva);
+    return {module_address + kModelEmplaceRva, module_address + kAreaEmplaceRva, profile_supported};
 }
 
 const char* vehicle_paint_input_error(std::string_view model, std::string_view area,
                                       const std::array<float, 3>& rgb) {
-    if (model != kPaintModel || area != kPaintArea) return "unsupported_paint_area";
-    for (const float channel : rgb) {
-        if (!std::isfinite(channel) || channel < 0.0f || channel > 1.0f) return "invalid_color";
-    }
-    return nullptr;
+    return paint_input_error(find_vehicle_paint_area(model, area), rgb);
 }
 
 const char* apply_vehicle_model_paint(const VehiclePaintBackend& backend, void* sim,
                                       std::string_view model, std::string_view area,
-                                      const std::array<float, 3>& rgb) {
+                                      const std::array<float, 3>& rgb, bool save_in_profile) {
     if (!backend) return "feature_unavailable";
-    if (const char* error = vehicle_paint_input_error(model, area, rgb)) return error;
+    if (save_in_profile && !backend.profile_supported) return "profile_paint_unavailable";
+    const auto* const paint = find_vehicle_paint_area(model, area);
+    if (const char* error = paint_input_error(paint, rgb)) return error;
     if (!sim) return "local_gameplay_required";
 
     auto* const sim_bytes = static_cast<std::byte*>(sim);
     auto* const models = sim_bytes + kActivePaletteOffset;
     auto* const dirty = sim_bytes + kPaletteDirtyOffset;
+    auto* const profile_models = save_in_profile ? sim_bytes + kProfilePaletteOffset : nullptr;
     if (!valid_tree(models) || !writable(dirty, 1)) return "palette_unavailable";
+    if (profile_models && !valid_tree(profile_models)) return "profile_paint_unavailable";
 
     // The native helpers copy size + 1 bytes for nonempty keys. Use the
     // validated stock literals, whose storage includes the trailing NUL.
-    constexpr NativePaintKeyView model_key{kPaintModel, sizeof(kPaintModel) - 1};
-    constexpr NativePaintKeyView area_key{kPaintArea, sizeof(kPaintArea) - 1};
-    auto* const model_node = emplace(backend.model_emplace, models, model_key);
-    if (model_node == tree_end(models) || !writable(model_node, kModelAreaTreeOffset + sizeof(NativePaintTree))) {
-        return "palette_unavailable";
+    const NativePaintKeyView model_key{paint->palette_model.data(), paint->palette_model.size()};
+    const NativePaintKeyView area_key{paint->part.data(), paint->part.size()};
+    auto* const areas = model_areas(backend, models, model_key);
+    if (!areas) return "palette_unavailable";
+    std::byte* profile_areas = nullptr;
+    if (profile_models) {
+        profile_areas = model_areas(backend, profile_models, model_key);
+        if (!profile_areas) return "profile_paint_unavailable";
     }
 
-    auto* const areas = model_node + kModelAreaTreeOffset;
-    if (!valid_tree(areas)) return "palette_unavailable";
-    auto* const area_node = emplace(backend.area_emplace, areas, area_key);
-    constexpr std::size_t kRgbBytes = 3 * sizeof(float);
-    if (area_node == tree_end(areas) || !writable(area_node, kAreaRgbOffset + kRgbBytes)) {
-        return "palette_unavailable";
+    auto* const active_rgb = part_color(backend, areas, area_key);
+    if (!active_rgb) return "palette_unavailable";
+    if (profile_areas) {
+        auto* const profile_rgb = part_color(backend, profile_areas, area_key);
+        if (!profile_rgb) return "profile_paint_unavailable";
+        // The game's regular writer serializes this whole profile palette.
+        std::memcpy(profile_rgb, rgb.data(), kRgbBytes);
     }
 
     // Match the native scenario repaint at E8CC39/E8CC41 and E8CC4B.
-    std::memcpy(area_node + kAreaRgbOffset, rgb.data(), kRgbBytes);
+    std::memcpy(active_rgb, rgb.data(), kRgbBytes);
     *dirty = std::byte{1};
     return nullptr;
 }

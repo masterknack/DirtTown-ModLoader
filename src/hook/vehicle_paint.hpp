@@ -11,6 +11,7 @@ namespace dt_hook {
 struct VehiclePaintBackend {
     std::uintptr_t model_emplace = 0;
     std::uintptr_t area_emplace = 0;
+    bool profile_supported = false;
 
     explicit operator bool() const { return model_emplace != 0 && area_emplace != 0; }
 };
@@ -22,9 +23,10 @@ const char* vehicle_paint_input_error(std::string_view model, std::string_view a
                                       const std::array<float, 3>& rgb);
 
 // Call only during the live local simulation tick, with the current Sim.
-// Updates the active model palette. Returns nullptr on success.
+// Updates the active model palette. With save_in_profile, also updates the
+// player's palette that the game saves during normal play. Returns nullptr on success.
 const char* apply_vehicle_model_paint(const VehiclePaintBackend& backend, void* sim,
                                       std::string_view model, std::string_view area,
-                                      const std::array<float, 3>& rgb);
+                                      const std::array<float, 3>& rgb, bool save_in_profile = false);
 
 } // namespace dt_hook

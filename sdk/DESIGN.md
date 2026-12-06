@@ -197,5 +197,6 @@ The product goal is to make the full game's meaningful systems observable and sa
 | `player_api` | `v0.8.10-dev1` | Local walker or occupied machine snapshot through `dt.player.current`. |
 | `economy_api` | `v0.8.10-dev1` | Read and change native credits in local gameplay through `dt.economy`. |
 | `paint_shop_api` | `v0.8.10-dev6` | Register a swatch during script initialization on Steam build `27140130`. Colors appear in a shared extra row during local gameplay. |
-| `vehicle_model_paint` | `v0.8.11-dev7` | Set the stock pick-up hood color in the active local model palette on Steam build `27140130`. |
+| `vehicle_model_paint` | `v0.8.11-dev7` | Enumerate supported stock models and parts and set colors in the active local model palette on Steam build `27140130`. |
+| `vehicle_model_paint_profile` | `v0.8.11-dev8` | Opt into persistence through the local player profile and the normal game save lifecycle. |
 | `net_api` | Deferred | No mod-facing network API; Steam transport discovery does not establish a safe message or replication contract. |

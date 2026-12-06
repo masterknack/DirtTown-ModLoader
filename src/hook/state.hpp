@@ -33,7 +33,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.11-dev7"
+#define MODLOADER_VERSION "0.8.11-dev8"
 #endif
 
 namespace dt_hook {
@@ -410,8 +410,9 @@ bool world_hud_get_local_player(VehicleSnapshot& out);
 bool world_hud_player_teleport_available();
 const char* world_hud_teleport_local_player(float x, float z, const char*& detail);
 bool world_hud_vehicle_model_paint_available();
+bool world_hud_vehicle_model_paint_profile_available();
 const char* world_hud_set_vehicle_model_paint(std::string_view model, std::string_view part,
-                                              const std::array<float, 3>& rgb);
+                                              const std::array<float, 3>& rgb, bool save_in_profile);
 bool world_hud_get_balance(double& out);
 const char* world_hud_change_balance(double value, bool absolute, double& out);
 bool world_hud_get_vehicle_by_id(uint32_t id, VehicleSnapshot& out);

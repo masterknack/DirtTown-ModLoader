@@ -2,6 +2,8 @@
 #include "scanner.hpp"
 #include "script_host.hpp"
 #include "paint_shop.hpp"
+#include "vehicle_paint.hpp"
+#include "vehicle_paint_catalog.hpp"
 
 using namespace dt_hook;
 
@@ -111,6 +113,15 @@ int main() {
     paint_shop_truncate(1);
     if (paint_shop_count() != 1 || paint_shop_add("third.teal", teal)) return 235;
     paint_shop_truncate(0);
+    const auto* excavator_bucket = find_vehicle_paint_area("excavator", "bucket");
+    const auto* loader_bucket = find_vehicle_paint_area("large_loader", "bucket");
+    constexpr std::array<float, 3> color{0.25f, 0.5f, 0.75f};
+    if (std::size(kVehiclePaintAreas) != 43 || !excavator_bucket || !loader_bucket ||
+        excavator_bucket->palette_model != "excavator_bucket" ||
+        loader_bucket->palette_model != "large_bucket" ||
+        vehicle_paint_input_error("dozer", "track_frames", color) ||
+        find_vehicle_paint_area("bandvagn", "body") ||
+        find_vehicle_paint_area("hauler", "hood")) return 245;
     const std::wstring test_dir = module_directory();
     const std::wstring runtime_dir = test_dir + L"\\.runtime";
     CreateDirectoryW(runtime_dir.c_str(), nullptr);
@@ -1289,6 +1300,9 @@ int main() {
         assert(dt.hud.set_visible("mission_note", true))
         assert(not dt.hud.is_visible("mission_note"))
         assert(not dt.has("vehicle_model_paint"))
+        assert(not dt.has("vehicle_model_paint_profile"))
+        assert(#dt.paint.model_parts() == 0)
+        assert(not pcall(dt.paint.set_model_part, "truck", "hood", 0.1, 0.2, 0.3, "yes"))
         local ok, why = dt.paint.set_model_part("truck", "hood", 0.1, 0.2, 0.3)
         assert(not ok and why == "unsupported_build")
         ok, why = dt.paint.set_model_part("truck", "hood", -1e-100, 0.2, 0.3)

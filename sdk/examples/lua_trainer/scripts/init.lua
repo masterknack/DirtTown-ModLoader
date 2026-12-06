@@ -68,7 +68,10 @@ local slots = dt.has("native_hud_api") and dt.hud.list() or {}
 local hidden = {}
 local owns_whole_hud = false
 local has_credits = dt.has("economy_api") and dt.has("tick_events")
+local paint_models
+local paint_model_index, paint_part_index = 1, 1
 local has_model_paint = dt.has("vehicle_model_paint") and dt.has("tick_events")
+    and type(dt.paint.model_parts) == "function"
 local pending_paint
 local paint_rgb = {64, 144, 192}
 local amount_steps = {0.01, 1, 100, 1000}
@@ -77,7 +80,7 @@ local weather_presets = {
     {label = "Rain", options = {rain_mm_h = 5, snow_m_h = 0}},
     {label = "Snow", options = {rain_mm_h = 0, snow_m_h = 0.005}},
 }
-local weather_preset, temperature, temperature_draft
+local precipitation, rain_draft, snow_draft, temperature, temperature_draft
 local daylight_presets = {
     {label = "Morning", hour = 8}, {label = "Noon", hour = 12},
     {label = "Afternoon", hour = 16}, {label = "Midnight", hour = 0},
@@ -213,7 +216,7 @@ local function clear_session()
     pending_paint = nil
     target_vehicle_index = 1
     release_hud()
-    weather_preset, temperature, temperature_draft = nil, nil, nil
+    precipitation, rain_draft, snow_draft, temperature, temperature_draft = nil, nil, nil, nil, nil
     if dt.has("weather_control") then dt.world.clear_weather() end
     if dt.has("env_control") then dt.world.clear_env() end
     if dt.has("map_api") then dt.map.clear_markers() end
@@ -277,8 +280,11 @@ if has_credits or has_teleport or has_model_paint then
         if pending_paint then
             local request = pending_paint
             pending_paint = nil
-            local ok, reason = dt.paint.set_model_part("truck", "hood", request[1], request[2], request[3])
-            report(ok and "Pick-up hood color applied." or ("Paint rejected: " .. tostring(reason)), ok)
+            local ok, reason = dt.paint.set_model_part(request.model, request.part,
+                request.r, request.g, request.b, request.remember)
+            local success = request.remember and "Color applied. The game will save it with your profile."
+                or "Color applied for this session."
+            report(ok and success or ("Paint rejected: " .. tostring(reason)), ok)
         end
         if not pending_credits then return end
         local request = pending_credits
@@ -441,14 +447,14 @@ local function draw_time_of_day(ui)
     end
 end
 
-local function apply_weather(preset, temp)
-    if not preset and temp == nil then
+local function apply_weather(amounts, temp)
+    if not amounts and temp == nil then
         dt.world.clear_weather()
         return true
     end
     return dt.world.set_weather({
-        rain_mm_h = preset and preset.options.rain_mm_h,
-        snow_m_h = preset and preset.options.snow_m_h,
+        rain_mm_h = amounts and amounts.rain_mm_h,
+        snow_m_h = amounts and amounts.snow_m_h,
         temp_c = temp,
     })
 end
@@ -465,25 +471,37 @@ local function draw_weather(ui)
         for i, preset in ipairs(weather_presets) do
             if i > 1 then ui.same_line() end
             if ui.button(preset.label) then
-                local ok, reason = apply_weather(preset, temperature)
-                if ok then weather_preset = preset end
+                local ok, reason = apply_weather(preset.options, temperature)
+                if ok then
+                    precipitation = preset.options
+                    rain_draft, snow_draft = precipitation.rain_mm_h, precipitation.snow_m_h * 1000
+                end
                 report(ok and ("Precipitation requested: " .. preset.label) or tostring(reason), ok)
             end
         end
+        rain_draft = ui.slider("Rain intensity (mm/h)", rain_draft or weather.rain_mm_h, 0, 200, 1)
+        snow_draft = ui.slider("Snow intensity (mm/h)", snow_draft or weather.snow_m_h * 1000, 0, 200, 1)
+        if ui.button("Set precipitation") then
+            local amounts = {rain_mm_h = rain_draft, snow_m_h = snow_draft / 1000}
+            local ok, reason = apply_weather(amounts, temperature)
+            if ok then precipitation = amounts end
+            report(ok and "Precipitation intensity requested." or tostring(reason), ok)
+        end
+        ui.same_line()
         if ui.button("Restore precipitation") then
             local ok, reason = apply_weather(nil, temperature)
-            if ok then weather_preset = nil end
+            if ok then precipitation, rain_draft, snow_draft = nil, nil, nil end
             report(ok and "Trainer precipitation override released." or tostring(reason), ok)
         end
         temperature_draft = ui.slider("Air temperature (°C)", temperature_draft or weather.temp_c, -50, 60, 1)
         if ui.button("Set temperature") then
-            local ok, reason = apply_weather(weather_preset, temperature_draft)
+            local ok, reason = apply_weather(precipitation, temperature_draft)
             if ok then temperature = temperature_draft end
             report(ok and "Temperature requested." or tostring(reason), ok)
         end
         ui.same_line()
         if ui.button("Restore temperature") then
-            local ok, reason = apply_weather(weather_preset, nil)
+            local ok, reason = apply_weather(precipitation, nil)
             if ok then temperature, temperature_draft = nil, nil end
             report(ok and "Trainer temperature override released." or tostring(reason), ok)
         end
@@ -877,13 +895,37 @@ local function draw_paint(ui)
         ui.text("Model paint requires a supported local game.", "muted")
         return
     end
-    ui.text("Pick-up hood")
-    ui.text("Applies to all pick-ups using your active palette.", "muted")
+    paint_models = paint_models or dt.paint.model_parts()
+    if #paint_models == 0 then return end
+    local next_model = ui.button("Previous paint model") and -1 or 0
+    ui.same_line()
+    if ui.button("Next paint model") then next_model = 1 end
+    if next_model ~= 0 then
+        paint_model_index = (paint_model_index - 1 + next_model) % #paint_models + 1
+        paint_part_index = 1
+    end
+    local entry = paint_models[paint_model_index]
+    ui.text("Model: " .. (delivery_labels[entry.model] or entry.model))
+
+    if ui.button("Previous part") then paint_part_index = (paint_part_index - 2) % #entry.parts + 1 end
+    ui.same_line()
+    if ui.button("Next part") then paint_part_index = paint_part_index % #entry.parts + 1 end
+    local part = entry.parts[paint_part_index]
+    ui.text("Part: " .. part:gsub("_", " "))
+    ui.text("Applies to matching vehicles using your local palette.", "muted")
     paint_rgb[1] = ui.slider("Red", paint_rgb[1], 0, 255, 1)
     paint_rgb[2] = ui.slider("Green", paint_rgb[2], 0, 255, 1)
     paint_rgb[3] = ui.slider("Blue", paint_rgb[3], 0, 255, 1)
-    if ui.button("Apply hood color") then
-        pending_paint = {paint_rgb[1] / 255, paint_rgb[2] / 255, paint_rgb[3] / 255}
+    local apply = ui.button("Apply color")
+    local remember = false
+    if dt.has("vehicle_model_paint_profile") then
+        ui.same_line()
+        remember = ui.button("Apply and remember")
+        ui.text("The game saves remembered colors in your profile, shared across your worlds.", "muted")
+    end
+    if apply or remember then
+        pending_paint = {model = entry.model, part = part, remember = remember,
+            r = paint_rgb[1] / 255, g = paint_rgb[2] / 255, b = paint_rgb[3] / 255}
         report("Paint queued for the next gameplay tick.", true)
     end
 end
