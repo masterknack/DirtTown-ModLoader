@@ -23,7 +23,7 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 - Added an independent temperature control to the Trainer and restored individual weather fields when the last override for the field is released.
 - Added independent rain and snow intensity controls to the Trainer's Weather tab. The World, Map & HUD example demonstrates weather overrides and the rain and snow unit conversion.
 - Expanded direct Trainer painting to 43 stock parts across six models, with optional persistence through the local player's native profile. Added an SDK catalogue and example for discovering paintable parts and applying a color on a gameplay tick.
-- Added a vehicle tuning matrix to the SDK.
+- Added a vehicle tuning matrix and a [0.8.11 SDK guide](sdk/docs/SDK_0_8_11.md) covering the new APIs, examples, compatibility checks, and save behavior.
 
 ## [0.8.10] - 2026-12-05
 

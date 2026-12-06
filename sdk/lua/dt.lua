@@ -561,11 +561,14 @@ function dt_hud.list() end
 ---@return DtNativeHudWindow[]
 function dt_hud.windows() end
 
+---Hide a supported slot for this mod with false. Pass true to release this mod's hide rule.
 ---@param name DtNativeHudSlot
 ---@param visible boolean
----@return boolean applied
+---@return boolean applied False when the slot is inactive
 function dt_hud.set_visible(name, visible) end
 
+---Return whether an active slot is allowed by the combined mod hide rules.
+---The game can still decide whether to draw the slot. Inactive slots return false.
 ---@param name DtNativeHudSlot
 ---@return boolean visible
 function dt_hud.is_visible(name) end
@@ -616,7 +619,7 @@ function dt_hud.clear(name) end
 ---@field speed number Scalar speed in m/s
 ---@field speed_kmh number Scalar speed in km/h
 ---@field rpm? number Live engine revolutions per minute for the active vehicle
----@field rpm_max? number Configured engine maximum RPM for the active vehicle
+---@field rpm_max? number Effective sampled engine RPM limit for the active vehicle, including any live wheel-drive override
 ---@field top_speed? number Configured max speed in m/s (available on the active driven vehicle)
 ---@field range? integer 1-based active gear/speed range index (available on the active driven vehicle)
 ---@field range_count? integer Total available speed ranges (available on the active driven vehicle)
@@ -677,6 +680,7 @@ function dt_vehicle.spawn(class_name, placement) end
 function dt_vehicle.remove(id) end
 
 ---Read a request owned by this mod. The first read of a completed result consumes it.
+---Older completed results may be evicted if the queue fills. Map unload clears pending and completed requests.
 ---@param request integer
 ---@return "pending"|"done"|"failed"|nil status
 ---@return integer|string|nil id_or_reason
@@ -755,7 +759,7 @@ local dt_player = {}
 function dt_player.current() end
 
 ---Relocate the on-foot local player on a valid gameplay tick.
----The engine preserves heading and validates clearance and ground.
+---The engine preserves heading and validates clearance and ground. At most one native relocation attempt per tick across callers.
 ---@param destination { x: number, z: number } World coordinates in metres
 ---@return boolean applied
 ---@return string? reason

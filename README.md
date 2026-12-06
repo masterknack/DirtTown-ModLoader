@@ -258,7 +258,7 @@ DirtTown ModLoader includes **strictly opt-in** anonymous crash reporting and li
 | **`v0.8.12`** | Planned | SDK stabilization, capability/stub/doc reconciliation, unload/rollback verification, and API freeze preparation. |
 | **`v0.9.0`** | Planned | First full Modding SDK release (`DirtTown-ModLoader-SDK-v0.9.0.zip`) freezing only implemented and verified API contracts, beginner quick-start examples, and multi-mod SDK examples. |
 
-See [sdk/DESIGN.md](sdk/DESIGN.md) for the detailed capability table and safety contracts.
+See the [0.8.11 SDK guide](sdk/docs/SDK_0_8_11.md) for the development milestones, new APIs, and examples, and [SDK Design](sdk/DESIGN.md) for the capability table and safety contracts.
 
 ## Development & Building from Source
 

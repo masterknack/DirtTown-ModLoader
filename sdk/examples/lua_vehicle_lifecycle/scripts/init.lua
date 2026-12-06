@@ -68,7 +68,7 @@ dt.ui.panel("vehicle_delivery", "Vehicle Delivery", function(ui)
         if ui.button("Deliver vehicle") then spawn(nil) end
         if placed and not request then
             if ui.button("Spawn in front") then spawn("in_front") end
-            local map = dt.map.current()
+            local map = dt.has("map_api") and dt.map.current()
             local bounds = map and map.bounds
             if bounds and not request then
                 spawn_x = ui.slider("X", spawn_x or (bounds.min_x + bounds.max_x) / 2,

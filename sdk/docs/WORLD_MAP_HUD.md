@@ -42,6 +42,8 @@ Each listener receives a fresh deep copy of `{ id, name, resource?, bounds?, loa
 
 `dt.map.set_marker(id, { x = ..., z = ..., label = ..., color = ... })` adds or updates a marker owned by the calling mod. Coordinates are in world meters. Use 1–64 ASCII letters, digits, or characters from `_.:-` for `id`. The label and color are optional. `dt.map.remove_marker(id)` returns whether it removed a marker. `dt.map.clear_markers()` returns the number removed. The game projects markers onto the map and minimap views that the verified build supports.
 
+## Weather and environment
+
 World time and weather use a verified simulation layout. On compatible builds with different executable hashes, terrain and camera probes can still activate independently. Camera mode can be `unknown` when its offset cannot be confirmed.
 
 Each `dt.world.set_weather` call replaces the caller's weather rule. To release one weather field and retain another, submit the fields you still want. The next valid simulation tick restores fields with no remaining override to their captured game values. Other mods may still hold their own rules. A simulation wind control is currently unavailable.
@@ -77,9 +79,27 @@ v0.8.10-dev3 adds `tool_belt` for the numbered tool icons and `debug_dump` for t
 
 Check `dt.has("native_hud_windows")` to use `dt.hud.windows()`. It returns the stable names of tracked native HUD elements drawn in the last rendered frame, including the tool belt. Duplicate draws appear once. The result can also include `station_board`, `pause_card`, `pause_menu`, `controls`, `keys`, `time_sheet`, `sell`, `notice`, `respawn`, and `recover`. Use `dt.hud.list()` before passing a name to a control function. A hidden or replaced original disappears from `dt.hud.windows()` when the next frame is sampled. The launcher logs each installed slot and any hook installation failures.
 
-- `dt.hud.set_visible(name, visible)` changes this mod's visibility override. Any active hide request hides the element. `dt.hud.is_visible(name)` reports the effective override for a supported slot. The game controls when it draws the element.
+- `dt.hud.set_visible(name, false)` registers this mod's hide request. `dt.hud.set_visible(name, true)` releases this mod's hide request for that slot. Any other active hide request continues to hide it. `dt.hud.is_visible(name)` reports the effective mod override and returns false for an inactive slot. The game independently controls whether the element is drawn, so this value does not establish that it appeared on screen.
 - `dt.hud.set_pos(name, { anchor = "top_right", x = -16, y = 16 })` moves an element by offsets from the chosen screen anchor (`offset_x` / `offset_y` are accepted as aliases for `x` / `y`). Pass `nil` to remove this mod's offset. The most recently registered position wins.
 - `dt.hud.extend(name, function(ui) ... end)` appends content while the game draws the native element. `dt.hud.replace(name, function(ui) ... end)` substitutes a mod window. The last active replacement wins. Pass `nil` to remove this mod's replacement. Callback handles also work with `dt.events.off(handle)`.
 - `dt.hud.clear(name)` removes this mod's visibility, position, and drawing overrides for a slot. Omit `name` to clear all its slots. Native content is restored when no other mod overrides it. `Ctrl+F11` temporarily disables mod HUD changes and markers.
+
+The following pattern changes only the calling mod's visibility request. It leaves position and replacement callbacks for the slot intact.
+
+```lua
+if dt.has("native_hud_api") then
+    for _, slot in ipairs(dt.hud.list()) do
+        if slot == "minimap" then
+            local accepted = dt.hud.set_visible(slot, false)
+            if accepted then
+                -- Later, release this mod's hide request.
+                dt.hud.set_visible(slot, true)
+            end
+        end
+    end
+end
+```
+
+`dt.hud.clear(name)` removes the caller's position and drawing overrides as well as visibility, so use `set_visible(name, true)` when only the hide request should be released. The Trainer tracks its own hidden slots and releases them on **Restore HUD** or map unload. Game conditions and other mods can still keep an element hidden.
 
 Draw callbacks have the same limits as UI panel callbacks. Three consecutive errors disable the callback. A replacement that cannot draw falls back to the native element. See the [example mod](../examples/lua_world_map_hud/) for controls you can exercise in a loaded game.

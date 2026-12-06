@@ -14,6 +14,10 @@ Drop the standalone ZIP or the `lua_trainer` folder into `Dirt Town/mods/`. Star
 
 Panels and available options depend on game build and session. Closing the Trainer panel keeps the current settings. Disabling the mod and restarting releases its HUD, weather, sun time and vehicle overrides. Credit changes already saved in the game follow normal save behavior.
 
+The Player tab saves positions for the current map. Teleport requests run on a simulation tick and require the local player to be on foot in eligible local gameplay. A marker targets its exact coordinates. A vehicle target tries up to four nearby positions over separate ticks, with the game's ground and collision checks for each position. The panel reports refusal details when available. It clears queued teleports and saved positions on map unload.
+
+The HUD tab keeps track of hide requests made by the Trainer. Restore releases those requests individually and also releases the Trainer's whole-HUD feature request if it owns one. The game's own visibility rules and requests made by other mods continue to apply.
+
 Model setup uses the game's machine TOML files through Dynamic Overlay. It covers 16 configurations on Steam build `27140130`. Pick-ups and tractors expose torque, traction-driven machines expose tractive force and power, the dirt bike and snowmobile expose thrust and power, and processing machines expose belt speed, travel speed and rated RPM. Select **Save setup for next restart** or **Restore model defaults after restart**. The panel reports when the resource callback runs and how many entries it changed or skipped. Other mods may also change the same configuration.
 
 See the [vehicle tuning matrix](../../docs/VEHICLE_TUNING_MATRIX.md) for the controls available for each model and the required live snapshots.

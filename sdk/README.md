@@ -30,6 +30,10 @@ Stable releases ship two SDK archives:
 - **`DirtTown-ModLoader-SDK-vX.Y.Z.zip`** — guides (`sdk/docs/`), architecture spec (`DESIGN.md`), LuaLS stubs (`sdk/lua/`), and starter templates (`sdk/templates/`), without example mod folders.
 - **`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`** — full SDK including runnable example mods under `sdk/examples/`.
 
+## What's new in 0.8.11
+
+The [0.8.11 SDK guide](docs/SDK_0_8_11.md) covers dev1 through dev8, new API contracts, compatibility checks, examples, and what persists across a reload.
+
 ## What is Available in `v0.8.11-dev8`
 
 - **Dirt Town Trainer** demonstrates local gameplay controls for the player, credits, weather, the sun, vehicle tuning and setup, delivery, model paint, and the native HUD. [Dirt Town Trainer](examples/lua_trainer/)
@@ -68,6 +72,7 @@ Stable releases ship two SDK archives:
 - [`docs/PLAYER_AND_ECONOMY.md`](docs/PLAYER_AND_ECONOMY.md) — session mode, player snapshots, on-foot relocation, and credits.
 - [`docs/VEHICLES_AND_FEATURES.md`](docs/VEHICLES_AND_FEATURES.md) — vehicle telemetry, physics, placement, entity snapshots, and reversible feature controls.
 - [`docs/VEHICLE_TUNING_MATRIX.md`](docs/VEHICLE_TUNING_MATRIX.md) — model-by-model tuning and readout availability.
+- [`docs/SDK_0_8_11.md`](docs/SDK_0_8_11.md) — changes across the 0.8.11 development cycle and how to use them.
 - [`DESIGN.md`](DESIGN.md) — SDK architecture specification and milestone roadmap (`v0.8.4` – `v0.9.0`).
 - [`lua/dt.lua`](lua/dt.lua) — LuaLS / EmmyLua type definitions.
 - [`templates/mod.toml`](templates/mod.toml) — starter mod manifest template.

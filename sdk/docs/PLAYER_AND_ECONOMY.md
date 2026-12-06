@@ -1,6 +1,6 @@
 # Player and Economy
 
-ModLoader v0.8.10-dev1 adds Lua access to the local player and the native credit balance on Dirt Town Steam build 27140130. Check the matching capability with the following keys before using each API.
+The following APIs expose local player and credit data on Dirt Town Steam build 27140130. Relocation and session classification were added during the 0.8.11 development cycle. Check the matching capability before using each API.
 
 | Capability | Function | Result |
 | --- | --- | --- |
@@ -32,7 +32,49 @@ Try the [Credit Manager example](../examples/lua_credit_manager/) in a separate 
 
 `dt.game.session()` reports `mode` as `local`, `multiplayer`, `replay`, or `editor`. Since v0.8.11-dev5, `role` is optionally `host` or `client` for recognized multiplayer sessions. It is absent outside multiplayer or when the role cannot be established, including after loss of the host. `local_mutations` indicates a local gameplay context and remains false for both multiplayer roles. Each write API checks its own prerequisites. Use the Trainer's **Player** tab to see the current session and role.
 
-`dt.player.teleport({x = 70, z = 145})` uses world metres in `dt.events.on_tick`. The local player must be on foot. The engine validates ground clearance and preserves heading while selecting height from the terrain. Calls can fail with `invalid_position`, `unsupported_build`, `tick_required`, `local_gameplay_required`, `on_foot_required`, `player_position_unavailable`, `position_outside_map`, `destination_blocked` or `tick_limit`. For `destination_blocked`, an optional third result gives the recognized native detail `map_edge`, `water`, `slope`, or `solid`. After a successful call, fresh snapshot data is available on a subsequent simulation tick.
+`dt.player.teleport({x = 70, z = 145})` uses world metres in `dt.events.on_tick`. The local player must be on foot in eligible local gameplay. The engine validates ground clearance and preserves heading while selecting height from the terrain. Calls can fail with `invalid_position`, `unsupported_build`, `tick_required`, `local_gameplay_required`, `on_foot_required`, `player_position_unavailable`, `position_outside_map`, `destination_blocked` or `tick_limit`. For `destination_blocked`, an optional third result gives the recognized native detail `map_edge`, `water`, `slope`, or `solid`. The detail can be absent. At most one native clearance attempt is allowed per simulation tick across callers. After a successful call, fresh snapshot data is available on a subsequent simulation tick. The Trainer retries up to four positions near a selected vehicle over separate ticks when a candidate is blocked or outside the map.
+
+This standalone mod panel saves the current on-foot position and queues a return to it. Save the script under `scripts/` in a Lua mod with an ordinary `mod.toml`.
+
+```lua
+if not (dt.has("in_game_ui") and dt.has("tick_events") and dt.has("player_api")
+    and dt.has("player_teleport") and dt.has("game_session")) then
+    return
+end
+
+local saved, pending
+local status = "Save an on-foot position."
+
+dt.events.on("map_unloading", function()
+    saved, pending = nil, nil
+end)
+
+dt.events.on_tick(function()
+    if not pending then return end
+    local target = pending
+    pending = nil
+    local ok, reason, detail = dt.player.teleport(target)
+    status = ok and "Teleport applied." or ("Teleport rejected: " .. tostring(detail or reason))
+end)
+
+dt.ui.panel("return_position", "Return position", function(ui)
+    local player = dt.player.current()
+    local session = dt.game.session()
+    if player and player.mode == "on_foot" and session and session.local_mutations then
+        if ui.button("Save position") then
+            saved = {x = player.pos.x, z = player.pos.z}
+            status = "Position saved for this map."
+        end
+        if saved and ui.button("Return to position") then
+            pending = {x = saved.x, z = saved.z}
+            status = "Teleport queued."
+        end
+    end
+    ui.text(status)
+end, {open = true, auto_cursor = true, show_in = "gameplay"})
+```
+
+A successful request confirms the tick accepted the relocation. A later player snapshot reports the updated position.
 
 ## Player and vehicle field audit
 

@@ -1,6 +1,6 @@
-# Vehicles & Reversible Game Features (`v0.8.9`)
+# Vehicles & Reversible Game Features
 
-These Lua APIs are available in Dynamic Overlay on verified builds. Always check `dt.has("vehicle_api")` and `dt.has("game_features")` before using them. On unverified builds both capabilities return `false`.
+These Lua APIs are available in Dynamic Overlay where their respective runtime capabilities resolve. Check each capability before using the associated API. Optional vehicle, lifecycle, traction, placement and game-feature hooks can be available independently.
 
 On full Steam build `27140130`, the active seat provides the number of drive ranges and configured maximum speed when the game supplies them. `range` reflects the effective local selection when a sample is available. The full build exposes `hide_native_hud`, `weather_cycle`, and `weather_precipitation`. Query `dt.game.feature(id)` for a specific feature before enabling its controls.
 
@@ -49,8 +49,8 @@ On Steam build `27140130`, `dt.has("vehicle_physics")` indicates that the native
 | `gear_ratio_scale` | multiplier | 0.75–1.25, when the vehicle exposes gear ratios |
 
 ```lua
-local vehicle = dt.vehicle.active()
-if vehicle and vehicle.physics then
+local vehicle = dt.has("vehicle_api") and dt.vehicle.active()
+if dt.has("vehicle_physics") and vehicle and vehicle.physics then
     local ok, reason = dt.vehicle.set(vehicle.id, "engine_torque", vehicle.physics.stock_engine_torque * 1.2)
     -- Pass nil as the value to release this override.
 end
@@ -77,13 +77,15 @@ On full Steam build `27140130`, check `dt.has("vehicle_lifecycle")`. `dt.vehicle
 | `dt.vehicle.spawn_options()` | With `vehicle_spawn_catalog`, returns an array with `class`, `delivery` and `placement` for each allowlisted class. Both modes depend on registration in the game's loaded `ship.toml`. Returns an empty array while the catalogue is unavailable. The engine still validates each request. |
 | `dt.vehicle.spawn(class, placement?)` | Queues delivery or placement and returns a request ID, or `nil, reason` if rejected before queuing. |
 | `dt.vehicle.remove(id)` | Queues native return of a vehicle spawned by this mod during the current map session. Positioned vehicles use their exact slot. Delivery returns also validate that the game's class lookup selects the same vehicle. |
-| `dt.vehicle.result(request)` | Returns `"pending"`, `"done", vehicle_id`, or `"failed", reason`. A completed result is consumed on read. Unknown or expired requests return `nil`. |
+| `dt.vehicle.result(request)` | Returns `"pending"`, `"done", vehicle_id`, or `"failed", reason`. A completed result is consumed on read. Unknown, evicted or expired requests return `nil`. |
 
-Requests run on the gameplay simulation thread in local sessions. Check the current `dt.game.session()` when `dt.has("game_session")` is available. If the snapshot reports `local_mutations = false`, the current session does not allow delivery, placement, or return. A newly delivered vehicle appears in snapshots on the next simulation tick. Leave the seat before returning a vehicle.
+Requests run on the gameplay simulation thread in local sessions. Check the current `dt.game.session()` when `dt.has("game_session")` is available. If the snapshot reports `local_mutations = false`, the current session does not allow delivery, placement, or return. The queue handles one request per gameplay tick. Poll its result until it completes, keeping the request ID separate from the vehicle ID. The queue holds up to 64 requests across mods. When full, it evicts the oldest completed result, or rejects a new request with `queue_full` if every request is pending. A newly delivered vehicle appears in snapshots on the next simulation tick. Leave the seat before returning a vehicle.
+
+The placement argument is optional, `"in_front"`, or a table with finite numeric `x` and `z`. Other forms raise a Lua argument error. The game's terrain placement chooses the vertical position. Queue acceptance only means that a request was queued. The completed result reports the native operation's outcome.
 
 The game owns vehicle persistence. On supported local maps, newly placed machines are registered to the local player through the native ownership routine so normal saves can restore them with an owner. This applies when creating a vehicle. Existing saves retain their previous records. ModLoader request IDs and return ownership expire when the map or Lua host unloads, even if a vehicle remains in the world. After loading, use `dt.entity.list()` to inspect the current roster. A previous ID, model name, or position does not establish return ownership. Mods can use the [Vehicle Delivery example](../examples/lua_vehicle_lifecycle/) to see the complete request and result flow.
 
-A missing catalogue entry returns `class_not_registered`. A supported prop can be placement-only and return `class_not_deliverable` for delivery. Native delivery failures can report `leave_seat_first`, `delivery_already_present`, `delivery_area_full`, `delivery_site_unavailable`, or `delivery_rejected`. The Trainer can opt in to adding four stock models omitted from the original catalogue at startup.
+A missing catalogue entry returns `class_not_registered`. An unsupported class returns `unsupported_class`, while a placement-only prop can return `class_not_deliverable` for delivery. Native delivery failures can report `leave_seat_first`, `delivery_already_present`, `delivery_area_full`, `machine_roster_full`, `delivery_site_unavailable`, or `delivery_rejected`. Placement can report `position_outside_map`, `position_occupied`, or `placement_rejected`. Return failures include `vehicle_not_owned`, `vehicle_unavailable`, `native_selection_mismatch`, `attachment_changed`, `vehicle_occupied`, and `return_rejected`. The Trainer can opt in to adding four stock models omitted from the original catalogue at startup.
 
 ## Shared Entity Snapshots (`dt.entity.*`)
 

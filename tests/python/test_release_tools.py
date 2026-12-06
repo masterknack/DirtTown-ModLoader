@@ -8,7 +8,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.extract_release_notes import release_notes
-from scripts.verify_release import REQUIRED_ENTRIES_BY_PROFILE, stage_tracked_sdk, verify_release_bundle
+from scripts.verify_release import (
+    PAINT_EXAMPLE_ENTRIES,
+    REQUIRED_ENTRIES_BY_PROFILE,
+    REQUIRED_ENTRIES_SINCE_0_8_10,
+    TRAINER_EXAMPLE_ENTRIES,
+    stage_tracked_sdk,
+    verify_release_bundle,
+)
 
 
 class ReleaseNotesTests(unittest.TestCase):
@@ -70,6 +77,25 @@ class ReleaseBundleTests(unittest.TestCase):
                 directory, name="DirtTown-ModLoader-SDK-v0.8.3.zip", profile="sdk"
             )
             self.assertEqual(verify_release_bundle(archive_path, checksum_path, profile="sdk"), digest)
+
+    def test_requires_cycle_guide_for_current_sdk_packages(self):
+        prefixes = {"sdk": "SDK", "sdk-examples": "SDK-Examples"}
+        guide = "sdk/docs/SDK_0_8_11.md"
+        with tempfile.TemporaryDirectory() as directory:
+            for profile, prefix in prefixes.items():
+                with self.subTest(profile=profile):
+                    entries = REQUIRED_ENTRIES_BY_PROFILE[profile] | REQUIRED_ENTRIES_SINCE_0_8_10[profile]
+                    if profile == "sdk-examples":
+                        entries |= PAINT_EXAMPLE_ENTRIES | TRAINER_EXAMPLE_ENTRIES
+                    historical = f"DirtTown-ModLoader-{prefix}-v0.8.11-dev7.zip"
+                    archive, checksum, digest = self.make_bundle(directory, entries, historical, profile)
+                    self.assertEqual(verify_release_bundle(archive, checksum, profile), digest)
+                    name = f"DirtTown-ModLoader-{prefix}-v0.8.11-dev8.zip"
+                    archive, checksum, _ = self.make_bundle(directory, entries, name, profile)
+                    with self.assertRaisesRegex(ValueError, guide):
+                        verify_release_bundle(archive, checksum, profile)
+                    archive, checksum, digest = self.make_bundle(directory, entries | {guide}, name, profile)
+                    self.assertEqual(verify_release_bundle(archive, checksum, profile), digest)
 
     def test_rejects_local_client_cache_in_release_bundles(self):
         for profile in REQUIRED_ENTRIES_BY_PROFILE:
