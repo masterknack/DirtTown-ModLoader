@@ -250,15 +250,15 @@ local function draw_player(ui)
     else
         ui.text("Current map unavailable.", "muted")
     end
-    local player = local_player()
-    if not player then
-        ui.text("Local player snapshot unavailable.", "muted")
-        return
-    end
     local session = dt.has("game_session") and dt.game.session()
     if session then
         local label = session.role and (session.mode .. " (" .. session.role .. ")") or session.mode
         ui.text("Session: " .. label, "muted")
+    end
+    local player = local_player()
+    if not player then
+        ui.text("Local player snapshot unavailable.", "muted")
+        return
     end
     ui.text(player.mode == "seated" and ("Driving " .. player.name) or "On foot")
     ui.text(string.format("Position (m): X %.1f  Y %.1f  Z %.1f", player.pos.x, player.pos.y, player.pos.z))
