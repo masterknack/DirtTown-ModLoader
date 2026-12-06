@@ -44,6 +44,8 @@ Each listener receives a fresh deep copy of `{ id, name, resource?, bounds?, loa
 
 World time and weather use a verified simulation layout. On compatible builds with different executable hashes, terrain and camera probes can still activate independently. Camera mode can be `unknown` when its offset cannot be confirmed.
 
+Each `dt.world.set_weather` call replaces the caller's weather rule. To release one weather field and retain another, submit the fields you still want. The next valid simulation tick restores fields with no remaining override to their captured game values. A simulation wind control is currently unavailable.
+
 An explicit `dt.game.set_feature_enabled` override takes precedence for the `weather_cycle` and `weather_precipitation` flags. Clearing it returns control to the active weather override, or to the original game setting when there is no weather override.
 
 ## Native game HUD

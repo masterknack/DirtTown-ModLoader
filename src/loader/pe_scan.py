@@ -80,6 +80,10 @@ FULL_VEHICLE_PLACEMENT_CALLS = (
     (0x00FDD689, 0x00FD96A0),
     (0x00FE0681, 0x00FC2A20),
 )
+FULL_VEHICLE_MODEL_PAINT_CALLS = (
+    (0x00CD03CC, 0x00C46430),
+    (0x00CD03FD, 0x00C45F90),
+)
 FULL_ACTION_PRESSED_RVA = 0x0000B310
 FULL_ACTION_AXIS_RVA = 0x000096E0
 FULL_ACTION_PRESSED_AXIS_CALL_RVA = 0x0000B33E
@@ -465,6 +469,7 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         'vehicle_traction_supported': False,
         'vehicle_spawn_catalog_supported': False,
         'vehicle_placement_supported': False,
+        'vehicle_model_paint_supported': False,
         'game_session_supported': False,
         'cursor_mode_supported': False,
         'world_api_supported': False,
@@ -650,6 +655,9 @@ def probe_game_executable(exe_path: Path | str) -> dict:
                 )
                 result['vehicle_placement_supported'] = result['world_api_supported'] and _direct_calls_present(
                     text_bytes, text_va, FULL_VEHICLE_PLACEMENT_CALLS
+                )
+                result['vehicle_model_paint_supported'] = result['world_api_supported'] and _direct_calls_present(
+                    text_bytes, text_va, FULL_VEHICLE_MODEL_PAINT_CALLS
                 )
             elif camera is not None and camera + 0x7A <= len(text_bytes):
                 yaw = struct.unpack_from('<I', text_bytes, camera + 4)[0]

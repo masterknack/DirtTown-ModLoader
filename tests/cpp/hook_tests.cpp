@@ -1285,6 +1285,14 @@ int main() {
         assert(not dt.map.remove_marker("same-id"))
         assert(dt.map.set_marker("same-id", { x = 0, z = 0 }))
         assert(dt.map.clear_markers() == 1)
+        assert(dt.hud.set_visible("mission_note", false))
+        assert(dt.hud.set_visible("mission_note", true))
+        assert(not dt.hud.is_visible("mission_note"))
+        assert(not dt.has("vehicle_model_paint"))
+        local ok, why = dt.paint.set_model_part("truck", "hood", 0.1, 0.2, 0.3)
+        assert(not ok and why == "unsupported_build")
+        ok, why = dt.paint.set_model_part("truck", "hood", -1e-100, 0.2, 0.3)
+        assert(not ok and why == "invalid_color")
     )LUA";
     if (!script_host_load_source(L"other-test", L"OtherTest", L"OtherTest/scripts/a.lua", second_marker_lua, lua_err)) return 168;
     auto markers = script_host_list_map_markers();
@@ -1766,6 +1774,10 @@ int main() {
             w = dt.world.weather()
             assert(w.temp_c == -50 and w.snow_m_h == 2.5 and w.snowing == true)
             assert(w.cycle == false and w.precipitation == true and w.overridden == true)
+
+            assert(dt.world.set_weather({ rain_mm_h = 6, snow_m_h = 0 }))
+            w = dt.world.weather()
+            assert(w.temp_c == 14 and w.rain_mm_h == 6 and w.overridden)
 
             assert(dt.world.clear_weather() == true)
             w = dt.world.weather()

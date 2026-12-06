@@ -233,6 +233,48 @@ class PeScanTests(unittest.TestCase):
                         info = probe_game_executable(exe)
                     self.assertEqual(info['vehicle_placement_supported'], case == 'valid')
 
+    def test_full_game_model_paint_requires_world_and_both_verified_calls(self):
+        resource = _materialize_pattern(FULL_GAME_RESOURCE_OPEN_AOB)
+        step = _materialize_pattern(FULL_SIM_STEP_AOB)
+        callsite = bytearray(_materialize_pattern(FULL_SIM_STEP_CALLSITE_AOB))
+        site_offset = len(resource) + len(step)
+        struct.pack_into('<i', callsite, 17, len(resource) - (site_offset + 21))
+        struct.pack_into('<i', callsite, 86, len(callsite) - 90)
+        render = _materialize_pattern(IMGUI_RENDER_AOB)
+        height = bytearray(_materialize_pattern(HEIGHT_AT_GRID_AOB).ljust(112, b'\x90'))
+        height[68:70] = bytes.fromhex('39 91')
+        height[82:85] = bytes.fromhex('48 8B 81')
+        height[104:108] = bytes.fromhex('C5 FA 10 81')
+        section_rva = 0x1000
+        prefix = resource + step + callsite + struct.pack('<f', 1 / 60) + render + height
+        calls = ((0x1600, 0x1650), (0x1610, 0x1660))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'dirttown.exe'
+            cases = ('valid', 'first target', 'second target', 'wrong opcode',
+                     'no tick', 'no world', 'unknown build')
+            for case in cases:
+                with self.subTest(case=case):
+                    text = bytearray(prefix.ljust(0x700, b'\x90'))
+                    for site, target in calls:
+                        struct.pack_into('<Bi', text, site - section_rva, 0xE8, target - site - 5)
+                    if case in ('first target', 'second target'):
+                        site, target = calls[0 if case == 'first target' else 1]
+                        struct.pack_into('<i', text, site - section_rva + 1, target - site - 4)
+                    elif case == 'wrong opcode':
+                        text[calls[0][0] - section_rva] = 0xE9
+                    elif case == 'no tick':
+                        text[len(resource)] ^= 1
+                    elif case == 'no world':
+                        text[len(resource) + len(step) + len(callsite) + 4] ^= 1
+                    image = _build_synthetic_pe64(text)
+                    exe.write_bytes(image)
+                    full_hash = hashlib.sha256(image).hexdigest() if case != 'unknown build' else '0' * 64
+                    with patch('loader.pe_scan.FULL_GAME_27140130_SHA256', full_hash), \
+                         patch('loader.pe_scan.FULL_VEHICLE_MODEL_PAINT_CALLS', calls):
+                        info = probe_game_executable(exe)
+                    self.assertEqual(info['vehicle_model_paint_supported'], case == 'valid')
+
     def test_full_game_input_requires_both_verified_calls(self):
         resource = _materialize_pattern(FULL_GAME_RESOURCE_OPEN_AOB)
         section_rva = 0x1000

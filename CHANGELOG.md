@@ -18,6 +18,10 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 - Added read-only host and client role reporting to the SDK session snapshot and the Trainer. Delivery panels explain when the current session blocks vehicle requests.
 - Fixed the Vehicle Delivery example keeping a stale return control after the game reports the vehicle is unavailable or the mod no longer owns it.
 - Fixed missing native player ownership for newly placed vehicles. Without it, the game could restore a placed vehicle from a local save and immediately reclaim it as ownerless. [Issue #2](https://github.com/masterknack/DirtTown-ModLoader/issues/2)
+- Fixed the Trainer's vehicle-adjacent teleport by checking up to four candidate points with the game's ground and collision rules. Rejected destinations can report water, slope, solid overlap, or the edge of the map.
+- Fixed Trainer HUD restoration to release only its own visibility overrides. Game visibility rules and other mods' overrides continue to apply.
+- Added an independent temperature control to the Trainer and restored individual weather fields when the last override for the field is released.
+- Added direct pick-up hood painting to the Trainer and a vehicle tuning matrix to the SDK. Paint changes the local player's shared pick-up palette during gameplay.
 
 ## [0.8.10] - 2026-12-05
 

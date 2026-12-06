@@ -4,16 +4,19 @@ Drop the standalone ZIP or the `lua_trainer` folder into `Dirt Town/mods/`. Star
 
 | Tab | What to try |
 | --- | --- |
-| **Player** | Check map, session mode, multiplayer role when available, and position. Save the current position as a map marker. On a supported local map, relocate on foot to that marker, to your first on-foot position, or near the selected vehicle. The destination must be clear. |
+| **Player** | Check map, session mode, multiplayer role when available, and position. Save the current position as a map marker. Relocate on foot to the exact marker or first on-foot position. For a selected vehicle, the Trainer checks up to four nearby points using the game's clearance rules. |
 | **Credits** | Use the amount stepper to set, add or spend credits. The panel reports the before and after balance when the next valid tick applies the operation. Zero is allowed only for a set operation. Use a separate test save because the native balance can persist. |
-| **Weather** | Choose Dry, Rain or Snow. Set the sun time with Morning, Noon, Afternoon, Midnight or the hour slider. **Restore weather** and **Restore sun time** release the two overrides independently. |
+| **Weather** | Choose Dry, Rain or Snow, set air temperature in °C, and set sun time with presets or the hour slider. Precipitation, temperature and sun time each have their own restore button. |
 | **Vehicle** | Adjust the range, torque, RPM limit, gear ratios, tractive force or power where supported. Traction controls appear after a matching drive step. Leaving the seat clears live tuning. The same tab also contains **Model setup**, which adjusts model-wide configuration from 85% to 115% after restarting ModLoader. |
 | **Delivery** | Choose a model that the game's catalogue makes available. Delivery uses the game's native rules. Placement supports 6 m ahead or explicit map coordinates. Use the return controls for individual Trainer vehicles or queue a return of all Trainer vehicles. Leave the driver's seat first. |
+| **Paint** | Set the pick-up hood RGB color from the Trainer. The change applies to all pick-ups using your active local palette. Save and reload behavior is pending verification. |
 | **HUD** | Hide the whole native HUD where supported, hide individual installed native slots, or select **Hide supported HUD**. **Restore HUD** releases the Trainer's overrides. The checkbox tracks the Trainer's own hide rule. Native conditions and other mods can also affect visibility. |
 
 Panels and available options depend on game build and session. Closing the Trainer panel keeps the current settings. Disabling the mod and restarting releases its HUD, weather, sun time and vehicle overrides. Credit changes already saved in the game follow normal save behavior.
 
 Model setup uses the game's machine TOML files through Dynamic Overlay. It covers 16 configurations on Steam build `27140130`. Pick-ups and tractors expose torque, traction-driven machines expose tractive force and power, the dirt bike and snowmobile expose thrust and power, and processing machines expose belt speed, travel speed and rated RPM. Select **Save setup for next restart** or **Restore model defaults after restart**. The panel reports when the resource callback runs and how many entries it changed or skipped. Other mods may also change the same configuration.
+
+See the [vehicle tuning matrix](../../docs/VEHICLE_TUNING_MATRIX.md) for the controls available for each model and the required live snapshots.
 
 The base game catalogue omits Medium Loader, Tractor, Bandvagn and Snowmobile. The **Enable extra delivery models** option requests registration of these stock models through `ship.toml` on the next launch. Registration fills missing entries and preserves existing definitions. Use these settings for local play and disable the Trainer before joining multiplayer.
 

@@ -98,6 +98,12 @@ end
 
 [Workshop Teal](../examples/lua_workshop_teal/) uses `dt.paint.add(id, r, g, b)` during script initialization. The ID is scoped to the calling mod. Use 1–32 ASCII letters, digits, dots, underscores or hyphens, and RGB components from `0.0` to `1.0`. The native grid on build `27140130` has room for a shared row of two extra swatches. Registrations use script load order. A successful call returns `true`. Failure returns `false` and a reason (`unsupported`, `initialization_only`, `invalid_id`, `invalid_color`, `duplicate_id`, or `palette_full`). Gate scripts on `dt.has("paint_shop_api")`. Extra swatches are drawn only in local gameplay. The shop's 24 stock entries are compiled into the game, and overriding `paints.toml` has no effect on them.
 
+### Experimental live model palette
+
+On Steam build `27140130`, check `dt.has("vehicle_model_paint")` and call `dt.paint.set_model_part("truck", "hood", r, g, b)` from `dt.events.on_tick` in local gameplay. The initial allowlist covers the stock pick-up hood. Components are finite sRGB numbers from `0` to `1`. The game applies the color to the local player's active model palette, so all pick-ups using that palette share the hood color. Treat the color as a session change until save and reload behavior is verified.
+
+The call returns `true` after updating the palette or `false, reason` on refusal. Reasons include `unsupported_build`, `tick_required`, `local_gameplay_required`, `unsupported_paint_area`, `invalid_color`, and `palette_unavailable`. Invalid argument types raise a Lua error. The [Dirt Town Trainer](../examples/lua_trainer/) shows the control in its **Paint** tab.
+
 ### Comment-Preserving TOML Helpers (`dt.toml`)
 
 All `dt.toml.*` helpers preserve existing comments, blank lines, and unrelated keys. Keys can be top-level (`"mass"`) or dotted `[section].key` paths (`"drive.engine_torque"`, `"body.color"`):

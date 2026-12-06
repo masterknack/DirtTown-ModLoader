@@ -209,6 +209,7 @@ try {
         (Join-Path $hookSrcRoot 'mod_storage.cpp'),
         (Join-Path $hookSrcRoot 'script_host.cpp'),
         (Join-Path $hookSrcRoot 'paint_shop.cpp'),
+        (Join-Path $hookSrcRoot 'vehicle_paint.cpp'),
         (Join-Path $hookSrcRoot 'resource_hook.cpp'),
         (Join-Path $hookSrcRoot 'parser_hook.cpp'),
         (Join-Path $hookSrcRoot 'ui_panel.cpp'),

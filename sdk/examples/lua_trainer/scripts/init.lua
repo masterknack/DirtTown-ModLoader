@@ -3,7 +3,7 @@ if not dt.has("in_game_ui") then
     return
 end
 
-local pages = {"Player", "Credits", "Weather", "Vehicle", "Delivery", "HUD"}
+local pages = {"Player", "Credits", "Weather", "Vehicle", "Delivery", "Paint", "HUD"}
 local has_setup = dt.has("toml_doc") and dt.has("storage")
 local page = pages[1]
 local status, status_color
@@ -66,13 +66,18 @@ local delivery_available = dt.has("vehicle_lifecycle") and dt.has("vehicle_api")
 local native_hud_feature = "hide_native_hud"
 local slots = dt.has("native_hud_api") and dt.hud.list() or {}
 local hidden = {}
+local owns_whole_hud = false
 local has_credits = dt.has("economy_api") and dt.has("tick_events")
+local has_model_paint = dt.has("vehicle_model_paint") and dt.has("tick_events")
+local pending_paint
+local paint_rgb = {64, 144, 192}
 local amount_steps = {0.01, 1, 100, 1000}
 local weather_presets = {
-    {label = "Dry", options = {temp_c = 20, rain_mm_h = 0, snow_m_h = 0}},
-    {label = "Rain", options = {temp_c = 12, rain_mm_h = 5, snow_m_h = 0}},
-    {label = "Snow", options = {temp_c = -5, rain_mm_h = 0, snow_m_h = 0.005}},
+    {label = "Dry", options = {rain_mm_h = 0, snow_m_h = 0}},
+    {label = "Rain", options = {rain_mm_h = 5, snow_m_h = 0}},
+    {label = "Snow", options = {rain_mm_h = 0, snow_m_h = 0.005}},
 }
+local weather_preset, temperature, temperature_draft
 local daylight_presets = {
     {label = "Morning", hour = 8}, {label = "Noon", hour = 12},
     {label = "Afternoon", hour = 16}, {label = "Midnight", hour = 0},
@@ -189,18 +194,26 @@ local function local_player()
     return dt.has("player_api") and dt.player.current() or nil
 end
 
+local function release_hud()
+    for slot in pairs(hidden) do
+        if dt.hud.set_visible(slot, true) then hidden[slot] = nil end
+    end
+    if owns_whole_hud and dt.game.clear_feature(native_hud_feature) then
+        owns_whole_hud = false
+    end
+    return next(hidden) == nil and not owns_whole_hud
+end
+
 local function clear_session()
     pending_credits, status = nil, nil
     sun_hour = nil
     selected_vehicle_id, live_pending = nil, {}
     placement_x, placement_z = nil, nil
     marker_position, start_position, pending_teleport = nil, nil, nil
+    pending_paint = nil
     target_vehicle_index = 1
-    if #slots > 0 then dt.hud.clear() end
-    if dt.has("game_features") and dt.game.feature(native_hud_feature) then
-        dt.game.clear_feature(native_hud_feature)
-    end
-    hidden = {}
+    release_hud()
+    weather_preset, temperature, temperature_draft = nil, nil, nil
     if dt.has("weather_control") then dt.world.clear_weather() end
     if dt.has("env_control") then dt.world.clear_env() end
     if dt.has("map_api") then dt.map.clear_markers() end
@@ -211,19 +224,61 @@ dt.events.on("menu_enter", clear_session)
 dt.events.on("loading_enter", clear_session)
 
 local has_teleport = dt.has("player_teleport") and dt.has("tick_events")
-if has_credits or has_teleport then
+local vehicle_teleport_offsets = {{4, 0}, {0, 4}, {0, -4}, {-4, 0}}
+local teleport_messages = {
+    map_edge = "the destination footprint crosses the map edge",
+    water = "water at the destination",
+    slope = "the ground is too steep",
+    solid = "a solid object occupies the destination",
+}
+
+local function apply_pending_teleport()
+    local request = pending_teleport
+    pending_teleport = nil
+    local destination = request
+    if request.vehicle then
+        local vehicle = dt.vehicle.get(request.vehicle)
+        if not vehicle then
+            report("Teleport cancelled. The target vehicle is unavailable.", false)
+            return
+        end
+        local fx, fz = vehicle.dir.x, vehicle.dir.z
+        local length = math.sqrt(fx * fx + fz * fz)
+        if length < 0.01 then
+            report("Teleport cancelled. The target vehicle heading is unavailable.", false)
+            return
+        end
+        fx, fz = fx / length, fz / length
+        local offset = vehicle_teleport_offsets[request.attempt]
+        destination = {x = vehicle.pos.x + fx * offset[1] - fz * offset[2],
+                       z = vehicle.pos.z + fz * offset[1] + fx * offset[2]}
+    end
+    local ok, reason, detail = dt.player.teleport(destination)
+    if request.vehicle and (reason == "destination_blocked" or reason == "position_outside_map")
+        and request.attempt < #vehicle_teleport_offsets then
+        request.attempt = request.attempt + 1
+        pending_teleport = request
+        report("Checking another spot next to the vehicle.", true)
+        return
+    end
+    report(ok and "Player teleport applied."
+        or ("Teleport rejected: " .. (teleport_messages[detail] or tostring(reason)) .. "."), ok)
+end
+
+if has_credits or has_teleport or has_model_paint then
     dt.events.on_tick(function()
         if has_teleport then
             local player = local_player()
             if player and player.mode == "on_foot" and not start_position then
                 start_position = {x = player.pos.x, z = player.pos.z}
             end
-            if pending_teleport then
-                local destination = pending_teleport
-                pending_teleport = nil
-                local ok, reason = dt.player.teleport(destination)
-                report(ok and "Player teleport applied." or ("Teleport rejected: " .. tostring(reason)), ok)
-            end
+            if pending_teleport then apply_pending_teleport() end
+        end
+        if pending_paint then
+            local request = pending_paint
+            pending_paint = nil
+            local ok, reason = dt.paint.set_model_part("truck", "hood", request[1], request[2], request[3])
+            report(ok and "Pick-up hood color applied." or ("Paint rejected: " .. tostring(reason)), ok)
         end
         if not pending_credits then return end
         local request = pending_credits
@@ -313,8 +368,7 @@ local function draw_player(ui)
                     local target = targets[target_vehicle_index]
                     ui.text(string.format("Target: %s (%d / %d)", target.name, target_vehicle_index, #targets))
                     if ui.button("Teleport next to vehicle") then
-                        pending_teleport = {x = target.pos.x + target.dir.x * 4,
-                            z = target.pos.z + target.dir.z * 4}
+                        pending_teleport = {vehicle = target.id, attempt = 1}
                         report("Teleport queued for the next gameplay tick.", true)
                     end
                 end
@@ -387,10 +441,22 @@ local function draw_time_of_day(ui)
     end
 end
 
+local function apply_weather(preset, temp)
+    if not preset and temp == nil then
+        dt.world.clear_weather()
+        return true
+    end
+    return dt.world.set_weather({
+        rain_mm_h = preset and preset.options.rain_mm_h,
+        snow_m_h = preset and preset.options.snow_m_h,
+        temp_c = temp,
+    })
+end
+
 local function draw_weather(ui)
     local weather = dt.has("world_api") and dt.world.weather()
     if weather then
-        ui.text(string.format("%.1f C  |  Rain %.1f mm/h  |  Snow %.1f mm/h",
+        ui.text(string.format("%.1f °C  |  Rain %.1f mm/h  |  Snow %.1f mm/h",
             weather.temp_c, weather.rain_mm_h, weather.snow_m_h * 1000))
     end
     if not (dt.has("weather_control") and weather and local_player()) then
@@ -399,13 +465,27 @@ local function draw_weather(ui)
         for i, preset in ipairs(weather_presets) do
             if i > 1 then ui.same_line() end
             if ui.button(preset.label) then
-                local ok, reason = dt.world.set_weather(preset.options)
-                report(ok and ("Weather requested: " .. preset.label) or tostring(reason), ok)
+                local ok, reason = apply_weather(preset, temperature)
+                if ok then weather_preset = preset end
+                report(ok and ("Precipitation requested: " .. preset.label) or tostring(reason), ok)
             end
         end
-        if ui.button("Restore weather") then
-            dt.world.clear_weather()
-            report("Trainer weather override released.", true)
+        if ui.button("Restore precipitation") then
+            local ok, reason = apply_weather(nil, temperature)
+            if ok then weather_preset = nil end
+            report(ok and "Trainer precipitation override released." or tostring(reason), ok)
+        end
+        temperature_draft = ui.slider("Air temperature (°C)", temperature_draft or weather.temp_c, -50, 60, 1)
+        if ui.button("Set temperature") then
+            local ok, reason = apply_weather(weather_preset, temperature_draft)
+            if ok then temperature = temperature_draft end
+            report(ok and "Temperature requested." or tostring(reason), ok)
+        end
+        ui.same_line()
+        if ui.button("Restore temperature") then
+            local ok, reason = apply_weather(weather_preset, nil)
+            if ok then temperature, temperature_draft = nil, nil end
+            report(ok and "Trainer temperature override released." or tostring(reason), ok)
         end
     end
     draw_time_of_day(ui)
@@ -768,6 +848,7 @@ local function draw_hud(ui)
     if whole_hud then
         if ui.button("Hide all native HUD") then
             local ok = dt.game.set_feature_enabled(native_hud_feature, true)
+            if ok then owns_whole_hud = true end
             report(ok and "All native HUD hide requested." or "Native HUD hide unavailable.", ok)
         end
     end
@@ -780,10 +861,8 @@ local function draw_hud(ui)
     end
     if #slots > 0 then ui.same_line() end
     if ui.button("Restore HUD") then
-        if #slots > 0 then dt.hud.clear() end
-        if whole_hud then dt.game.clear_feature(native_hud_feature) end
-        hidden = {}
-        report("Trainer HUD overrides released.", true)
+        local ok = release_hud()
+        report(ok and "Trainer HUD overrides released." or "Some Trainer HUD overrides could not be released.", ok)
     end
     ui.text("Hide rules apply only to the listed native elements.", "muted")
     for _, slot in ipairs(slots) do
@@ -793,8 +872,24 @@ local function draw_hud(ui)
     end
 end
 
+local function draw_paint(ui)
+    if not has_model_paint or not local_player() then
+        ui.text("Model paint requires a supported local game.", "muted")
+        return
+    end
+    ui.text("Pick-up hood")
+    ui.text("Applies to all pick-ups using your active palette.", "muted")
+    paint_rgb[1] = ui.slider("Red", paint_rgb[1], 0, 255, 1)
+    paint_rgb[2] = ui.slider("Green", paint_rgb[2], 0, 255, 1)
+    paint_rgb[3] = ui.slider("Blue", paint_rgb[3], 0, 255, 1)
+    if ui.button("Apply hood color") then
+        pending_paint = {paint_rgb[1] / 255, paint_rgb[2] / 255, paint_rgb[3] / 255}
+        report("Paint queued for the next gameplay tick.", true)
+    end
+end
+
 local draw = {Player = draw_player, Credits = draw_credits, Weather = draw_weather, Vehicle = draw_vehicle,
-    Delivery = draw_delivery, HUD = draw_hud}
+    Delivery = draw_delivery, Paint = draw_paint, HUD = draw_hud}
 dt.ui.panel("trainer", "Dirt Town Trainer", function(ui)
     for i, name in ipairs(pages) do
         if i > 1 and i ~= 4 then ui.same_line() end

@@ -1,9 +1,11 @@
 #include "state.hpp"
 #include "scanner.hpp"
 #include "script_host.hpp"
+#include "vehicle_paint.hpp"
 
 #include <array>
 #include <cmath>
+#include <optional>
 
 namespace dt_hook {
 
@@ -396,13 +398,15 @@ using LookSyncFn = void(__fastcall*)(void*, void*, void*);
 
 struct WeatherControlState {
     const void* sim = nullptr;
+    std::optional<float> native_temp;
+    std::optional<float> native_rain;
+    std::optional<float> native_snow;
     bool has_saved_original = false;
     float orig_temp_c = 15.0f;
     float orig_rain_mm_h = 0.0f;
     float orig_snow_m_h = 0.0f;
     bool orig_cycle = true;
     bool orig_precip = false;
-    bool pending_restore = false;
     std::vector<std::pair<std::wstring, WorldWeatherOverride>> overrides;
 };
 
@@ -445,6 +449,7 @@ constexpr uint32_t kFullCreditsOffset = 0x111E8;
 constexpr double kMaxCredits = 1'000'000'000.0;
 bool g_local_gameplay = false;
 GameSessionSnapshot g_game_session{};
+VehiclePaintBackend g_vehicle_paint_backend{};
 bool g_balance_valid = false;
 double g_balance = 0.0;
 const void* g_vehicle_sim_ptr = nullptr;
@@ -1468,6 +1473,19 @@ bool try_write_mem_field(uint8_t* base_bytes, uint32_t offset, T val) {
     return true;
 }
 
+void sync_weather_field(uint8_t* sim, uint32_t offset, bool overridden, float desired,
+                        std::optional<float>& baseline, float& current) {
+    if (overridden) {
+        if (try_write_mem_field(sim, offset, desired)) {
+            if (!baseline) baseline = current;
+            current = desired;
+        }
+    } else if (baseline && try_write_mem_field(sim, offset, *baseline)) {
+        current = *baseline;
+        baseline.reset();
+    }
+}
+
 void capture_local_context_locked(const uint8_t* bytes) {
     uint8_t network = 1, replay = 1, restricted = 1;
     const bool context_valid = bytes &&
@@ -1686,6 +1704,10 @@ bool install_world_camera_hooks() {
                 g_layout.vehicle_ready = true;
                 g_layout.features_ready = true;
                 g_vehicle_api_active.store(true, std::memory_order_release);
+                g_vehicle_paint_backend = resolve_vehicle_paint_backend(module, g_game_executable_hash);
+                if (g_vehicle_paint_backend) {
+                    log_line("INFO", "vehicle_model_paint active (full build, local model palette)");
+                }
                 GameFree native_free = nullptr;
                 const bool teleport_verified = g_resolved_game_free &&
                     kFullTeleportFreeIatRva + sizeof(native_free) <= image_size &&
@@ -2010,8 +2032,9 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
         if (g_layout.weather_ready) {
             if (g_weather_ctrl.sim != sim) {
                 g_weather_ctrl.sim = sim;
-                g_weather_ctrl.has_saved_original = false;
-                g_weather_ctrl.pending_restore = false;
+                g_weather_ctrl.native_temp.reset();
+                g_weather_ctrl.native_rain.reset();
+                g_weather_ctrl.native_snow.reset();
                 forget_sim_game_feature_baselines_locked();
             }
             float temp_c = 0.0f;
@@ -2027,39 +2050,15 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                 read_sim_feature_flag(bytes, kFeatWeatherPrecip, w_precip)) {
                 auto* sim_mut = const_cast<uint8_t*>(bytes);
                 if (!g_weather_ctrl.overrides.empty()) {
-                    if (!g_weather_ctrl.has_saved_original) {
-                        g_weather_ctrl.orig_temp_c = temp_c;
-                        g_weather_ctrl.orig_rain_mm_h = rain_mm;
-                        g_weather_ctrl.orig_snow_m_h = snow_m;
-                        g_weather_ctrl.orig_cycle = w_cycle;
-                        g_weather_ctrl.orig_precip = w_precip;
-                        g_weather_ctrl.has_saved_original = true;
-                    }
                     effective_weather = merge_weather_overrides_locked();
-                    const auto& eff = effective_weather;
-                    if (eff.has_temp && try_write_mem_field(sim_mut, g_layout.weather_temp_off, eff.temp_c)) {
-                        temp_c = eff.temp_c;
-                    }
-                    if (eff.has_rain && try_write_mem_field(sim_mut, g_layout.weather_rain_off, eff.rain_mm_h)) {
-                        rain_mm = eff.rain_mm_h;
-                    }
-                    if (eff.has_snow && try_write_mem_field(sim_mut, g_layout.weather_snow_off, eff.snow_m_h)) {
-                        snow_m = eff.snow_m_h;
-                    }
-                    g_weather_ctrl.pending_restore = false;
-                } else if (g_weather_ctrl.pending_restore && g_weather_ctrl.has_saved_original) {
-                    if (try_write_mem_field(sim_mut, g_layout.weather_temp_off, g_weather_ctrl.orig_temp_c)) {
-                        temp_c = g_weather_ctrl.orig_temp_c;
-                    }
-                    if (try_write_mem_field(sim_mut, g_layout.weather_rain_off, g_weather_ctrl.orig_rain_mm_h)) {
-                        rain_mm = g_weather_ctrl.orig_rain_mm_h;
-                    }
-                    if (try_write_mem_field(sim_mut, g_layout.weather_snow_off, g_weather_ctrl.orig_snow_m_h)) {
-                        snow_m = g_weather_ctrl.orig_snow_m_h;
-                    }
-                    g_weather_ctrl.has_saved_original = false;
-                    g_weather_ctrl.pending_restore = false;
                 }
+                const auto& eff = effective_weather;
+                sync_weather_field(sim_mut, g_layout.weather_temp_off, eff.has_temp, eff.temp_c,
+                                   g_weather_ctrl.native_temp, temp_c);
+                sync_weather_field(sim_mut, g_layout.weather_rain_off, eff.has_rain, eff.rain_mm_h,
+                                   g_weather_ctrl.native_rain, rain_mm);
+                sync_weather_field(sim_mut, g_layout.weather_snow_off, eff.has_snow, eff.snow_m_h,
+                                   g_weather_ctrl.native_snow, snow_m);
 
                 g_world_weather.valid = true;
                 g_world_weather.temp_c = temp_c;
@@ -2456,7 +2455,9 @@ void world_hud_on_frame_begin(bool in_menu, float view_w, float view_h) {
             g_world_weather.valid = false;
             g_weather_ctrl.sim = nullptr;
             g_weather_ctrl.has_saved_original = false;
-            g_weather_ctrl.pending_restore = false;
+            g_weather_ctrl.native_temp.reset();
+            g_weather_ctrl.native_rain.reset();
+            g_weather_ctrl.native_snow.reset();
             g_world_env.valid = false;
             g_env_ctrl.look = nullptr;
             g_env_ctrl.has_saved_original = false;
@@ -2701,7 +2702,25 @@ bool world_hud_player_teleport_available() {
         g_player_teleport_active.load(std::memory_order_acquire);
 }
 
-const char* world_hud_teleport_local_player(float x, float z) {
+bool world_hud_vehicle_model_paint_available() {
+    return g_world_api_active.load(std::memory_order_acquire) && static_cast<bool>(g_vehicle_paint_backend);
+}
+
+const char* world_hud_set_vehicle_model_paint(std::string_view model, std::string_view part,
+                                              const std::array<float, 3>& rgb) {
+    if (!world_hud_vehicle_model_paint_available()) return "unsupported_build";
+    if (!tl_live_sim_ptr) return "tick_required";
+    {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        if (!g_local_gameplay || !g_map_current.loaded || tl_live_sim_ptr != g_active_sim_ptr) {
+            return "local_gameplay_required";
+        }
+    }
+    return apply_vehicle_model_paint(g_vehicle_paint_backend, const_cast<void*>(tl_live_sim_ptr), model, part, rgb);
+}
+
+const char* world_hud_teleport_local_player(float x, float z, const char*& detail) {
+    detail = nullptr;
     if (!world_hud_player_teleport_available()) return "unsupported_build";
     if (!tl_live_sim_ptr) return "tick_required";
     if (!std::isfinite(x) || !std::isfinite(z)) return "invalid_position";
@@ -2779,8 +2798,19 @@ const char* world_hud_teleport_local_player(float x, float z) {
     if (body_begin >= body_end || body_end > body_cap ||
         body_end - body_begin > 4096 * sizeof(uint32_t) || (body_end - body_begin) % sizeof(uint32_t) ||
         !memory_readable(footprint.body_begin, body_end - body_begin) ||
-        !std::all_of(footprint.geometry.begin(), footprint.geometry.end(), [](float v) { return std::isfinite(v); }) ||
-        !is_clear(sim, &footprint, x, z, yaw, true, nullptr)) return "destination_blocked";
+        !std::all_of(footprint.geometry.begin(), footprint.geometry.end(), [](float v) { return std::isfinite(v); })) {
+        return "destination_blocked";
+    }
+    const char* native_reason = nullptr;
+    if (!is_clear(sim, &footprint, x, z, yaw, true, &native_reason)) {
+        // Compare known strings by address, without reading an unrecognized pointer.
+        const auto address = reinterpret_cast<uintptr_t>(native_reason);
+        if (address == base + 0x01BED714) detail = "map_edge";
+        else if (address == base + 0x01BED731) detail = "water";
+        else if (address == base + 0x01BED748) detail = "slope";
+        else if (address == base + 0x01BED76C) detail = "solid";
+        return "destination_blocked";
+    }
 
     const auto relocate = reinterpret_cast<FullTeleportMachineFn>(base + kFullTeleportMachineRva);
     relocate(sim, slot, x, z, yaw, nullptr);
@@ -2828,8 +2858,6 @@ bool world_hud_set_weather_override(const std::wstring& mod_id, const WorldWeath
     if (!updated) {
         g_weather_ctrl.overrides.emplace_back(mod_id, clamped);
     }
-    g_weather_ctrl.pending_restore = false;
-
     if (g_test_override_active && g_world_weather.valid) {
         if (!g_weather_ctrl.has_saved_original) {
             g_weather_ctrl.orig_temp_c = g_world_weather.temp_c;
@@ -2859,7 +2887,6 @@ bool world_hud_clear_weather_override(const std::wstring& mod_id) {
              ov.end());
     const bool removed = ov.size() != before;
     if (ov.empty() && g_weather_ctrl.has_saved_original) {
-        g_weather_ctrl.pending_restore = true;
         if (g_test_override_active && g_world_weather.valid) {
             g_world_weather.temp_c = g_weather_ctrl.orig_temp_c;
             g_world_weather.rain_mm_h = g_weather_ctrl.orig_rain_mm_h;
@@ -2868,7 +2895,6 @@ bool world_hud_clear_weather_override(const std::wstring& mod_id) {
             g_world_weather.precipitation = g_weather_ctrl.orig_precip;
             g_world_weather.overridden = false;
             g_weather_ctrl.has_saved_original = false;
-            g_weather_ctrl.pending_restore = false;
         }
     } else if (!ov.empty() && g_test_override_active && g_world_weather.valid) {
         const WorldWeatherOverride eff = merge_weather_overrides_locked();
@@ -2886,7 +2912,6 @@ void world_hud_restore_all_weather() {
     std::lock_guard<std::mutex> guard(g_world_mutex);
     g_weather_ctrl.overrides.clear();
     if (g_weather_ctrl.has_saved_original) {
-        g_weather_ctrl.pending_restore = true;
         if (g_test_override_active && g_world_weather.valid) {
             g_world_weather.temp_c = g_weather_ctrl.orig_temp_c;
             g_world_weather.rain_mm_h = g_weather_ctrl.orig_rain_mm_h;
@@ -2895,7 +2920,6 @@ void world_hud_restore_all_weather() {
             g_world_weather.precipitation = g_weather_ctrl.orig_precip;
             g_world_weather.overridden = false;
             g_weather_ctrl.has_saved_original = false;
-            g_weather_ctrl.pending_restore = false;
         }
     }
 }
