@@ -2,6 +2,7 @@
 """Local Codex version build gate. Builds and optionally installs verified artifacts. Never launches, commits or publishes."""
 from __future__ import annotations
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -9,13 +10,15 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from local_deployment import FILES, file_hash, install, safe_path, validate_game
+from local_deployment import FILES, install, safe_path, validate_game
+from build_artifacts import PRODUCTION, require_unused, retain
 from loader.pe_scan import probe_game_executable
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -29,6 +32,19 @@ def run(args, root, capture=False):
 
 def git(root, *args):
     return run(['git', *args], root, True).strip()
+
+
+def primary_checkout(root):
+    # Git lists the main checkout first, including when invoked from a linked worktree.
+    entry = git(root, 'worktree', 'list', '--porcelain', '-z').split('\0', 1)[0]
+    if not entry.startswith('worktree '):
+        raise ValueError('Could not locate the primary Git checkout')
+    return safe_path(Path(entry.removeprefix('worktree '))).resolve(strict=True)
+
+
+def require_ignored(root, path):
+    if subprocess.run(['git', 'check-ignore', '-q', '--', str(path)], cwd=root).returncode:
+        raise ValueError(f'Generated path must be ignored and untracked: {path}')
 
 
 def require_commit(root, expected):
@@ -72,7 +88,7 @@ def fingerprint(summary):
 def commands(shell, builder, version, output):
     base = [shell, '-NoProfile', '-NonInteractive', '-File', str(builder)]
     if '-dev' in version:
-        return [base + ['-Profile', 'dev', '-OutputRoot', str(output)]]
+        return [base + ['-Profile', 'dev', '-Package', '-OutputRoot', str(output)]]
     return [base + ['-Profile', profile, '-Package', '-Tag', 'v' + version,
                     '-OutputRoot', str(output)]
             for profile in ('release-win64', 'sdk', 'sdk-examples')]
@@ -93,14 +109,13 @@ def main(argv=None):
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument('--steamcmd')
     src.add_argument('--input', type=Path, help='Fresh authorized Steam metadata capture (not live query)')
-    parser.add_argument('--output-root', type=Path, default=ROOT / 'dist')
     args = parser.parse_args(argv)
     try:
-        require_commit(ROOT, args.expected_commit)
+        commit = require_commit(ROOT, args.expected_commit)
         version = source_version(ROOT)
-        state = ROOT / '.codex/state/steam-builds.json'
-        if subprocess.run(['git', 'check-ignore', '-q', '--', str(state)], cwd=ROOT).returncode != 0:
-            raise ValueError('Steam state path must be ignored and untracked')
+        primary = primary_checkout(ROOT)
+        state = safe_path(primary / '.codex/state/steam-builds.json')
+        require_ignored(primary, state)
         monitor_args = [sys.executable, str(MONITOR), '--state', str(state)]
         if args.input:
             capture = args.input.resolve(strict=True)
@@ -114,7 +129,8 @@ def main(argv=None):
         print(result.stdout.strip(), flush=True)
         if result.returncode:
             raise ValueError('Steam check failed; no version build started')
-        digest = fingerprint(json.loads(result.stdout))
+        observed = json.loads(result.stdout)
+        digest = fingerprint(observed)
         print(json.dumps({'version': version, 'steam_fingerprint': digest}), flush=True)
         if args.check_only:
             return 0
@@ -122,56 +138,67 @@ def main(argv=None):
             raise ValueError('Review current Steam public/staging metadata and compatibility first; supply matching reviewed fingerprint. No build started.')
         if not (args.build_only or args.game_root):
             raise ValueError('Specify --game-root for deployment or --build-only for audit')
-        build_id = None
+        branch_data = observed['branches'].get(args.branch, {}).get('current')
+        if not branch_data:
+            raise ValueError(f'No verified Steam observation for {args.branch}')
+        build_id = branch_data['build_id']
+        depots = {depot: branch_data['manifests'][depot] for depot in branch_data['windows_depots']}
         if args.game_root:
-            branch_data = json.loads(result.stdout)['branches'].get(args.branch, {}).get('current')
-            if not branch_data:
-                raise ValueError(f'No verified Steam observation for {args.branch}')
-            build_id = branch_data['build_id']
-            depots = {depot: branch_data['manifests'][depot] for depot in branch_data['windows_depots']}
             staging_receipt = (json.loads(safe_path(args.staging_receipt.absolute()).read_text(encoding='utf-8'))
                                if args.staging_receipt else None)
             game_root = validate_game(args.game_root, args.branch, build_id, args.game_sha256,
                                       args.archive_sha256, depots, staging_receipt)
             if not probe_game_executable(game_root / 'dirttown.exe')['overlay_supported']:
                 raise ValueError('Reviewed game executable failed the production compatibility probe')
-        require_commit(ROOT, args.expected_commit)
-        output = safe_path(args.output_root.absolute()).resolve()
-        version_root = output / ('v' + version)
-        if version_root.exists():
-            raise ValueError(f'Output already exists: {version_root}. Preserve it; select a fresh output root for rebuild.')
-        if subprocess.run(['git', 'check-ignore', '-q', '--', str(version_root / 'modloader_dt.exe')], cwd=ROOT).returncode != 0:
-            raise ValueError('Build output must be inside an ignored repo path')
+        dist = safe_path(primary / 'dist')
+        version_root = dist / ('v' + version)
+        require_unused(version_root)
+        require_ignored(primary, version_root / 'modloader_dt.exe')
+        staging = safe_path(primary / '.codex/cache/version-builds')
+        require_ignored(primary, staging)
+        staging.mkdir(parents=True, exist_ok=True)
+        dist.mkdir(exist_ok=True)
         builder = ROOT / 'scripts/build.ps1'
         shell = shutil.which('pwsh') or shutil.which('powershell.exe')
         if not shell or not builder.is_file():
             raise ValueError('PowerShell or scripts/build.ps1 unavailable')
-        for test_dir in ('tests/python', '.agents/workflow/tests'):
-            run([sys.executable, '-m', 'unittest', 'discover', '-s', test_dir], ROOT)
-        for command in commands(shell, builder, version, output):
-            require_commit(ROOT, args.expected_commit)
-            run(command, ROOT)
-        require_commit(ROOT, args.expected_commit)
-        for relative in ('modloader_dt.exe', 'modloader/dt_hook.dll'):
-            if not (version_root / relative).is_file():
-                raise ValueError(f'Missing build output: {relative}')
-        if '-dev' not in version:
-            for name in (f'DirtTown-ModLoader-v{version}-win64.zip',
-                         f'DirtTown-ModLoader-SDK-v{version}.zip',
-                         f'DirtTown-ModLoader-SDK-Examples-v{version}.zip'):
-                for suffix in ('', '.sha256'):
-                    if not (version_root / (name + suffix)).is_file():
-                        raise ValueError(f'Missing package output: {name}{suffix}')
-        build = {'commit': args.expected_commit, 'version': version,
-                 'steam_fingerprint': digest,
-                 'sha256': {name: file_hash(version_root / name) for name in FILES}}
-        (version_root / 'build-manifest.json').write_text(json.dumps(build, indent=2) + '\n', encoding='utf-8')
+        tests = {}
+        with tempfile.TemporaryDirectory(prefix='build-', dir=staging) as temporary:
+            output = Path(temporary)
+            for test_dir in ('tests/python', '.agents/workflow/tests'):
+                run([sys.executable, '-m', 'unittest', 'discover', '-s', test_dir], ROOT)
+                tests[test_dir] = {'status': 'passed', 'exit_code': 0}
+            for command in commands(shell, builder, version, output):
+                require_commit(ROOT, commit)
+                run(command, ROOT)
+            require_commit(ROOT, commit)
+            tests.update({
+                'native_cpp_lua': {'status': 'passed', 'exit_code': 0},
+                'launcher_help': {'status': 'passed', 'exit_code': 0},
+                'package_verification': {'status': 'passed', 'exit_code': 0},
+                'in_game': {'status': 'not_run'},
+            })
+            game = {'branch': args.branch, 'build_id': build_id, 'windows_depots': depots}
+            if args.game_root:
+                tests['game_compatibility_probe'] = {'status': 'passed'}
+                game.update(game_sha256=args.game_sha256, archive_sha256=args.archive_sha256)
+            metadata = {
+                'commit': commit, 'version': version,
+                'built_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                'production': PRODUCTION, 'provenance': {'kind': 'local_build'},
+                'game': game,
+                'steam_fingerprint': digest, 'steam_observed_at': observed['observed_at'],
+                'tests': tests,
+            }
+            build = retain(output / version_root.name, version_root, metadata)
         print(json.dumps({'status': 'build_completed', 'output': str(version_root), **build}), flush=True)
         if args.game_root:
             receipt_dir = safe_path(state.parent / 'deployments' / uuid.uuid4().hex)
-            receipt = install(version_root, args.game_root, receipt_dir, branch=args.branch,
+            receipt = install(version_root, game_root, receipt_dir, branch=args.branch,
                               build_id=build_id, game_sha=args.game_sha256,
-                              archive_sha=args.archive_sha256, depots=depots, build=build,
+                              archive_sha=args.archive_sha256, depots=depots,
+                              build=build | {'artifact_directory': str(version_root),
+                                             'sha256': {name: build['sha256'][name] for name in FILES}},
                               staging_receipt=staging_receipt)
             print(json.dumps({'status': 'installed', 'receipt': str(receipt)}), flush=True)
         return 0

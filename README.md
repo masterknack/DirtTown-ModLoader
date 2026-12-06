@@ -273,6 +273,8 @@ python -m unittest discover -s tests/python -v
 python .agents/workflow/scripts/version_build.py --help
 ```
 
+The local build wrapper retains verified DEV and stable artifacts in the primary checkout's `dist/v<version>` before it can install them. Stable builds also retain the SDK and SDK Examples packages. See the [local build contract](.agents/workflow/BUILD-CONTRACT.md).
+
 For hook internals, build/packaging profiles, and release procedures, see [src/hook/README.md](src/hook/README.md), [RELEASING.md](RELEASING.md), and [sdk/README.md](sdk/README.md).
 
 ## License

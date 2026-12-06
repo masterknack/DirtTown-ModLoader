@@ -1,11 +1,14 @@
 import hashlib
+import os
+import subprocess
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.extract_release_notes import release_notes
-from scripts.verify_release import REQUIRED_ENTRIES_BY_PROFILE, verify_release_bundle
+from scripts.verify_release import REQUIRED_ENTRIES_BY_PROFILE, stage_tracked_sdk, verify_release_bundle
 
 
 class ReleaseNotesTests(unittest.TestCase):
@@ -119,6 +122,64 @@ class ReleaseBundleTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "basic_override/mod.toml"):
                 verify_release_bundle(archive_path, checksum_path, profile="sdk-examples")
+
+    def test_rejects_extra_modloader_files_and_accepts_directory_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            entries = REQUIRED_ENTRIES_BY_PROFILE["release-win64"] | {"modloader/"}
+            archive, checksum, digest = self.make_bundle(directory, entries)
+            self.assertEqual(verify_release_bundle(archive, checksum), digest)
+            archive, checksum, _ = self.make_bundle(directory, entries | {"other.txt"})
+            with self.assertRaisesRegex(ValueError, "unexpected entries"):
+                verify_release_bundle(archive, checksum)
+
+    def test_rejects_unsafe_and_sensitive_sdk_entries(self):
+        for entry in ("../escape", "/absolute", "sdk/a/../../escape", "sdk/C:escape",
+                      "sdk/tests/probe.lua", "sdk/.env.local", "sdk/cache/token.pem",
+                      "sdk/__pycache__/file.pyc", "sdk/tools/probe.py"):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
+                entries = REQUIRED_ENTRIES_BY_PROFILE["sdk"] | {entry}
+                archive, checksum, _ = self.make_bundle(directory, entries, profile="sdk")
+                with self.assertRaisesRegex(ValueError, "unsafe|sensitive"):
+                    verify_release_bundle(archive, checksum, profile="sdk")
+
+    def test_rejects_symlink_and_case_duplicate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive, checksum, _ = self.make_bundle(directory)
+            with zipfile.ZipFile(archive, "a") as bundle:
+                link = zipfile.ZipInfo("link")
+                link.create_system = 3
+                link.external_attr = 0o120777 << 16
+                bundle.writestr(link, "target")
+            with self.assertRaisesRegex(ValueError, "unsafe"):
+                verify_release_bundle(archive, checksum)
+            entries = REQUIRED_ENTRIES_BY_PROFILE["release-win64"] | {"readme.md"}
+            archive, checksum, _ = self.make_bundle(directory, entries)
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                verify_release_bundle(archive, checksum)
+
+    @patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0"})
+    def test_stages_only_safe_tracked_sdk_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            root.mkdir()
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            for name in ("sdk/README.md", "sdk/examples/example/mod.toml",
+                         "sdk/tests/probe.lua", "sdk/.env.local"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("tracked", encoding="utf-8")
+            subprocess.run(["git", "-C", str(root), "add", "-f", "sdk"], check=True)
+            (root / "sdk" / "untracked.txt").write_text("private", encoding="utf-8")
+            stage = Path(directory) / "stage"
+            stage_tracked_sdk(str(root), str(stage), False)
+            self.assertEqual([p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()],
+                             ["sdk/README.md"])
+            stage_examples = Path(directory) / "stage_examples"
+            stage_tracked_sdk(str(root), str(stage_examples), True)
+            self.assertTrue((stage_examples / "sdk/examples/example/mod.toml").is_file())
+            self.assertFalse((stage_examples / "sdk/tests/probe.lua").exists())
+            self.assertFalse((stage_examples / "sdk/.env.local").exists())
+            self.assertFalse((stage_examples / "sdk/untracked.txt").exists())
 
     def test_rejects_checksum_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -13,8 +13,41 @@ if ($InstallToGame) {
     throw 'Direct installation is disabled. Use .agents/workflow/scripts/version_build.py for verified local deployment.'
 }
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-if (-not $OutputRoot) { $OutputRoot = Join-Path $repoRoot 'dist' }
-$OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
+if (-not $OutputRoot) {
+    if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Local builds require an explicit isolated -OutputRoot.' }
+    $OutputRoot = Join-Path $repoRoot 'dist'
+}
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot).TrimEnd('\', '/')
+
+function Assert-UnlinkedPath {
+    param([string] $Path)
+    if (Test-Path -LiteralPath $Path) {
+        $item = Get-Item -LiteralPath $Path -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Build output cannot traverse a reparse point: $Path"
+        }
+    }
+}
+
+if ($env:GITHUB_ACTIONS -ne 'true') {
+    $trees = & git -C $repoRoot worktree list --porcelain -z
+    if ($LASTEXITCODE -ne 0 -or -not $trees) { throw 'Cannot determine the primary Git checkout.' }
+    $primaryEntry = ($trees -split [char]0, 2)[0]
+    if (-not $primaryEntry.StartsWith('worktree ')) { throw 'Cannot determine the primary Git checkout.' }
+    $canonicalDist = [IO.Path]::GetFullPath((Join-Path $primaryEntry.Substring(9) 'dist')).TrimEnd('\', '/')
+    if ($OutputRoot.Equals($canonicalDist, [StringComparison]::OrdinalIgnoreCase) -or
+        $OutputRoot.StartsWith($canonicalDist + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Local builds cannot write to the canonical dist directory.'
+    }
+    # Reject aliases through junctions/symlinks, including existing parents of a new output.
+    $ancestor = $OutputRoot
+    while ($ancestor) {
+        Assert-UnlinkedPath $ancestor
+        $parent = Split-Path $ancestor -Parent
+        if (-not $parent -or $parent -eq $ancestor) { break }
+        $ancestor = $parent
+    }
+}
 
 function Invoke-Native {
     param([string] $Program, [string[]] $Arguments)
@@ -52,6 +85,13 @@ if ($Package -and -not $Tag) {
     $Tag = "v$version"
 }
 
+$sourceChanges = & git -C $repoRoot status --porcelain --untracked-files=all
+if ($LASTEXITCODE -ne 0 -or $sourceChanges) {
+    throw 'Build requires a clean committed source checkout.'
+}
+$null = & git -C $repoRoot rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Build requires a local source commit.' }
+
 $pythonCommand = Get-Command python -ErrorAction Stop
 if ($env:GITHUB_ACTIONS -eq 'true') {
     $python = $pythonCommand.Source
@@ -72,6 +112,11 @@ $buildRoot = Join-Path ([IO.Path]::GetTempPath()) ("DirtTownModLoaderBuild-" + [
 $buildRoot = [IO.Path]::GetFullPath($buildRoot)
 $expectedTempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
 $versionRoot = Join-Path $OutputRoot "v$version"
+Assert-UnlinkedPath $versionRoot
+Assert-UnlinkedPath (Join-Path $versionRoot 'modloader')
+if (Test-Path -LiteralPath (Join-Path $versionRoot 'build-manifest.json')) {
+    throw "Build output already has a manifest: $versionRoot"
+}
 New-Item -ItemType Directory -Path $buildRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $versionRoot -Force | Out-Null
 
@@ -81,13 +126,10 @@ try {
         $packagePrefix = if ($includeExamples) { "DirtTown-ModLoader-SDK-Examples-v$version" } else { "DirtTown-ModLoader-SDK-v$version" }
         $sdkStage = Join-Path $buildRoot $packagePrefix
         New-Item -ItemType Directory -Path $sdkStage -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $repoRoot 'sdk') -Destination (Join-Path $sdkStage 'sdk') -Recurse -Force
-        if (-not $includeExamples) {
-            $stagedExamples = Join-Path $sdkStage 'sdk\examples'
-            if (Test-Path -LiteralPath $stagedExamples) {
-                Remove-Item -LiteralPath $stagedExamples -Recurse -Force
-            }
-        }
+        Invoke-Native $python @(
+            '-c', 'import sys; sys.path.insert(0, sys.argv[1]); from scripts.verify_release import stage_tracked_sdk; stage_tracked_sdk(sys.argv[1], sys.argv[2], sys.argv[3] == str(True).lower())',
+            $repoRoot, $sdkStage, $includeExamples.ToString().ToLowerInvariant()
+        )
         Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $sdkStage -Force
         Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination $sdkStage -Force
 
@@ -212,11 +254,13 @@ try {
     Invoke-Native (Join-Path $versionRoot 'modloader_dt.exe') @('--help')
 
     if ($Package -or $Profile -eq 'release-win64') {
-        $notesPath = Join-Path $buildRoot 'release-notes.md'
-        Invoke-Native $python @(
-            (Join-Path $repoRoot 'scripts\extract_release_notes.py'), $version,
-            '--changelog', (Join-Path $repoRoot 'CHANGELOG.md'), '--output', $notesPath
-        )
+        if ($Profile -eq 'release-win64') {
+            $notesPath = Join-Path $buildRoot 'release-notes.md'
+            Invoke-Native $python @(
+                (Join-Path $repoRoot 'scripts\extract_release_notes.py'), $version,
+                '--changelog', (Join-Path $repoRoot 'CHANGELOG.md'), '--output', $notesPath
+            )
+        }
 
         $packageRoot = Join-Path $buildRoot "DirtTown-ModLoader-v$version-win64"
         New-Item -ItemType Directory -Path (Join-Path $packageRoot 'modloader') -Force | Out-Null
@@ -237,7 +281,9 @@ try {
             '--checksum', "$archivePath.sha256",
             '--profile', 'release-win64'
         )
-        Copy-Item -LiteralPath $notesPath -Destination (Join-Path $versionRoot 'release-notes.md') -Force
+        if ($Profile -eq 'release-win64') {
+            Copy-Item -LiteralPath $notesPath -Destination (Join-Path $versionRoot 'release-notes.md') -Force
+        }
         Write-Host "Release package: $archivePath"
     }
 
