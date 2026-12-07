@@ -3662,6 +3662,8 @@ bool check_live_local_gameplay_flags(const uint8_t* bytes, const FullWorldBuildP
         try_read_sim_field(bytes, profile.recording_off, recording) && !recording;
 }
 
+} // namespace
+
 const char* execute_seat_command_on_sim(void* sim, const PendingSeatCommand& cmd) {
     if (!sim || !world_hud_vehicle_seat_available()) return "unsupported_build";
     const auto& profile = active_full_profile();
@@ -3724,8 +3726,6 @@ const char* execute_seat_command_on_sim(void* sim, const PendingSeatCommand& cmd
         sim, target_slot, std::clamp(cmd.seat_index, 0, 15));
     return nullptr;
 }
-
-} // namespace
 
 const char* world_hud_teleport_local_player(float x, float z, bool has_yaw, float req_yaw,
                                             bool with_vehicle, const char*& detail) {
