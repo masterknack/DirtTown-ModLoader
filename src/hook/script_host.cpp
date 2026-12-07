@@ -2572,7 +2572,7 @@ int lua_ui_plot_bars(lua_State* L) { return lua_ui_plot_impl(L, true); }
 
 void parse_lua_canvas_cmds(lua_State* L, int table_idx, std::vector<UiCanvasCmd>& cmds) {
     const int abs_idx = lua_absindex(L, table_idx);
-    const int n = static_cast<int>(std::min<lua_Integer>(lua_rawlen(L, abs_idx), 256));
+    const int n = static_cast<int>(std::min<lua_Integer>(lua_rawlen(L, abs_idx), 512));
     cmds.reserve(static_cast<size_t>(n));
     for (int i = 1; i <= n; ++i) {
         lua_rawgeti(L, abs_idx, i);
@@ -2594,7 +2594,14 @@ void parse_lua_canvas_cmds(lua_State* L, int table_idx, std::vector<UiCanvasCmd>
             };
             if (kind) {
                 UiCanvasCmd cmd{};
-                if (std::strcmp(kind, "rect") == 0) {
+                if (std::strcmp(kind, "clear") == 0) {
+                    cmd.kind = UiCanvasCmd::Clear;
+                    lua_rawgeti(L, -1, 2);
+                    cmd.rgba = lua_isnil(L, -1) ? 0u : parse_lua_ui_color(L, -1);
+                    lua_pop(L, 1);
+                    cmd.param = num_at(3, 5.0f);
+                    cmds.push_back(std::move(cmd));
+                } else if (std::strcmp(kind, "rect") == 0) {
                     cmd.kind = UiCanvasCmd::Rect;
                     cmd.x0 = num_at(2); cmd.y0 = num_at(3); cmd.x1 = num_at(4); cmd.y1 = num_at(5);
                     cmd.rgba = col_at(6); cmd.param = num_at(7, 0.0f);
@@ -2614,6 +2621,31 @@ void parse_lua_canvas_cmds(lua_State* L, int table_idx, std::vector<UiCanvasCmd>
                     cmd.x0 = num_at(2); cmd.y0 = num_at(3); cmd.param = num_at(4, 3.5f);
                     cmd.rgba = col_at(5);
                     cmds.push_back(std::move(cmd));
+                } else if (std::strcmp(kind, "circle") == 0) {
+                    cmd.kind = UiCanvasCmd::Circle;
+                    cmd.x0 = num_at(2); cmd.y0 = num_at(3); cmd.param = num_at(4, 12.0f);
+                    cmd.rgba = col_at(5);
+                    cmds.push_back(std::move(cmd));
+                } else if (std::strcmp(kind, "ring") == 0) {
+                    cmd.kind = UiCanvasCmd::Ring;
+                    cmd.x0 = num_at(2); cmd.y0 = num_at(3);
+                    cmd.x1 = num_at(4, 8.0f); cmd.y1 = num_at(5, 12.0f);
+                    cmd.rgba = col_at(6);
+                    cmds.push_back(std::move(cmd));
+                } else if (std::strcmp(kind, "arc") == 0) {
+                    cmd.kind = UiCanvasCmd::Arc;
+                    cmd.x0 = num_at(2); cmd.y0 = num_at(3);
+                    cmd.x1 = num_at(4, 8.0f); cmd.y1 = num_at(5, 12.0f);
+                    cmd.param = num_at(6, 0.0f); cmd.param2 = num_at(7, 90.0f);
+                    cmd.rgba = col_at(8);
+                    cmds.push_back(std::move(cmd));
+                } else if (std::strcmp(kind, "tri") == 0) {
+                    cmd.kind = UiCanvasCmd::Tri;
+                    cmd.x0 = num_at(2); cmd.y0 = num_at(3);
+                    cmd.x1 = num_at(4); cmd.y1 = num_at(5);
+                    cmd.param = num_at(6); cmd.param2 = num_at(7);
+                    cmd.rgba = col_at(8);
+                    cmds.push_back(std::move(cmd));
                 } else if (std::strcmp(kind, "text") == 0) {
                     cmd.kind = UiCanvasCmd::Text;
                     cmd.x0 = num_at(2); cmd.y0 = num_at(3);
@@ -2622,6 +2654,13 @@ void parse_lua_canvas_cmds(lua_State* L, int table_idx, std::vector<UiCanvasCmd>
                     lua_pop(L, 1);
                     lua_rawgeti(L, -1, 5);
                     cmd.rgba = lua_isnil(L, -1) ? 0u : parse_lua_ui_color(L, -1);
+                    lua_pop(L, 1);
+                    lua_rawgeti(L, -1, 6);
+                    if (lua_isstring(L, -1)) {
+                        const char* al = lua_tostring(L, -1);
+                        if (al && std::strcmp(al, "center") == 0) cmd.align = 1;
+                        else if (al && std::strcmp(al, "right") == 0) cmd.align = 2;
+                    }
                     lua_pop(L, 1);
                     cmds.push_back(std::move(cmd));
                 }

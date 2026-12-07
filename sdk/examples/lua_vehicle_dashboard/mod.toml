@@ -1,0 +1,14 @@
+[mod]
+id = "vehicle-dashboard"
+name = "Vehicle Dashboard"
+version = "1.0.0"
+author = "MasterKnack"
+description = "3-dial analog instrument cluster HUD with smooth tachometer, speedometer, persistent odometer & engine hours, and a circular fuel gauge with simulated burn & refuel hotkey."
+enabled = true
+priority = 0
+
+[compatibility]
+min_loader_version = "0.8.13"
+max_loader_version = "0.9.99"
+required_capabilities = ["in_game_ui", "vehicle_api", "frame_events", "mod_config", "storage"]
+tested_game_builds = ["27140130", "27184849"]

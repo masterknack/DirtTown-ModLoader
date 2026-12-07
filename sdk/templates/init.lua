@@ -1,4 +1,4 @@
--- DirtTown ModLoader SDK 0.8.13-dev5 Lua 5.4 starter script
+-- DirtTown ModLoader SDK 0.8.13-dev6 Lua 5.4 starter script
 -- Copy to mods/<ModName>/scripts/init.lua and customize.
 
 -- 1. Optional per-mod settings (exposes a native gear CONFIG button in MODS & ESC menu)

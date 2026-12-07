@@ -1,5 +1,5 @@
 ---@meta
---- DirtTown ModLoader SDK 0.8.13-dev5 — Lua 5.4 type definitions (LuaLS / EmmyLua).
+--- DirtTown ModLoader SDK 0.8.13-dev6 — Lua 5.4 type definitions (LuaLS / EmmyLua).
 --- Add this folder to your workspace library settings for IDE autocomplete.
 
 ---@class DtModInfo
@@ -296,13 +296,20 @@ function dt_ui_draw.plot_lines(label, values, opts) end
 function dt_ui_draw.plot_bars(label, values, opts) end
 
 ---@alias DtUiCanvasCmd
+---| { [1]: "clear", [2]?: DtUiColor, [3]?: number }
 ---| { [1]: "rect", [2]: number, [3]: number, [4]: number, [5]: number, [6]: DtUiColor, [7]?: number }
 ---| { [1]: "border", [2]: number, [3]: number, [4]: number, [5]: number, [6]: DtUiColor, [7]?: number }
 ---| { [1]: "line", [2]: number, [3]: number, [4]: number, [5]: number, [6]: DtUiColor, [7]?: number }
 ---| { [1]: "dot", [2]: number, [3]: number, [4]: number, [5]: DtUiColor }
----| { [1]: "text", [2]: number, [3]: number, [4]: string, [5]?: DtUiColor }
+---| { [1]: "circle", [2]: number, [3]: number, [4]: number, [5]: DtUiColor }
+---| { [1]: "ring", [2]: number, [3]: number, [4]: number, [5]: number, [6]: DtUiColor }
+---| { [1]: "arc", [2]: number, [3]: number, [4]: number, [5]: number, [6]: number, [7]: number, [8]: DtUiColor }
+---| { [1]: "tri", [2]: number, [3]: number, [4]: number, [5]: number, [6]: number, [7]: number, [8]: DtUiColor }
+---| { [1]: "text", [2]: number, [3]: number, [4]: string, [5]?: DtUiColor, [6]?: "left"|"center"|"right" }
 
----Draw an interactive 2D vector canvas (radar, minimap, gauge, custom overlay) with up to 256 draw commands.
+---Draw an interactive 2D vector canvas (radar, minimap, analog gauge, custom overlay) with up to 512 draw commands.
+---`"clear"` as command `[1]` overrides/clears the default canvas backing (pass transparent `{0,0,0,0}` or omit color for frameless HUD transparency).
+---`"arc"` angles use clockwise degrees from 12 o'clock (`0` = top, `90` = right, `180` = bottom, `225..495` = 270 deg gauge sweep).
 ---Returns click state, mouse coordinates relative to canvas top-left, and hover state.
 ---@param id string
 ---@param width number

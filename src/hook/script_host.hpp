@@ -221,14 +221,27 @@ struct NativeHudPosOverride {
 };
 
 struct UiCanvasCmd {
-    enum Kind : uint8_t { Rect = 0, Border = 1, Line = 2, Dot = 3, Text = 4 };
+    enum Kind : uint8_t {
+        Rect = 0,
+        Border = 1,
+        Line = 2,
+        Dot = 3,
+        Text = 4,
+        Circle = 5,
+        Ring = 6,
+        Arc = 7,
+        Tri = 8,
+        Clear = 9,
+    };
     Kind kind = Rect;
     float x0 = 0.0f;
     float y0 = 0.0f;
     float x1 = 0.0f;
     float y1 = 0.0f;
     float param = 0.0f;
+    float param2 = 0.0f;
     uint32_t rgba = 0;
+    uint8_t align = 0;
     std::string text;
 };
 

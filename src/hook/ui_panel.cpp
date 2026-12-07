@@ -2456,6 +2456,244 @@ void draw_stepped_line(void* dl, float x0, float y0, float x1, float y1, uint32_
     }
 }
 
+struct ImDrawVertRaw {
+    float x;
+    float y;
+    float u;
+    float v;
+    uint32_t col;
+};
+static_assert(sizeof(ImDrawVertRaw) == 20);
+
+bool probe_draw_list_white_uv(void* dl, float cx, float cy, uint32_t reserve_vtx,
+                              float& white_u_out, float& white_v_out) {
+    if (!dl || !g_ui.draw_list_prim_reserve || !g_ui.add_rect_filled) return false;
+    auto* const dl_bytes = static_cast<uint8_t*>(dl);
+    uint32_t vtx_before = 0;
+    std::memcpy(&vtx_before, dl_bytes + 0x34, sizeof(vtx_before));
+    const ImVec2 probe{cx, cy};
+    g_ui.add_rect_filled(dl, &probe, &probe, 0x01000000u, 0.0f, 0);
+    uint32_t vtx_after = 0;
+    ImDrawVertRaw* probe_vtx = nullptr;
+    std::memcpy(&vtx_after, dl_bytes + 0x34, sizeof(vtx_after));
+    std::memcpy(&probe_vtx, dl_bytes + 0x40, sizeof(probe_vtx));
+    if (vtx_after <= vtx_before || !probe_vtx || vtx_after + reserve_vtx > 0xFFFFu) {
+        return false;
+    }
+    white_u_out = probe_vtx[-1].u;
+    white_v_out = probe_vtx[-1].v;
+    return true;
+}
+
+void draw_arc_annulus(void* dl, float cx, float cy, float r_inner, float r_outer,
+                      float start_deg, float end_deg, uint32_t rgba) {
+    if (!dl || r_outer <= r_inner + 0.1f || ((rgba >> 24) & 0xFFu) == 0u) return;
+    constexpr float kDegToRad = 0.01745329251994329577f;
+    float a0_deg = start_deg;
+    float a1_deg = end_deg;
+    if (a1_deg < a0_deg) std::swap(a0_deg, a1_deg);
+    const float span_deg = std::min(360.0f, a1_deg - a0_deg);
+    if (span_deg < 0.25f) return;
+    const bool closed = span_deg >= 359.85f;
+    const int kSegs = closed ? 64 : std::clamp(static_cast<int>(std::ceil(span_deg / 4.5f)), 4, 64);
+    const int vtx_count = closed ? (kSegs * 2) : ((kSegs + 1) * 2);
+    const int idx_count = kSegs * 6;
+    float white_u = 0.0f, white_v = 0.0f;
+    if (probe_draw_list_white_uv(dl, cx, cy, static_cast<uint32_t>(vtx_count), white_u, white_v)) {
+        auto* const dl_bytes = static_cast<uint8_t*>(dl);
+        g_ui.draw_list_prim_reserve(dl, idx_count, vtx_count);
+        uint32_t vtx_base = 0;
+        ImDrawVertRaw* vtx_ptr = nullptr;
+        uint16_t* idx_ptr = nullptr;
+        std::memcpy(&vtx_base, dl_bytes + 0x34, sizeof(vtx_base));
+        std::memcpy(&vtx_ptr, dl_bytes + 0x40, sizeof(vtx_ptr));
+        std::memcpy(&idx_ptr, dl_bytes + 0x48, sizeof(idx_ptr));
+        if (vtx_ptr && idx_ptr) {
+            const int ring_pts = closed ? kSegs : (kSegs + 1);
+            for (int i = 0; i < ring_pts; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(kSegs);
+                const float rad = (a0_deg + span_deg * t) * kDegToRad;
+                // Clockwise angles from 12 o'clock: sin -> +X, -cos -> +Y.
+                const float sx = std::sin(rad);
+                const float sy = -std::cos(rad);
+                vtx_ptr[i * 2 + 0] = {cx + sx * r_inner, cy + sy * r_inner, white_u, white_v, rgba};
+                vtx_ptr[i * 2 + 1] = {cx + sx * r_outer, cy + sy * r_outer, white_u, white_v, rgba};
+            }
+            for (int i = 0; i < kSegs; ++i) {
+                const int next = closed ? ((i + 1) % kSegs) : (i + 1);
+                const uint16_t i0 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(i * 2));
+                const uint16_t o0 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(i * 2 + 1));
+                const uint16_t i1 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(next * 2));
+                const uint16_t o1 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(next * 2 + 1));
+                idx_ptr[i * 6 + 0] = i0;
+                idx_ptr[i * 6 + 1] = o0;
+                idx_ptr[i * 6 + 2] = o1;
+                idx_ptr[i * 6 + 3] = i0;
+                idx_ptr[i * 6 + 4] = o1;
+                idx_ptr[i * 6 + 5] = i1;
+            }
+            const uint32_t next_vtx_base = vtx_base + static_cast<uint32_t>(vtx_count);
+            ImDrawVertRaw* const next_vtx_ptr = vtx_ptr + vtx_count;
+            uint16_t* const next_idx_ptr = idx_ptr + idx_count;
+            std::memcpy(dl_bytes + 0x34, &next_vtx_base, sizeof(next_vtx_base));
+            std::memcpy(dl_bytes + 0x40, &next_vtx_ptr, sizeof(next_vtx_ptr));
+            std::memcpy(dl_bytes + 0x48, &next_idx_ptr, sizeof(next_idx_ptr));
+            return;
+        }
+    }
+    if (g_ui.add_rect_filled) {
+        const float r_mid = 0.5f * (r_inner + r_outer);
+        const float thick = std::clamp(r_outer - r_inner, 1.0f, 10.0f);
+        const int fb_segs = std::clamp(kSegs, 4, 48);
+        for (int i = 0; i < fb_segs; ++i) {
+            const float r0 = (a0_deg + span_deg * static_cast<float>(i) / static_cast<float>(fb_segs)) * kDegToRad;
+            const float r1 = (a0_deg + span_deg * static_cast<float>(i + 1) / static_cast<float>(fb_segs)) * kDegToRad;
+            draw_stepped_line(dl, cx + std::sin(r0) * r_mid, cy - std::cos(r0) * r_mid,
+                              cx + std::sin(r1) * r_mid, cy - std::cos(r1) * r_mid, rgba, thick);
+        }
+    }
+}
+
+void draw_ring_annulus(void* dl, float cx, float cy, float r_inner, float r_outer, uint32_t rgba) {
+    draw_arc_annulus(dl, cx, cy, r_inner, r_outer, 0.0f, 360.0f, rgba);
+}
+
+void draw_triangle_filled(void* dl, float x0, float y0, float x1, float y1, float x2, float y2, uint32_t rgba) {
+    if (!dl || ((rgba >> 24) & 0xFFu) == 0u) return;
+    float white_u = 0.0f, white_v = 0.0f;
+    if (probe_draw_list_white_uv(dl, (x0 + x1 + x2) / 3.0f, (y0 + y1 + y2) / 3.0f, 3u, white_u, white_v)) {
+        auto* const dl_bytes = static_cast<uint8_t*>(dl);
+        g_ui.draw_list_prim_reserve(dl, 3, 3);
+        uint32_t vtx_base = 0;
+        ImDrawVertRaw* vtx_ptr = nullptr;
+        uint16_t* idx_ptr = nullptr;
+        std::memcpy(&vtx_base, dl_bytes + 0x34, sizeof(vtx_base));
+        std::memcpy(&vtx_ptr, dl_bytes + 0x40, sizeof(vtx_ptr));
+        std::memcpy(&idx_ptr, dl_bytes + 0x48, sizeof(idx_ptr));
+        if (vtx_ptr && idx_ptr) {
+            vtx_ptr[0] = {x0, y0, white_u, white_v, rgba};
+            vtx_ptr[1] = {x1, y1, white_u, white_v, rgba};
+            vtx_ptr[2] = {x2, y2, white_u, white_v, rgba};
+            idx_ptr[0] = static_cast<uint16_t>(vtx_base);
+            idx_ptr[1] = static_cast<uint16_t>(vtx_base + 1u);
+            idx_ptr[2] = static_cast<uint16_t>(vtx_base + 2u);
+            const uint32_t next_vtx_base = vtx_base + 3u;
+            ImDrawVertRaw* const next_vtx_ptr = vtx_ptr + 3;
+            uint16_t* const next_idx_ptr = idx_ptr + 3;
+            std::memcpy(dl_bytes + 0x34, &next_vtx_base, sizeof(next_vtx_base));
+            std::memcpy(dl_bytes + 0x40, &next_vtx_ptr, sizeof(next_vtx_ptr));
+            std::memcpy(dl_bytes + 0x48, &next_idx_ptr, sizeof(next_idx_ptr));
+            return;
+        }
+    }
+    if (g_ui.add_rect_filled) {
+        draw_stepped_line(dl, x0, y0, x1, y1, rgba, 1.8f);
+        draw_stepped_line(dl, x1, y1, x2, y2, rgba, 1.8f);
+        draw_stepped_line(dl, x2, y2, x0, y0, rgba, 1.8f);
+    }
+}
+
+void render_canvas_cmds(void* dl, float ox, float oy, float w, float h,
+                        const UiCanvasCmd* cmds, size_t count) {
+    const auto clamp_x = [ox, w](float v) { return ox + std::clamp(v, 0.0f, w); };
+    const auto clamp_y = [oy, h](float v) { return oy + std::clamp(v, 0.0f, h); };
+    for (size_t i = 0; i < count; ++i) {
+        const UiCanvasCmd& c = cmds[i];
+        switch (c.kind) {
+        case UiCanvasCmd::Clear:
+            break;
+        case UiCanvasCmd::Rect: {
+            const ImVec2 r0{clamp_x(c.x0), clamp_y(c.y0)};
+            const ImVec2 r1{clamp_x(c.x0 + c.x1), clamp_y(c.y0 + c.y1)};
+            if (r1.x > r0.x && r1.y > r0.y) {
+                g_ui.add_rect_filled(dl, &r0, &r1, c.rgba, std::clamp(c.param, 0.0f, 32.0f), 0);
+            }
+            break;
+        }
+        case UiCanvasCmd::Border: {
+            const float t = std::clamp(c.param > 0.0f ? c.param : 1.5f, 1.0f, 8.0f);
+            const float x0 = clamp_x(c.x0), y0 = clamp_y(c.y0);
+            const float x1 = clamp_x(c.x0 + c.x1), y1 = clamp_y(c.y0 + c.y1);
+            if (x1 > x0 && y1 > y0) {
+                const ImVec2 t0{x0, y0}, t1{x1, std::min(y1, y0 + t)};
+                const ImVec2 b0{x0, std::max(y0, y1 - t)}, b1{x1, y1};
+                const ImVec2 l0{x0, y0}, l1{std::min(x1, x0 + t), y1};
+                const ImVec2 r0{std::max(x0, x1 - t), y0}, r1{x1, y1};
+                g_ui.add_rect_filled(dl, &t0, &t1, c.rgba, 0.0f, 0);
+                g_ui.add_rect_filled(dl, &b0, &b1, c.rgba, 0.0f, 0);
+                g_ui.add_rect_filled(dl, &l0, &l1, c.rgba, 0.0f, 0);
+                g_ui.add_rect_filled(dl, &r0, &r1, c.rgba, 0.0f, 0);
+            }
+            break;
+        }
+        case UiCanvasCmd::Line:
+            draw_stepped_line(dl, clamp_x(c.x0), clamp_y(c.y0), clamp_x(c.x1), clamp_y(c.y1),
+                              c.rgba, c.param > 0.0f ? c.param : 1.8f);
+            break;
+        case UiCanvasCmd::Dot: {
+            const float r = std::clamp(c.param > 0.0f ? c.param : 3.5f, 1.0f, 32.0f);
+            const float cx = clamp_x(c.x0), cy = clamp_y(c.y0);
+            const ImVec2 d0{cx - r, cy - r};
+            const ImVec2 d1{cx + r, cy + r};
+            g_ui.add_rect_filled(dl, &d0, &d1, c.rgba, r, 0);
+            break;
+        }
+        case UiCanvasCmd::Circle: {
+            const float r = std::clamp(c.param > 0.0f ? c.param : 12.0f, 1.0f, 240.0f);
+            const float cx = clamp_x(c.x0), cy = clamp_y(c.y0);
+            const ImVec2 d0{cx - r, cy - r};
+            const ImVec2 d1{cx + r, cy + r};
+            g_ui.add_rect_filled(dl, &d0, &d1, c.rgba, r, 0);
+            break;
+        }
+        case UiCanvasCmd::Ring: {
+            const float cx = clamp_x(c.x0), cy = clamp_y(c.y0);
+            const float ri = std::clamp(c.x1, 0.5f, 240.0f);
+            const float ro = std::clamp(c.y1, ri + 0.5f, 244.0f);
+            draw_ring_annulus(dl, cx, cy, ri, ro, c.rgba);
+            break;
+        }
+        case UiCanvasCmd::Arc: {
+            const float cx = clamp_x(c.x0), cy = clamp_y(c.y0);
+            const float ri = std::clamp(c.x1, 0.5f, 240.0f);
+            const float ro = std::clamp(c.y1, ri + 0.5f, 244.0f);
+            draw_arc_annulus(dl, cx, cy, ri, ro, c.param, c.param2, c.rgba);
+            break;
+        }
+        case UiCanvasCmd::Tri:
+            draw_triangle_filled(dl, clamp_x(c.x0), clamp_y(c.y0),
+                                 clamp_x(c.x1), clamp_y(c.y1),
+                                 clamp_x(c.param), clamp_y(c.param2), c.rgba);
+            break;
+        case UiCanvasCmd::Text:
+            if (g_ui.draw_text && !c.text.empty()) {
+                float tx = clamp_x(c.x0);
+                float ty = clamp_y(c.y0);
+                float max_tw = std::max(24.0f, (ox + w) - tx - 2.0f);
+                if (c.align != 0) {
+                    max_tw = std::max(24.0f, w);
+                    float tw = static_cast<float>(c.text.size()) * 7.2f;
+                    float th = 14.0f;
+                    if (g_ui.measure_text) {
+                        const ImVec2 m = unpack_vec2(g_ui.measure_text(4, c.text.c_str(), max_tw));
+                        if (std::isfinite(m.x) && m.x > 0.5f) tw = m.x;
+                        if (std::isfinite(m.y) && m.y > 0.5f) th = m.y;
+                    }
+                    if (c.align == 1) {
+                        tx = std::max(ox, tx - tw * 0.5f);
+                        ty = std::max(oy, ty - th * 0.5f);
+                    } else if (c.align == 2) {
+                        tx = std::max(ox, tx - tw);
+                    }
+                }
+                g_ui.draw_text(4, pack_vec2({tx, ty}), c.text.c_str(), max_tw,
+                               c.rgba ? c.rgba : im_col32(244, 240, 230, 245));
+            }
+            break;
+        }
+    }
+}
+
 void lua_ui_plot(void* user, const char* label, const float* values, int count, bool bars,
                  float min_v, float max_v, float height, uint32_t rgba, const char* overlay) {
     auto* ctx = static_cast<LuaUiRenderContext*>(user);
@@ -2575,58 +2813,16 @@ bool lua_ui_canvas(void* user, const char* id_key, float width, float height,
     const float h = std::clamp(height > 0.0f ? height : 140.0f, 32.0f, 480.0f);
     const ImVec2 bmin{pos.x, pos.y};
     const ImVec2 bmax{pos.x + w, pos.y + h};
-    g_ui.add_rect_filled(dl, &bmin, &bmax, im_col32(30, 36, 44, 238), 5.0f, 0);
+    if (count > 0 && cmds && cmds[0].kind == UiCanvasCmd::Clear) {
+        if (((cmds[0].rgba >> 24) & 0xFFu) > 0u) {
+            g_ui.add_rect_filled(dl, &bmin, &bmax, cmds[0].rgba, std::clamp(cmds[0].param, 0.0f, 32.0f), 0);
+        }
+    } else {
+        g_ui.add_rect_filled(dl, &bmin, &bmax, im_col32(30, 36, 44, 238), 5.0f, 0);
+    }
 
-    for (size_t i = 0; i < count; ++i) {
-        const UiCanvasCmd& c = cmds[i];
-        const auto clamp_x = [pos, w](float v) { return pos.x + std::clamp(v, 0.0f, w); };
-        const auto clamp_y = [pos, h](float v) { return pos.y + std::clamp(v, 0.0f, h); };
-        switch (c.kind) {
-        case UiCanvasCmd::Rect: {
-            const ImVec2 r0{clamp_x(c.x0), clamp_y(c.y0)};
-            const ImVec2 r1{clamp_x(c.x0 + c.x1), clamp_y(c.y0 + c.y1)};
-            if (r1.x > r0.x && r1.y > r0.y) {
-                g_ui.add_rect_filled(dl, &r0, &r1, c.rgba, std::clamp(c.param, 0.0f, 32.0f), 0);
-            }
-            break;
-        }
-        case UiCanvasCmd::Border: {
-            const float t = std::clamp(c.param > 0.0f ? c.param : 1.5f, 1.0f, 8.0f);
-            const float x0 = clamp_x(c.x0), y0 = clamp_y(c.y0);
-            const float x1 = clamp_x(c.x0 + c.x1), y1 = clamp_y(c.y0 + c.y1);
-            if (x1 > x0 && y1 > y0) {
-                const ImVec2 t0{x0, y0}, t1{x1, std::min(y1, y0 + t)};
-                const ImVec2 b0{x0, std::max(y0, y1 - t)}, b1{x1, y1};
-                const ImVec2 l0{x0, y0}, l1{std::min(x1, x0 + t), y1};
-                const ImVec2 r0{std::max(x0, x1 - t), y0}, r1{x1, y1};
-                g_ui.add_rect_filled(dl, &t0, &t1, c.rgba, 0.0f, 0);
-                g_ui.add_rect_filled(dl, &b0, &b1, c.rgba, 0.0f, 0);
-                g_ui.add_rect_filled(dl, &l0, &l1, c.rgba, 0.0f, 0);
-                g_ui.add_rect_filled(dl, &r0, &r1, c.rgba, 0.0f, 0);
-            }
-            break;
-        }
-        case UiCanvasCmd::Line:
-            draw_stepped_line(dl, clamp_x(c.x0), clamp_y(c.y0), clamp_x(c.x1), clamp_y(c.y1),
-                              c.rgba, c.param > 0.0f ? c.param : 1.8f);
-            break;
-        case UiCanvasCmd::Dot: {
-            const float r = std::clamp(c.param > 0.0f ? c.param : 3.5f, 1.0f, 32.0f);
-            const float cx = clamp_x(c.x0), cy = clamp_y(c.y0);
-            const ImVec2 d0{std::max(pos.x, cx - r), std::max(pos.y, cy - r)};
-            const ImVec2 d1{std::min(pos.x + w, cx + r), std::min(pos.y + h, cy + r)};
-            g_ui.add_rect_filled(dl, &d0, &d1, c.rgba, r, 0);
-            break;
-        }
-        case UiCanvasCmd::Text:
-            if (g_ui.draw_text && !c.text.empty()) {
-                const float tx = clamp_x(c.x0), ty = clamp_y(c.y0);
-                const float max_tw = std::max(12.0f, (pos.x + w) - tx - 2.0f);
-                g_ui.draw_text(4, pack_vec2({tx, ty}), c.text.c_str(), max_tw,
-                               c.rgba ? c.rgba : im_col32(244, 240, 230, 245));
-            }
-            break;
-        }
+    if (cmds && count > 0) {
+        render_canvas_cmds(dl, pos.x, pos.y, w, h, cmds, count);
     }
 
     const bool hovered = !ctx->is_hud &&
@@ -3187,57 +3383,7 @@ bool lua_ui_dynamic_image(void* user, const char* id_key, const char* label,
 
     // Draw optional vector overlays in display coordinates (0..dw, 0..dh)
     if (overlays && overlay_count > 0) {
-        const auto clamp_x = [ox, dw](float v) { return ox + std::clamp(v, 0.0f, dw); };
-        const auto clamp_y = [oy, dh](float v) { return oy + std::clamp(v, 0.0f, dh); };
-        for (size_t i = 0; i < overlay_count; ++i) {
-            const UiCanvasCmd& c = overlays[i];
-            switch (c.kind) {
-            case UiCanvasCmd::Rect: {
-                const ImVec2 r0{clamp_x(c.x0), clamp_y(c.y0)};
-                const ImVec2 r1{clamp_x(c.x0 + c.x1), clamp_y(c.y0 + c.y1)};
-                if (r1.x > r0.x && r1.y > r0.y) {
-                    g_ui.add_rect_filled(dl, &r0, &r1, c.rgba, std::clamp(c.param, 0.0f, 32.0f), 0);
-                }
-                break;
-            }
-            case UiCanvasCmd::Border: {
-                const float t = std::clamp(c.param > 0.0f ? c.param : 1.5f, 1.0f, 8.0f);
-                const float x0 = clamp_x(c.x0), y0 = clamp_y(c.y0);
-                const float x1 = clamp_x(c.x0 + c.x1), y1 = clamp_y(c.y0 + c.y1);
-                if (x1 > x0 && y1 > y0) {
-                    const ImVec2 t0{x0, y0}, t1{x1, std::min(y1, y0 + t)};
-                    const ImVec2 b0{x0, std::max(y0, y1 - t)}, b1{x1, y1};
-                    const ImVec2 l0{x0, y0}, l1{std::min(x1, x0 + t), y1};
-                    const ImVec2 r0{std::max(x0, x1 - t), y0}, r1{x1, y1};
-                    g_ui.add_rect_filled(dl, &t0, &t1, c.rgba, 0.0f, 0);
-                    g_ui.add_rect_filled(dl, &b0, &b1, c.rgba, 0.0f, 0);
-                    g_ui.add_rect_filled(dl, &l0, &l1, c.rgba, 0.0f, 0);
-                    g_ui.add_rect_filled(dl, &r0, &r1, c.rgba, 0.0f, 0);
-                }
-                break;
-            }
-            case UiCanvasCmd::Line:
-                draw_stepped_line(dl, clamp_x(c.x0), clamp_y(c.y0), clamp_x(c.x1), clamp_y(c.y1),
-                                  c.rgba, c.param > 0.0f ? c.param : 1.8f);
-                break;
-            case UiCanvasCmd::Dot: {
-                const float r = std::clamp(c.param > 0.0f ? c.param : 3.5f, 1.0f, 32.0f);
-                const float cx = clamp_x(c.x0), cy = clamp_y(c.y0);
-                const ImVec2 d0{std::max(ox, cx - r), std::max(oy, cy - r)};
-                const ImVec2 d1{std::min(ox + dw, cx + r), std::min(oy + dh, cy + r)};
-                g_ui.add_rect_filled(dl, &d0, &d1, c.rgba, r, 0);
-                break;
-            }
-            case UiCanvasCmd::Text:
-                if (g_ui.draw_text && !c.text.empty()) {
-                    const float tx = clamp_x(c.x0), ty = clamp_y(c.y0);
-                    const float max_tw = std::max(12.0f, (ox + dw) - tx - 2.0f);
-                    g_ui.draw_text(4, pack_vec2({tx, ty}), c.text.c_str(), max_tw,
-                                   c.rgba ? c.rgba : im_col32(244, 240, 230, 245));
-                }
-                break;
-            }
-        }
+        render_canvas_cmds(dl, ox, oy, dw, dh, overlays, overlay_count);
     }
 
     const bool hovered = !ctx->is_hud &&
@@ -3253,15 +3399,6 @@ bool lua_ui_dynamic_image(void* user, const char* id_key, const char* label,
     ctx->set_last_item(bmin.x, bmin.y, bmax.x, bmax.y);
     return hovered && ctx->mouse_clicked;
 }
-
-struct ImDrawVertRaw {
-    float x;
-    float y;
-    float u;
-    float v;
-    uint32_t col;
-};
-static_assert(sizeof(ImDrawVertRaw) == 20);
 
 uint32_t apply_ui_opacity(uint32_t rgba, float opacity) {
     const uint32_t orig_a = (rgba >> 24) & 0xFFu;
@@ -3414,78 +3551,6 @@ bool draw_textured_circle_fan(void* dl, float cx, float cy, float radius,
     std::memcpy(dl_bytes + 0x78, &prev_tex_id, sizeof(prev_tex_id));
     g_ui.draw_list_on_changed_texture(dl);
     return true;
-}
-
-void draw_ring_annulus(void* dl, float cx, float cy, float r_inner, float r_outer, uint32_t rgba) {
-    if (!dl || r_outer <= r_inner + 0.1f || ((rgba >> 24) & 0xFFu) == 0u) return;
-    constexpr float kTwoPi = 6.28318530717958647692f;
-    if (g_ui.draw_list_prim_reserve && g_ui.add_rect_filled) {
-        auto* const dl_bytes = static_cast<uint8_t*>(dl);
-        uint32_t vtx_before = 0;
-        std::memcpy(&vtx_before, dl_bytes + 0x34, sizeof(vtx_before));
-        const ImVec2 probe{cx, cy};
-        // Probe TexUvWhitePixel via a zero-area rect (alpha=1 so AddRectFilled emits vertices cleanly).
-        g_ui.add_rect_filled(dl, &probe, &probe, 0x01000000u, 0.0f, 0);
-        uint32_t vtx_after = 0;
-        ImDrawVertRaw* probe_vtx = nullptr;
-        std::memcpy(&vtx_after, dl_bytes + 0x34, sizeof(vtx_after));
-        std::memcpy(&probe_vtx, dl_bytes + 0x40, sizeof(probe_vtx));
-        constexpr int kSegs = 64;
-        constexpr int kVtxCount = kSegs * 2;
-        constexpr int kIdxCount = kSegs * 6;
-        if (vtx_after > vtx_before && probe_vtx != nullptr &&
-            vtx_after + static_cast<uint32_t>(kVtxCount) <= 0xFFFFu) {
-            const float white_u = probe_vtx[-1].u;
-            const float white_v = probe_vtx[-1].v;
-            g_ui.draw_list_prim_reserve(dl, kIdxCount, kVtxCount);
-            uint32_t vtx_base = 0;
-            ImDrawVertRaw* vtx_ptr = nullptr;
-            uint16_t* idx_ptr = nullptr;
-            std::memcpy(&vtx_base, dl_bytes + 0x34, sizeof(vtx_base));
-            std::memcpy(&vtx_ptr, dl_bytes + 0x40, sizeof(vtx_ptr));
-            std::memcpy(&idx_ptr, dl_bytes + 0x48, sizeof(idx_ptr));
-            if (vtx_ptr && idx_ptr) {
-                for (int i = 0; i < kSegs; ++i) {
-                    const float a = kTwoPi * static_cast<float>(i) / static_cast<float>(kSegs);
-                    const float c = std::cos(a);
-                    const float s = std::sin(a);
-                    vtx_ptr[i * 2 + 0] = {cx + c * r_inner, cy + s * r_inner, white_u, white_v, rgba};
-                    vtx_ptr[i * 2 + 1] = {cx + c * r_outer, cy + s * r_outer, white_u, white_v, rgba};
-                }
-                for (int i = 0; i < kSegs; ++i) {
-                    const int next = (i + 1) % kSegs;
-                    const uint16_t i0 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(i * 2));
-                    const uint16_t o0 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(i * 2 + 1));
-                    const uint16_t i1 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(next * 2));
-                    const uint16_t o1 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(next * 2 + 1));
-                    idx_ptr[i * 6 + 0] = i0;
-                    idx_ptr[i * 6 + 1] = o0;
-                    idx_ptr[i * 6 + 2] = o1;
-                    idx_ptr[i * 6 + 3] = i0;
-                    idx_ptr[i * 6 + 4] = o1;
-                    idx_ptr[i * 6 + 5] = i1;
-                }
-                const uint32_t next_vtx_base = vtx_base + static_cast<uint32_t>(kVtxCount);
-                ImDrawVertRaw* const next_vtx_ptr = vtx_ptr + kVtxCount;
-                uint16_t* const next_idx_ptr = idx_ptr + kIdxCount;
-                std::memcpy(dl_bytes + 0x34, &next_vtx_base, sizeof(next_vtx_base));
-                std::memcpy(dl_bytes + 0x40, &next_vtx_ptr, sizeof(next_vtx_ptr));
-                std::memcpy(dl_bytes + 0x48, &next_idx_ptr, sizeof(next_idx_ptr));
-                return;
-            }
-        }
-    }
-    if (g_ui.add_rect_filled) {
-        constexpr int kFallbackSegs = 48;
-        const float r_mid = 0.5f * (r_inner + r_outer);
-        const float thick = std::clamp(r_outer - r_inner, 1.0f, 10.0f);
-        for (int i = 0; i < kFallbackSegs; ++i) {
-            const float a0 = kTwoPi * static_cast<float>(i) / static_cast<float>(kFallbackSegs);
-            const float a1 = kTwoPi * static_cast<float>(i + 1) / static_cast<float>(kFallbackSegs);
-            draw_stepped_line(dl, cx + std::cos(a0) * r_mid, cy + std::sin(a0) * r_mid,
-                              cx + std::cos(a1) * r_mid, cy + std::sin(a1) * r_mid, rgba, thick);
-        }
-    }
 }
 
 bool lua_ui_map_circle(void* user, const char* id_key, const UiMapCircleOpts& opts,

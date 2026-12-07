@@ -6,6 +6,9 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ### Added
 
+- **Analog Canvas Gauge Primitives (`ui.canvas` v2):**
+  - Extended `ui.canvas` (up to 512 commands per call) with smooth vector `"circle"`, `"ring"`, `"arc"` (clockwise degrees from 12 o'clock), `"tri"` (tapered needles/pointers), optional `"clear"` transparent/custom backing command, and `"left"`/`"center"`/`"right"` text alignment.
+- **New `Vehicle Dashboard` Mod (`sdk/examples/lua_vehicle_dashboard/`):** Standalone 3-dial analog dashboard cluster featuring a smooth tachometer (RPM ×1000), speedometer with persistent per-vehicle odometer (`km`/`mi`) & engine hours (`mth`), and a circular fuel gauge with simulated burn rate, low-fuel warning, and configurable `Ctrl+R` refueling.
 - **Native Vehicle Seat Switching (`vehicle_seat`):**
   - Added `dt.vehicle.enter(id, seat?)` and `dt.vehicle.exit()` for instant Farming-Simulator-style switching between live drivable vehicles from hotkeys, UI panels, or simulation ticks (verified against native `enter_seat` / `exit_seat` on Steam build `27184849`).
   - Added `seats` and `drivable` fields on `dt.vehicle.list()` / `active()` / `get()` snapshots, and fixed `active` vehicle detection when the local walker is seated in another vehicle slot.

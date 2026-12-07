@@ -2313,6 +2313,58 @@ int main() {
     }
     script_host_shutdown();
 
+    {
+        // Verify extended ui.canvas primitives (clear, circle, ring, arc, tri, aligned text).
+        const std::string canvas_v2_lua = R"LUA(
+            dt.ui.panel("cv2", "CanvasV2", function(ui)
+                ui.canvas("gauges", 320, 140, {
+                    { "clear" },
+                    { "circle", 80, 70, 50, {0.1, 0.1, 0.1, 0.9} },
+                    { "ring", 80, 70, 48, 52, "warn" },
+                    { "arc", 80, 70, 40, 46, 225, 360, "ok" },
+                    { "tri", 80, 24, 77, 72, 83, 72, "error" },
+                    { "text", 80, 96, "42 km/h", "default", "center" },
+                })
+            end, { hud = true, frameless = true, width = 340 })
+        )LUA";
+        if (!script_host_load_source(L"cv2-mod", L"CanvasV2Test", L"CanvasV2Test/scripts/init.lua", canvas_v2_lua, lua_err)) return 214;
+        struct CanvasV2Probe {
+            int calls = 0;
+            size_t count = 0;
+            bool saw_clear = false;
+            bool saw_circle = false;
+            bool saw_ring = false;
+            bool saw_arc = false;
+            bool saw_tri = false;
+            bool saw_center_text = false;
+        } cv2_probe{};
+        UiDrawBridge cv2_bridge{};
+        cv2_bridge.user = &cv2_probe;
+        cv2_bridge.begin_panel = [](void*, const char*, const char*, float, float, float, bool, bool, uint8_t, bool*) { return true; };
+        cv2_bridge.end_panel = [](void*) {};
+        cv2_bridge.canvas = [](void* u, const char*, float, float, const UiCanvasCmd* cmds, size_t count, float*, float*, bool*) {
+            auto* p = static_cast<CanvasV2Probe*>(u);
+            ++p->calls;
+            p->count = count;
+            for (size_t i = 0; i < count; ++i) {
+                if (cmds[i].kind == UiCanvasCmd::Clear) p->saw_clear = true;
+                else if (cmds[i].kind == UiCanvasCmd::Circle) p->saw_circle = true;
+                else if (cmds[i].kind == UiCanvasCmd::Ring) p->saw_ring = true;
+                else if (cmds[i].kind == UiCanvasCmd::Arc && cmds[i].param == 225.0f && cmds[i].param2 == 360.0f) p->saw_arc = true;
+                else if (cmds[i].kind == UiCanvasCmd::Tri) p->saw_tri = true;
+                else if (cmds[i].kind == UiCanvasCmd::Text && cmds[i].align == 1 && cmds[i].text == "42 km/h") p->saw_center_text = true;
+            }
+            return false;
+        };
+        script_host_render_ui_panels(cv2_bridge);
+        if (cv2_probe.calls != 1 || cv2_probe.count != 6 ||
+            !cv2_probe.saw_clear || !cv2_probe.saw_circle || !cv2_probe.saw_ring ||
+            !cv2_probe.saw_arc || !cv2_probe.saw_tri || !cv2_probe.saw_center_text) {
+            return 215;
+        }
+    }
+    script_host_shutdown();
+
     // Clean up test storage file & folder.
     script_host_shutdown();
     const std::wstring storage_dir = test_dir + L"\\mod-data";
