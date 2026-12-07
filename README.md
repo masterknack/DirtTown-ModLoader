@@ -40,6 +40,12 @@ Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** m
 ### CLI launcher output
 ![DirtTown ModLoader console](assets/images/console.png)
 
+### MODS list and per-mod configuration
+
+| MODS list | Per-mod configuration |
+| --- | --- |
+| ![Enabled mods in the MODS list](assets/images/mods_list.png) | ![Trainer configuration in MODS](assets/images/mods_config.png) |
+
 ## Quick Start
 
 No Python installation is required to use the packaged executable.
