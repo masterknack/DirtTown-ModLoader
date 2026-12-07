@@ -8,24 +8,22 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ### Added
 
-- **Circular Site Map HUD API (`site_minimap`):**
-  - Added native live map texture capture from gameplay frame 1 (auto-building the ESC `site_map` texture cleanly on map entry without requiring opening ESC, plus reading `minimap` from `look_sync_detour`, even when the vanilla minimap is hidden via `dt.hud.set_visible("minimap", false)`), guarded by destructor & `SDL_ReleaseGPUTexture` invalidation hooks.
-  - Added `frameless = true` option on HUD `dt.ui.panel(...)` overlays so circular or custom-shaped HUD widgets can render with no rectangular warm-paper background or header bar.
-  - Added `ui.map_circle(id, opts)`, `dt.map.textures()`, and `dt.map.markers()` with exact Sutherland-Hodgman map-bounds polygon clipping (zero UV edge stretching or lens distortion), configurable transparent/solid out-of-bounds background, outer 360° compass bezel (`N`/`E`/`S`/`W` + radial ticks + heading notch), optional `top_label` clock pill, player chevron, live vehicle dots, and mod waypoints.
-- **Analog Canvas Gauge Primitives (`ui.canvas` v2):**
-  - Extended `ui.canvas` (up to 512 commands per call) with smooth vector `"circle"`, `"ring"`, `"arc"` (clockwise degrees from 12 o'clock), `"tri"` (tapered needles/pointers), optional `"clear"` transparent/custom backing command, and `"left"`/`"center"`/`"right"` text alignment.
-- **Native Vehicle Seat Switching (`vehicle_seat`):**
-  - Added `dt.vehicle.enter(id, seat?, instant?)` and `dt.vehicle.exit()` using native driver entry (`Sim::enter_machine` / `Sim::exit_to_walker` for `seat = 0`) and passenger seats (`seat >= 1`) so Lua mods switch cleanly into full drivable control across **all** drivable machines detected via `Sim::can_enter_machine` (verified on Steam build `27184849`). By default (`instant = true`), `dt.vehicle.enter` triggers Dirt Town's native camera reset flag (`Sim + 0x345E5`) so the camera snaps instantaneously without flying across the map.
-  - Added `seats` and `drivable` fields on `dt.vehicle.list()` / `active()` / `get()` snapshots, and fixed `active` vehicle detection when the local walker is seated in another vehicle slot.
-- **Game fatal error forwarding in ModLoader:** Non-zero game exits now inspect recent `run.*.log` entries and surface the exact game `fatal:` line directly in ModLoader's console log and final session report.
+- Added a circular map widget (`ui.map_circle`) with terrain, compass, player and vehicle positions, and waypoints. Lua can query captured map textures and registered markers.
+- Added frameless HUD panels and extended `ui.canvas` with vector shapes, text alignment, and configurable backgrounds.
+- Added Lua APIs for entering and exiting driver and passenger seats, plus seat count and drivability fields in vehicle snapshots.
+
+### Changed
+
+- Map textures are captured from the first gameplay frame without opening the pause map, even when the native minimap is hidden.
+- Vehicle entry snaps the camera to the destination by default, with an option to retain the normal transition.
+- After a failed game exit, ModLoader forwards the game's fatal error to its console and session report when one is available.
 
 ### Fixed
 
-- Fixed `vehicle_hud` native HUD slot missing on Steam build `27184849` by extending `kFullHudSeat27184849AobPattern` to the unique 94-byte prologue of `0x012C6240`, restoring all `11/11` native HUD slots (`dt.hud.list()` / `dt.hud.set_visible("vehicle_hud", ...)`).
-- Fixed `ui.selectable` hover/click hit-testing inside `ui.begin_scroll` regions so scrolled-out items outside the scroll viewport no longer intercept clicks.
-- Fixed frame-1 auto-built `site_map` rendering black terrain by converting `theme_buf + 0x0c` (`ImU32`) to normalized float RGB `[r, g, b]` in `theme_buf + 0x00..0x08` before calling the native `site_map` rasterizer, matching the ESC callsite.
-- Replaced solid filled backing discs in `ui.map_circle` with hollow triangle-strip annulus rings so `transparent` and translucent out-of-bounds edges no longer bleed solid color inside the minimap circle.
-- Fixed D3D12 `DXGI_ERROR_DEVICE_HUNG` (`0x887A0006`) GPU crash after clicking **Leave site** by invalidating captured map textures inside `minimap_tex_destroy`, `site_map_tex_destroy`, and `SDL_ReleaseGPUTexture` hooks and verifying active map state + live GPU handle slots before `ui.map_circle` submits draw commands.
+- Restored the native vehicle HUD slot on Steam build `27184849` and corrected active vehicle detection when seated.
+- Fixed clicks reaching items scrolled out of view.
+- Fixed black terrain on the first map frame and unwanted solid color around transparent map edges.
+- Fixed a D3D12 crash when leaving a site by releasing stale map texture references.
 
 ## [0.8.12] - 2026-12-07
 
