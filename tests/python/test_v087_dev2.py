@@ -475,7 +475,7 @@ class TestCompatAndAutoBaseline(unittest.TestCase):
     def test_prelaunch_auto_update_respects_flag_and_loop_guard(self):
         from loader import updates
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             self.assertFalse(updates.run_prelaunch_auto_update(root, []))
             updates.save_settings(root, automatic=True, channel='stable')
             old_env = os.environ.get('DT_MODLOADER_UPDATED')
