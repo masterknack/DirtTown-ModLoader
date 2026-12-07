@@ -5,7 +5,7 @@
 
 Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** manager, and Steam session launcher for **Dirt Town** on Windows.
 
-- **Version documented** `v0.8.13`. [GitHub Releases](https://github.com/masterknack/DirtTown-ModLoader/releases)
+- **Version documented** `v0.8.13`. [GitHub Releases](https://github.com/masterknack/DirtTown-ModLoader/releases) · [Nexus Mods](https://www.nexusmods.com/dirttown/mods/9)
 - **Release packages:**
   - **Players (Windows x64):** `DirtTown-ModLoader-v0.8.13-win64.zip`
   - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.13.zip`
@@ -59,10 +59,10 @@ Standalone mods maintained by the DirtTown ModLoader project. Download the mod Z
 
 | Mod | What it adds | Minimum ModLoader | Links |
 | --- | --- | --- | --- |
-| Dirt Town Trainer | In-game controls for player movement, vehicles, weather, and HUD. | 0.8.12 (0.8.13 recommended) | [Details](https://github.com/masterknack/DirtTown-Trainer) · [Download ZIP](https://github.com/masterknack/DirtTown-Trainer/releases/download/v1.0.1/DirtTown-Trainer-1.0.1.zip) |
-| Vehicle Dashboard | Analog speed, RPM, and simulated fuel gauges, plus an odometer and engine-hour meter. | 0.8.13 | [Details](https://github.com/masterknack/DirtTown-Dashboard) · [Download ZIP](https://github.com/masterknack/DirtTown-Dashboard/releases/download/v1.0.0/DirtTown-VehicleDashboard-1.0.0.zip) |
-| Quick Switch | Switch between drivable vehicles with Tab or Shift+Tab. | 0.8.13 | [Details](https://github.com/masterknack/DirtTown-QuickSwitch) · [Download ZIP](https://github.com/masterknack/DirtTown-QuickSwitch/releases/download/v1.0.0/DirtTown-QuickSwitch-1.0.0.zip) |
-| Circle Minimap | Customizable circular terrain map with a compass, vehicles, and waypoints. | 0.8.13 | [Details](https://github.com/masterknack/DirtTown-CircleMinimap) · [Download ZIP](https://github.com/masterknack/DirtTown-CircleMinimap/releases/download/v1.0.0/DirtTown-CircleMinimap-1.0.0.zip) |
+| Dirt Town Trainer | In-game controls for player movement, vehicles, weather, and HUD. | 0.8.12 (0.8.13 recommended) | [Details](https://github.com/masterknack/DirtTown-Trainer) · [Download ZIP](https://github.com/masterknack/DirtTown-Trainer/releases/download/v1.0.1/DirtTown-Trainer-1.0.1.zip) · [Nexus Mods](https://www.nexusmods.com/dirttown/mods/74) |
+| Vehicle Dashboard | Analog speed, RPM, and simulated fuel gauges, plus an odometer and engine-hour meter. | 0.8.13 | [Details](https://github.com/masterknack/DirtTown-Dashboard) · [Download ZIP](https://github.com/masterknack/DirtTown-Dashboard/releases/download/v1.0.0/DirtTown-VehicleDashboard-1.0.0.zip) · [Nexus Mods](https://www.nexusmods.com/dirttown/mods/94) |
+| Quick Switch | Switch between drivable vehicles with Tab or Shift+Tab. | 0.8.13 | [Details](https://github.com/masterknack/DirtTown-QuickSwitch) · [Download ZIP](https://github.com/masterknack/DirtTown-QuickSwitch/releases/download/v1.0.0/DirtTown-QuickSwitch-1.0.0.zip) · [Nexus Mods](https://www.nexusmods.com/dirttown/mods/95) |
+| Circle Minimap | Customizable circular terrain map with a compass, vehicles, and waypoints. | 0.8.13 | [Details](https://github.com/masterknack/DirtTown-CircleMinimap) · [Download ZIP](https://github.com/masterknack/DirtTown-CircleMinimap/releases/download/v1.0.0/DirtTown-CircleMinimap-1.0.0.zip) · [Nexus Mods](https://www.nexusmods.com/dirttown/mods/93) |
 
 These mods require native Lua gameplay or HUD capabilities on a supported Steam build. Archive Mode alone is not enough. See each mod's release notes for compatibility details.
 
