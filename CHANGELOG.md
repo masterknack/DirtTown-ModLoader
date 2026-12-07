@@ -4,6 +4,11 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+- Added a one-step teleport undo in the Trainer. Added exact X/Z destinations, three persistent waypoint slots per site, and an optional gameplay undo shortcut.
+- Added saved Bandvagn body, roof, stripe and wheel colors through the model configuration on restart.
+- Added an optional compact speed and position HUD. Split the Vehicle panel into live tuning and model setup views, with a shortcut to Delivery and a readout for configured top speed.
+- Documented the supported paint-shop swatch registration scope and the pending compatibility review for Steam public build `27184849`.
+
 ## [0.8.11] - 2026-12-06
 
 ### Added

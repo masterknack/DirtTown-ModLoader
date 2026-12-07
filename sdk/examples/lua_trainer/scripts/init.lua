@@ -13,7 +13,9 @@ local delivery_request
 local delivered_vehicles, delivered_index = {}, 1
 local returning_all = false
 local placement_x, placement_z
-local marker_position, start_position, pending_teleport
+local marker_position, start_position, pending_teleport, undo_position
+local teleport_x, teleport_z
+local waypoint_index = 1
 local target_vehicle_index = 1
 local delivery_class, delivery_page = 1, 1
 local delivery_classes = {
@@ -74,6 +76,10 @@ local has_model_paint = dt.has("vehicle_model_paint") and dt.has("tick_events")
     and type(dt.paint.model_parts) == "function"
 local pending_paint
 local paint_rgb = {64, 144, 192}
+local bandvagn_parts = {"body", "roof", "stripe", "wheels"}
+local bandvagn_paint_key = "bandvagn_paint_"
+local has_bandvagn_paint = has_model_paint and has_setup and dt.has("resource_patch") and dt.has("toml_patch")
+local bandvagn_paint_feedback
 local amount_steps = {0.01, 1, 100, 1000}
 local weather_presets = {
     {label = "Dry", options = {rain_mm_h = 0, snow_m_h = 0}},
@@ -182,6 +188,82 @@ if has_setup then
         end
     end
 end
+local function is_rgb(color)
+    if type(color) ~= "table" or #color ~= 3 then return false end
+    for i = 1, 3 do
+        if type(color[i]) ~= "number" or not (color[i] >= 0 and color[i] <= 1) then return false end
+    end
+    return true
+end
+
+local function patch_bandvagn_wheel_tint(text, tint, color)
+    if type(tint) ~= "string" then return nil end
+    -- Preserve the stock wheel selector. The TOML SDK returns inline tables as raw text.
+    local prefix, suffix = tint:match('^(%{[ \t]*tint[ \t]*=[ \t]*)%[[%d%.eE+%-, \t]+%]([ \t]*,[ \t]*under[ \t]*=[ \t]*"bv_w_"[ \t]*%})$')
+    if not prefix then return nil end
+    local rgb = string.format("[%.6f, %.6f, %.6f]", color[1], color[2], color[3])
+    local section
+    local count = 0
+    local patched = text:gsub("[^\r\n]+", function(line)
+        if line:match("^[ \t]*%[") then
+            section = line:match("^[ \t]*%[([%w_]+)%]")
+            return line
+        end
+        if section == "paint_tints" then
+            local assignment, value = line:match("^([ \t]*wheels[ \t]*=[ \t]*)(.*)$")
+            if assignment and value:sub(1, #tint) == tint then
+                local tail = value:sub(#tint + 1)
+                if tail:match("^[ \t]*$") or tail:match("^[ \t]*#") then
+                    count = count + 1
+                    return assignment .. prefix .. rgb .. suffix .. tail
+                end
+            end
+        end
+        return line
+    end)
+    if count == 1 then return patched end
+end
+
+if has_bandvagn_paint then
+    local startup = {}
+    for _, part in ipairs(bandvagn_parts) do
+        local color = dt.storage.get(bandvagn_paint_key .. part)
+        if is_rgb(color) then startup[part] = color end
+    end
+    if next(startup) then
+        bandvagn_paint_feedback = "Saved paint is waiting for the game to read Bandvagn."
+        dt.on_resource("machines/bandvagn.toml", function(ctx)
+            local text = ctx.text
+            local applied, skipped = 0, 0
+            for _, part in ipairs(bandvagn_parts) do
+                local color = startup[part]
+                if color then
+                    local base_key, tint_key = "paint." .. part, "paint_tints." .. part
+                    local tint = dt.toml.get(text, tint_key)
+                    local patched
+                    if is_rgb(dt.toml.get(text, base_key)) then
+                        if part == "wheels" then
+                            patched = patch_bandvagn_wheel_tint(text, tint, color)
+                        elseif is_rgb(tint) then
+                            patched = dt.toml.set(text, tint_key, color)
+                        end
+                    end
+                    if patched then
+                        text = dt.toml.set(patched, base_key, color)
+                        applied = applied + 1
+                    else
+                        skipped = skipped + 1
+                    end
+                end
+            end
+            bandvagn_paint_feedback = string.format("Bandvagn resource read: %d colors changed, %d skipped.",
+                applied, skipped)
+            dt.log(bandvagn_paint_feedback)
+            if applied > 0 then return text end
+        end)
+    end
+end
+
 local hud_names = {
     balance = "Balance", brief = "Brief", debug_dump = "Debug dump", minimap = "Minimap",
     mission_note = "Mission note", site_map = "Site map", stick_card = "Stick card",
@@ -212,7 +294,8 @@ local function clear_session()
     sun_hour = nil
     selected_vehicle_id, live_pending = nil, {}
     placement_x, placement_z = nil, nil
-    marker_position, start_position, pending_teleport = nil, nil, nil
+    marker_position, start_position, pending_teleport, undo_position = nil, nil, nil, nil
+    teleport_x, teleport_z, waypoint_index = nil, nil, 1
     pending_paint = nil
     target_vehicle_index = 1
     release_hud()
@@ -235,9 +318,61 @@ local teleport_messages = {
     solid = "a solid object occupies the destination",
 }
 
-local function apply_pending_teleport()
+local function current_site()
+    local map = dt.has("map_api") and dt.map.current()
+    return map and map.loaded and map.id or nil
+end
+
+local function queue_teleport(request)
+    if pending_teleport then
+        report("A teleport is already queued.", false)
+        return
+    end
+    request.site = current_site()
+    pending_teleport = request
+    report("Teleport queued for the next gameplay tick.", true)
+end
+
+local function queue_undo()
+    local site = current_site()
+    local player = local_player()
+    local session = dt.has("game_session") and dt.game.session()
+    if not (has_teleport and undo_position and site and undo_position.site == site
+        and player and player.mode == "on_foot" and session and session.local_mutations) then return end
+    queue_teleport({x = undo_position.x, z = undo_position.z, undo = true})
+end
+
+local undo_hotkeys = {"Off", "Ctrl+Shift+U", "Alt+U"}
+local undo_hotkey_key = "teleport_undo_hotkey"
+local undo_hotkey_index, undo_hotkey_handle = 1, nil
+local can_bind_undo = has_teleport and dt.has("input_api")
+local function set_undo_hotkey(index)
+    local handle
+    if index ~= 1 then
+        handle = dt.input.on_hotkey(undo_hotkeys[index], function()
+            if not dt.input.is_captured() then queue_undo() end
+        end, {when = "gameplay"})
+        if not handle then return false end
+    end
+    if undo_hotkey_handle then dt.input.off_hotkey(undo_hotkey_handle) end
+    undo_hotkey_handle, undo_hotkey_index = handle, index
+    return true
+end
+
+if can_bind_undo and dt.has("storage") then
+    local saved = dt.storage.get(undo_hotkey_key)
+    if type(saved) == "number" and undo_hotkeys[saved] then set_undo_hotkey(saved) end
+end
+
+local function apply_pending_teleport(player)
     local request = pending_teleport
     pending_teleport = nil
+    local site = current_site()
+    if (request.site and site ~= request.site) or not player or player.mode ~= "on_foot" then
+        report("Teleport cancelled. Stay on foot on the same site.", false)
+        return
+    end
+    local before = {x = player.pos.x, z = player.pos.z, site = site}
     local destination = request
     if request.vehicle then
         local vehicle = dt.vehicle.get(request.vehicle)
@@ -264,8 +399,12 @@ local function apply_pending_teleport()
         report("Checking another spot next to the vehicle.", true)
         return
     end
-    report(ok and "Player teleport applied."
-        or ("Teleport rejected: " .. (teleport_messages[detail] or tostring(reason)) .. "."), ok)
+    if ok then
+        if request.undo then undo_position = nil
+        elseif before.site then undo_position = before end
+    end
+    local success = request.undo and "Previous position restored." or "Player teleport applied."
+    report(ok and success or ("Teleport rejected: " .. (teleport_messages[detail] or tostring(reason)) .. "."), ok)
 end
 
 if has_credits or has_teleport or has_model_paint then
@@ -275,7 +414,7 @@ if has_credits or has_teleport or has_model_paint then
             if player and player.mode == "on_foot" and not start_position then
                 start_position = {x = player.pos.x, z = player.pos.z}
             end
-            if pending_teleport then apply_pending_teleport() end
+            if pending_teleport then apply_pending_teleport(player) end
         end
         if pending_paint then
             local request = pending_paint
@@ -302,6 +441,59 @@ if has_credits or has_teleport or has_model_paint then
             report(string.format("Balance: %.2f to %.2f credits", before, after), true)
         end
     end)
+end
+
+local show_teleport_options = false
+local function draw_teleport_options(ui, map, player)
+    if ui.button("Teleport options", show_teleport_options) then
+        show_teleport_options = not show_teleport_options
+    end
+    if not show_teleport_options then return end
+    local bounds = map and map.bounds
+    if not bounds then
+        ui.text("Map bounds are unavailable.", "muted")
+    else
+        teleport_x = ui.slider("Teleport X (m)", teleport_x or player.pos.x, bounds.min_x, bounds.max_x, 1)
+        teleport_z = ui.slider("Teleport Z (m)", teleport_z or player.pos.z, bounds.min_z, bounds.max_z, 1)
+        if ui.button("Teleport to coordinates") then queue_teleport({x = teleport_x, z = teleport_z}) end
+        if dt.has("storage") and type(map.id) == "string" and #map.id <= 64
+            and map.id:match("^[%w_%-]+$") then
+            if ui.button("Next waypoint slot") then waypoint_index = waypoint_index % 3 + 1 end
+            local key = "teleport_waypoint_" .. map.id .. "_" .. waypoint_index
+            local waypoint = dt.storage.get(key)
+            local valid = type(waypoint) == "table" and type(waypoint.x) == "number"
+                and type(waypoint.z) == "number" and waypoint.x >= bounds.min_x and waypoint.x <= bounds.max_x
+                and waypoint.z >= bounds.min_z and waypoint.z <= bounds.max_z
+            ui.text(valid and string.format("Waypoint %d: X %.1f  Z %.1f m", waypoint_index, waypoint.x, waypoint.z)
+                or ("Waypoint " .. waypoint_index .. " is empty or outside this site's bounds."), "muted")
+            local save = ui.button("Save current position to slot")
+            local clear = valid and ui.button("Clear waypoint slot")
+            if save or clear then
+                local value = not clear and {x = player.pos.x, z = player.pos.z} or nil
+                local ok = dt.storage.set(key, value) and dt.storage.save()
+                if not ok then dt.storage.set(key, waypoint) end
+                report(ok and (clear and "Waypoint cleared." or "Waypoint saved.") or "Could not save waypoint.", ok)
+            elseif valid and ui.button("Teleport to waypoint slot") then
+                queue_teleport({x = waypoint.x, z = waypoint.z})
+            end
+        end
+    end
+    if can_bind_undo then
+        ui.text("Undo shortcut: " .. undo_hotkeys[undo_hotkey_index], "muted")
+        if ui.button("Change undo shortcut") then
+            local previous = undo_hotkey_index
+            local index = previous % #undo_hotkeys + 1
+            local ok = set_undo_hotkey(index)
+            if ok and dt.has("storage") then
+                ok = dt.storage.set(undo_hotkey_key, index) and dt.storage.save()
+                if not ok then
+                    set_undo_hotkey(previous)
+                    dt.storage.set(undo_hotkey_key, previous)
+                end
+            end
+            report(ok and "Undo shortcut updated." or "Could not set the undo shortcut.", ok)
+        end
+    end
 end
 
 local function draw_player(ui)
@@ -347,14 +539,19 @@ local function draw_player(ui)
     if has_teleport then
         if player.mode ~= "on_foot" then
             ui.text("Leave the vehicle to teleport.", "muted")
+        elseif session and not session.local_mutations then
+            ui.text("Teleport requires local gameplay.", "muted")
         else
+            if undo_position and map and undo_position.site == map.id and session and session.local_mutations
+                and ui.button("Undo last teleport") then
+                queue_undo()
+            end
+            draw_teleport_options(ui, map, player)
             if marker_position and ui.button("Teleport to marked position") then
-                pending_teleport = {x = marker_position.x, z = marker_position.z}
-                report("Teleport queued for the next gameplay tick.", true)
+                queue_teleport({x = marker_position.x, z = marker_position.z})
             end
             if start_position and ui.button("Teleport to first on-foot position") then
-                pending_teleport = {x = start_position.x, z = start_position.z}
-                report("Teleport queued for the next gameplay tick.", true)
+                queue_teleport({x = start_position.x, z = start_position.z})
             end
             if dt.has("vehicle_api") then
                 local vehicles = dt.vehicle.list()
@@ -374,8 +571,7 @@ local function draw_player(ui)
                     local target = targets[target_vehicle_index]
                     ui.text(string.format("Target: %s (%d / %d)", target.name, target_vehicle_index, #targets))
                     if ui.button("Teleport next to vehicle") then
-                        pending_teleport = {vehicle = target.id, attempt = 1}
-                        report("Teleport queued for the next gameplay tick.", true)
+                        queue_teleport({vehicle = target.id, attempt = 1})
                     end
                 end
             end
@@ -567,7 +763,25 @@ local function live_slider(ui, vehicle, label, property, actual, stock, min, max
     end
 end
 
+local vehicle_section = "Live"
+
 local function draw_vehicle(ui)
+    if ui.button("Live", vehicle_section == "Live") then vehicle_section = "Live" end
+    ui.same_line()
+    if ui.button("Model setup", vehicle_section == "Setup") then vehicle_section = "Setup" end
+    ui.same_line()
+    if ui.button("Open Delivery") then
+        page, status = "Delivery", nil
+        return
+    end
+    if vehicle_section == "Setup" then
+        if has_setup then
+            draw_setup(ui)
+        else
+            ui.text("Model setup requires TOML patching and storage.", "muted")
+        end
+        return
+    end
     local vehicle = dt.has("vehicle_api") and dt.vehicle.active()
     local id = vehicle and vehicle.id or nil
     if id ~= selected_vehicle_id then
@@ -582,14 +796,13 @@ local function draw_vehicle(ui)
         end
     end
     if not vehicle then
-        ui.text("Take the controls of a vehicle.", "muted")
-        if has_setup then draw_setup(ui) end
+        ui.text("Take the controls of a vehicle for live settings.", "muted")
         return
     end
     ui.text(string.format("%s  |  %.1f km/h", vehicle.name, vehicle.speed_kmh))
     if vehicle.rpm then ui.text(string.format("Engine: %.0f RPM", vehicle.rpm)) end
     if vehicle.top_speed then
-        ui.text(string.format("Configured speed: %.1f km/h", vehicle.top_speed * 3.6))
+        ui.text(string.format("Configured speed: %.1f km/h (read-only)", vehicle.top_speed * 3.6))
     end
     if not local_player() then
         ui.text("Vehicle tuning requires local gameplay.", "muted")
@@ -659,7 +872,6 @@ local function draw_vehicle(ui)
                 ("Restore incomplete: " .. tostring(force_error or power_error)), restored)
         end
     end
-    if has_setup then draw_setup(ui) end
 end
 
 local delivery_errors = {
@@ -861,7 +1073,45 @@ local function set_hud_hidden(slot, hide)
     return false
 end
 
+local compact_hud_id = "trainer_compact_hud"
+local compact_hud_key = "compact_hud_enabled"
+local compact_hud_enabled = dt.has("storage") and dt.storage.get(compact_hud_key) == true
+
+local function draw_compact_hud(ui)
+    local player = dt.has("player_api") and dt.player.current()
+    if not player then
+        ui.text("Player position unavailable.", "muted")
+        return
+    end
+    if player.pos then
+        ui.text(string.format("Position  %.1f, %.1f, %.1f m", player.pos.x, player.pos.y, player.pos.z))
+    end
+    local vehicle = dt.has("vehicle_api") and dt.vehicle.active()
+    if vehicle and vehicle.speed_kmh then
+        ui.text(string.format("%s  %.1f km/h", vehicle.name, vehicle.speed_kmh))
+    elseif player.speed_kmh then
+        ui.text(string.format("Speed  %.1f km/h", player.speed_kmh))
+    end
+end
+
 local function draw_hud(ui)
+    local show_compact, changed = ui.checkbox("Show compact speed and position", compact_hud_enabled)
+    if changed then
+        if dt.ui.set_open(compact_hud_id, show_compact) then
+            local old = compact_hud_enabled
+            compact_hud_enabled = show_compact
+            if dt.has("storage") and not (dt.storage.set(compact_hud_key, show_compact) and dt.storage.save()) then
+                dt.storage.set(compact_hud_key, old)
+                dt.ui.set_open(compact_hud_id, old)
+                compact_hud_enabled = old
+                report("Could not save compact HUD preference.", false)
+            end
+        else
+            report("Compact HUD unavailable on this build.", false)
+        end
+    end
+    if not dt.has("storage") then ui.text("Compact HUD preference lasts for this session.", "muted") end
+    ui.separator()
     local whole_hud = dt.has("game_features") and dt.game.feature(native_hud_feature)
     if whole_hud then
         if ui.button("Hide all native HUD") then
@@ -890,13 +1140,38 @@ local function draw_hud(ui)
     end
 end
 
+local function save_bandvagn_color(part, color)
+    local key = bandvagn_paint_key .. part
+    local previous = dt.storage.get(key)
+    if not dt.storage.set(key, color) then
+        report("Could not save Bandvagn paint settings.", false)
+        return
+    end
+    if not dt.storage.save() then
+        dt.storage.set(key, previous)
+        report("Could not write Bandvagn paint to disk.", false)
+        return
+    end
+    report(color and "Bandvagn paint saved. Restart ModLoader to apply."
+        or "Bandvagn paint override removed. Restart ModLoader to apply.", true)
+end
+
 local function draw_paint(ui)
     if not has_model_paint or not local_player() then
         ui.text("Model paint requires a supported local game.", "muted")
         return
     end
-    paint_models = paint_models or dt.paint.model_parts()
-    if #paint_models == 0 then return end
+    if not paint_models then
+        paint_models = dt.paint.model_parts()
+        if #paint_models == 0 then
+            paint_models = nil
+            return
+        end
+        if has_bandvagn_paint then
+            paint_models[#paint_models + 1] = {model = "bandvagn", parts = bandvagn_parts, restart = true}
+        end
+    end
+    local previous_model, previous_part = paint_model_index, paint_part_index
     local next_model = ui.button("Previous paint model") and -1 or 0
     ui.same_line()
     if ui.button("Next paint model") then next_model = 1 end
@@ -912,10 +1187,28 @@ local function draw_paint(ui)
     if ui.button("Next part") then paint_part_index = paint_part_index % #entry.parts + 1 end
     local part = entry.parts[paint_part_index]
     ui.text("Part: " .. part:gsub("_", " "))
-    ui.text("Applies to matching vehicles using your local palette.", "muted")
+    if entry.restart then
+        ui.text("Changes all Bandvagns after restarting ModLoader. Use in local play.", "muted")
+        if previous_model ~= paint_model_index or previous_part ~= paint_part_index then
+            local color = dt.storage.get(bandvagn_paint_key .. part)
+            if is_rgb(color) then
+                for i = 1, 3 do paint_rgb[i] = math.floor(color[i] * 255 + 0.5) end
+            end
+        end
+    else
+        ui.text("Applies to matching vehicles using your local palette.", "muted")
+    end
     paint_rgb[1] = ui.slider("Red", paint_rgb[1], 0, 255, 1)
     paint_rgb[2] = ui.slider("Green", paint_rgb[2], 0, 255, 1)
     paint_rgb[3] = ui.slider("Blue", paint_rgb[3], 0, 255, 1)
+    if entry.restart then
+        if ui.button("Save Bandvagn color for restart") then
+            save_bandvagn_color(part, {paint_rgb[1] / 255, paint_rgb[2] / 255, paint_rgb[3] / 255})
+        end
+        if ui.button("Clear Bandvagn color for restart") then save_bandvagn_color(part, nil) end
+        if bandvagn_paint_feedback then ui.text(bandvagn_paint_feedback, "muted") end
+        return
+    end
     local apply = ui.button("Apply color")
     local remember = false
     if dt.has("vehicle_model_paint_profile") then
@@ -941,3 +1234,7 @@ dt.ui.panel("trainer", "Dirt Town Trainer", function(ui)
     draw[page](ui)
     if status then ui.text(status, status_color) end
 end, {open = true, auto_cursor = true, hotkey = "Ctrl+Shift+J", toolbar = "Trainer", width = 460, show_in = "gameplay"})
+
+dt.ui.panel(compact_hud_id, "TRAINER", draw_compact_hud, {
+    open = compact_hud_enabled, hud = true, anchor = "top_right", width = 230, show_in = "gameplay",
+})

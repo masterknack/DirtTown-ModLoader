@@ -17,6 +17,10 @@ Version `0.8.9` brings Dynamic Overlay, ZIP and Lua mods, and the in-game MODS p
 
 Version `0.8.10` adds player and credit APIs, expanded native HUD controls, a paint shop extension, issue reporting from MODS, and opt-in ModLoader updates.
 
+## Development preview
+
+The local `0.8.12-dev1` SDK adds Trainer teleport undo, site waypoint slots, a compact HUD, and Bandvagn model colors on restart. Steam public build `27184849` is pending compatibility verification. [SDK guide](sdk/README.md)
+
 ## What's new in 0.8.11
 
 - **Trainer 0.6.0** combines local teleportation, supported delivery and tuning, weather, part paint and native HUD controls. Install the Trainer from SDK Examples. [Trainer guide](sdk/examples/lua_trainer/)
@@ -240,7 +244,7 @@ Run `.\modloader_dt.exe --help` for the full list of CLI flags.
 - **Multiplayer:** Full multiplayer compatibility for Lua mods is not currently supported. Network-related capabilities are under development and will be introduced gradually as safe integration points are verified.
 - **Vehicle lifecycle:** Vehicle spawning and removal are currently designed for local gameplay sessions. Vehicle persistence depends on the native game's save mechanisms; session-scoped vehicle IDs do not persist across map reloads.
 - **Vehicle persistence:** 0.8.11 corrects native ownership for newly placed vehicles in solo play. The multiplayer reload report remains open. See [Issue #2](https://github.com/masterknack/DirtTown-ModLoader/issues/2).
-- **Trainer scope:** Bandvagn painting was unavailable in the Paint tab during testing and is deferred to the next version. Physical wind, repair, refuelling, in-place recovery of overturned vehicles, Fly/No Clip and multiplayer mod actions remain unfinished. See the [0.8.11 SDK guide](sdk/docs/SDK_0_8_11.md).
+- **Trainer scope in 0.8.11:** Bandvagn painting was unavailable in the Paint tab during testing and moved to the development preview. Physical wind, repair, refuelling, in-place recovery of overturned vehicles, Fly/No Clip and multiplayer mod actions remain unfinished. See the [0.8.11 SDK guide](sdk/docs/SDK_0_8_11.md).
 
 For current bug reports and feature requests, see [GitHub Issues](https://github.com/masterknack/DirtTown-ModLoader/issues). Follow planned improvements and development progress on the [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap).
 

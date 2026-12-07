@@ -121,7 +121,7 @@ The product goal is to make the full game's meaningful systems observable and sa
 4. **Gameplay systems:** read-only mission/job, contract, shop, and progression context first. Any mutation must distinguish session sandbox changes from campaign/save changes and must not silently alter achievements or player progression.
 5. **UI extension points:** extend the current mod panel and verified native HUD slots with stable game/menu lifecycle context. Native menu injection remains gated on discovering and testing the actual click/dispatch contract.
 6. **Multiplayer:** investigate Steam session lifecycle and message dispatch, then define host/client roles, mod compatibility, size/rate limits, and authority. Ship only after a real two-process host/client test; never imply physics synchronization from transport presence alone.
-7. **Additive content:** machine/site/asset registries may be data-driven, but arbitrary registration is unproven. Keep the v0.8.10 content slice conditional on a validated registry and an end-to-end in-game consumer.
+7. **Additive content:** machine/site/asset registries may be data-driven, but arbitrary registration is unproven. Keep the v0.8.12 general addon-content experiment conditional on validated registries and end-to-end in-game consumers.
 
 ### Phase 7 — v0.8.10: SDK Coverage, Player Context, Economy & Conditional Additive Content
 - `v0.8.10-dev1` adds `dt.player.current()` for the local walker or occupied machine and `dt.economy` for native credits. Balance writes run on the gameplay tick in local sessions and can persist through normal game saves. See [Player and Economy](docs/PLAYER_AND_ECONOMY.md).
@@ -151,7 +151,17 @@ See the [0.8.11 SDK guide](docs/SDK_0_8_11.md) for the complete development hist
 - If supported, expose bounded, validated mod messages and session/peer lifecycle through Lua; gameplay mutations remain host-authoritative and allowlisted.
 - Verify with a real host and client. If there is no safe integration point or testable authority model, leave `net_api` deferred and do not imply physics or object replication.
 
+#### Conditional experiment: general addon content
+- Target the `v0.8.12` milestone, after the v0.8.11 network feasibility work and alongside SDK stabilization. The goal is to investigate a reusable way for addons to add new game content, not only override existing resources.
+- Map the content types and game registries that can be extended (for example paints, vehicles/machines, attachments, tools, sites/maps, and shop/catalog entries). Determine which share a common registration/resource-loading path and which need separate support; do not promise every type before investigation.
+- Trace a complete addon path from ZIP installation and manifest/dependency/conflict validation through asset loading, registration, in-game discovery and use, to safe disable/removal. Verify save compatibility and rollback. Treat the v0.8.10 paint-shop extension as a research lead, not proof that other registries are extensible.
+- Use one minimal new content type as the vertical-slice proof (a new vehicle/machine is a candidate, not the entire scope). Check registry ownership and initialization, asset/config requirements, runtime behavior, save behavior, and cleanup. Keep hooks build-gated and fail-closed.
+- Acceptance: document supported and unsupported content types and their contracts; demonstrate at least one genuinely additive addon end to end; ensure disabling/removing it does not corrupt saves or vanilla resources. If no reusable safe path exists, ship only clearly scoped per-type support or record the blocker and defer it rather than claiming arbitrary addon support.
+
 ### Phase 9 — v0.8.12: SDK Stabilization & API Freeze Preparation
+- `v0.8.12-dev1` uses existing SDK capabilities to add Trainer teleport undo, site-scoped waypoint storage and a compact telemetry HUD. The Vehicle panel separates live and restart controls and identifies configured top speed as a readout.
+- Additive content currently has a verified build-gated paint-shop registration path via `dt.paint.add`. Delivery catalogue entries can expose existing stock classes. New model, attachment, map and asset registries remain experimental until registration, discovery, save/load and disable behavior can be verified.
+- Steam public build `27184849` requires verification with the exact installed game files. Existing support for build `27140130` stays gated to its verified executable.
 - Reconcile runtime capabilities, `dt.has(...)`, LuaLS stubs, docs, and examples; define errors, lifecycle, thread rules, permissions, and compatibility for each API.
 - Verify unload/rollback, map transitions, malformed inputs, unknown builds, VM memory limits, and end-to-end examples. Freeze the contract only for implemented and verified capabilities.
 

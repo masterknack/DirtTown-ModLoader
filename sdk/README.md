@@ -1,6 +1,6 @@
 # DirtTown ModLoader SDK
 
-Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.11` targets the full Windows x64 game (App ID `5275590`, build `27140130`) through Dynamic Overlay. Check optional capabilities with `dt.has(...)` before using them.
+Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.12-dev1` uses the full Windows x64 game (App ID `5275590`) through Dynamic Overlay. Build `27140130` is the established gameplay API target. The newer public build `27184849` is pending compatibility verification. Check optional capabilities with `dt.has(...)` before using them.
 
 ## Start Here
 
@@ -29,6 +29,10 @@ Stable releases ship two SDK archives:
 
 - **`DirtTown-ModLoader-SDK-vX.Y.Z.zip`** — guides (`sdk/docs/`), architecture spec (`DESIGN.md`), LuaLS stubs (`sdk/lua/`), and starter templates (`sdk/templates/`), without example mod folders.
 - **`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`** — full SDK including runnable example mods under `sdk/examples/`.
+
+## What's new in 0.8.12-dev1
+
+[Trainer 0.7.0](examples/lua_trainer/) adds a one-step teleport undo, coordinates and persistent site waypoint slots, a configurable undo shortcut, an optional compact HUD, and separate live and restart tuning views. Bandvagn colors can be saved through model configuration and applied on restart. These changes use the existing Lua API.
 
 ## What's new in 0.8.11
 
