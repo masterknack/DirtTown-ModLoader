@@ -33,7 +33,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.13-dev2"
+#define MODLOADER_VERSION "0.8.13-dev3"
 #endif
 
 namespace dt_hook {
@@ -532,6 +532,7 @@ struct MapTextureSlotSnapshot {
     float uv1_x = 1.0f;
     float uv1_y = 1.0f;
     unsigned long long captured_frame = 0;
+    const void* live_slot_ptr = nullptr;
 };
 
 struct MapTexturesSnapshot {
@@ -540,6 +541,8 @@ struct MapTexturesSnapshot {
 };
 
 bool world_hud_get_map_textures(MapTexturesSnapshot& out);
+bool world_hud_validate_live_map_texture(const MapTextureSlotSnapshot& slot);
+void world_hud_on_gpu_texture_released(uint64_t tex_id);
 void world_hud_set_test_map_textures(const MapTexturesSnapshot* snap);
 void world_hud_set_test_env(const WorldEnvSnapshot* env_snap);
 void world_hud_reset_test_state();

@@ -7,9 +7,14 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 ### Added
 
 - **Circular Site Map HUD API (`site_minimap`):**
-  - Added native live map texture capture for both the HUD `minimap` (captured from frame 1 via `look_sync_detour` / `full_hud_minimap_detour` / `imgui_image_detour`, even when hidden via `dt.hud.set_visible("minimap", false)`) and the ESC `site_map` topographic map (hooked on Steam build `27184849` alongside `ImDrawList` primitives `_OnChangedTexture` & `PrimReserve` resolved dynamically from `kImGuiAddImageAobPattern`).
+  - Added native live map texture capture from gameplay frame 1 (auto-building the ESC `site_map` texture cleanly on map entry without requiring opening ESC, plus reading `minimap` from `look_sync_detour`, even when the vanilla minimap is hidden via `dt.hud.set_visible("minimap", false)`), guarded by destructor & `SDL_ReleaseGPUTexture` invalidation hooks.
   - Added `frameless = true` option on HUD `dt.ui.panel(...)` overlays so circular or custom-shaped HUD mods can render with no rectangular warm-paper background or header bar.
   - Added `ui.map_circle(id, opts)`, `dt.map.textures()`, and `dt.map.markers()` with exact Sutherland-Hodgman map-bounds polygon clipping (zero UV edge stretching or lens distortion), configurable transparent/solid out-of-bounds background, outer 360° compass bezel (`N`/`E`/`S`/`W` + radial ticks + heading notch), optional `top_label` clock pill, player chevron, live vehicle dots, and mod waypoints.
+- **Game fatal error forwarding in ModLoader:** Non-zero game exits now inspect recent `run.*.log` entries and surface the exact game `fatal:` line directly in ModLoader's console log and final session report.
+
+### Fixed
+
+- Fixed D3D12 `DXGI_ERROR_DEVICE_HUNG` (`0x887A0006`) GPU crash after clicking **Leave site** by invalidating captured map textures inside `minimap_tex_destroy`, `site_map_tex_destroy`, and `SDL_ReleaseGPUTexture` hooks and verifying active map state + live GPU handle slots before `ui.map_circle` submits draw commands.
 - **New `Circle Minimap` Mod (`sdk/examples/lua_circle_minimap/`):** Standalone player-ready mod replacing the rectangular minimap with a configurable circular minimap HUD overlay (`MODS` & `ESC -> MODS` gear icon settings with 6 anchors + manual `X/Y` offsets, compass ring, live game clock, and transparent/dark map edges).
 
 ## [0.8.12] - 2026-12-07

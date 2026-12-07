@@ -122,6 +122,12 @@ struct FullWorldBuildProfile {
     uintptr_t tool_belt_return_rva;
     uintptr_t debug_dump_return_rva;
     uintptr_t draw_site_map_card_rva;
+    uintptr_t minimap_tex_destroy_rva;
+    uintptr_t site_map_tex_destroy_rva;
+    uintptr_t site_map_dims_rva;
+    uintptr_t site_map_theme_init_rva;
+    uintptr_t site_map_build_rva;
+    uintptr_t sdl_release_gpu_tex_slot_rva;
     std::array<FullHudWindow, 20> hud_windows;
 
     uintptr_t teleport_footprint_rva;
@@ -215,6 +221,12 @@ constexpr FullWorldBuildProfile kFullWorld27140130{
     .tool_belt_return_rva = 0x0079B33D,
     .debug_dump_return_rva = 0x0079B3D9,
     .draw_site_map_card_rva = 0,
+    .minimap_tex_destroy_rva = 0,
+    .site_map_tex_destroy_rva = 0,
+    .site_map_dims_rva = 0,
+    .site_map_theme_init_rva = 0,
+    .site_map_build_rva = 0,
+    .sdl_release_gpu_tex_slot_rva = 0,
     .hud_windows = {{
         {0x01256186, "vehicle_hud", kHudVehicle},
         {0x01231C41, "mission_note", kHudMissionNote},
@@ -335,6 +347,12 @@ constexpr FullWorldBuildProfile kFullWorld27184849{
     .tool_belt_return_rva = 0x007C9C61,
     .debug_dump_return_rva = 0x007C9BD0,
     .draw_site_map_card_rva = 0x01296040,
+    .minimap_tex_destroy_rva = 0x00A16290,
+    .site_map_tex_destroy_rva = 0x00A28580,
+    .site_map_dims_rva = 0x01260090,
+    .site_map_theme_init_rva = 0x01306890,
+    .site_map_build_rva = 0x00A28300,
+    .sdl_release_gpu_tex_slot_rva = 0x01B5E6C0,
     .hud_windows = {{
         {0x012C758B, "vehicle_hud", kHudVehicle},
         {0x012A2BE1, "mission_note", kHudMissionNote},
@@ -657,6 +675,11 @@ using ImGuiImageHookFn = void(__fastcall*)(const void*, const ImVec2Raw*, const 
 using ImGuiAddImageHookFn = void(__fastcall*)(void*, const void*, const ImVec2Raw*, const ImVec2Raw*,
                                               const ImVec2Raw*, const ImVec2Raw*, uint32_t);
 using FullHudSiteMapFn = uint32_t(__fastcall*)(void*, void*, void*, uint64_t, uint64_t, void*);
+using TexDestroyFn = void(__fastcall*)(void*);
+using SdlReleaseGpuTexFn = void(__fastcall*)(void*, void*);
+using FullSiteMapDimsFn = uint64_t(__fastcall*)(void*);
+using FullSiteMapThemeInitFn = void(__fastcall*)(void*, int);
+using FullSiteMapBuildFn = void(__fastcall*)(void*, void*, void*, void*, const void*, int, int, float);
 
 struct KnownSiteResource {
     std::string id;
@@ -886,11 +909,16 @@ ImGuiEndHookFn g_orig_imgui_end = nullptr;
 ImGuiImageHookFn g_orig_imgui_image = nullptr;
 ImGuiAddImageHookFn g_orig_imgui_add_image = nullptr;
 FullHudSiteMapFn g_orig_full_site_map = nullptr;
+TexDestroyFn g_orig_minimap_tex_destroy = nullptr;
+TexDestroyFn g_orig_site_map_tex_destroy = nullptr;
+SdlReleaseGpuTexFn g_orig_sdl_release_gpu_tex = nullptr;
+const void* g_site_map_autobuild_sim = nullptr;
 MapTexturesSnapshot g_map_textures{};
 std::atomic<unsigned long long> g_hud_frame_seq{0};
 
 void clear_captured_map_textures_locked() {
     g_map_textures = MapTexturesSnapshot{};
+    g_site_map_autobuild_sim = nullptr;
 }
 
 // Thread-local active native HUD context while executing inside one of the 6 HUD detours.
@@ -1644,13 +1672,15 @@ struct ImTextureRefRaw {
 };
 
 void record_captured_map_texture(int slot, void* tex_data, uint64_t tex_id,
-                                 float uv0_x, float uv0_y, float uv1_x, float uv1_y) {
+                                 float uv0_x, float uv0_y, float uv1_x, float uv1_y,
+                                 const void* live_slot_ptr = nullptr) {
     if (tex_data == nullptr && tex_id == 0) return;
     std::lock_guard<std::mutex> guard(g_world_mutex);
     if (g_test_override_active) return;
     MapTextureSlotSnapshot& dst = (slot == kHudSiteMap)
         ? g_map_textures.site_map
         : g_map_textures.minimap;
+    const bool same_id = dst.available && dst.tex_id == tex_id;
     dst.available = true;
     dst.tex_data = tex_data;
     dst.tex_id = tex_id;
@@ -1659,6 +1689,43 @@ void record_captured_map_texture(int slot, void* tex_data, uint64_t tex_id,
     dst.uv1_x = uv1_x;
     dst.uv1_y = uv1_y;
     dst.captured_frame = g_hud_frame_seq.load(std::memory_order_acquire);
+    if (live_slot_ptr != nullptr || !same_id) {
+        dst.live_slot_ptr = live_slot_ptr;
+    }
+}
+
+void __fastcall minimap_tex_destroy_detour(void* obj) {
+    if (obj && memory_readable(obj, sizeof(uint64_t))) {
+        uint64_t tex_id = 0;
+        std::memcpy(&tex_id, obj, sizeof(tex_id));
+        if (tex_id != 0) world_hud_on_gpu_texture_released(tex_id);
+    }
+    {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        g_map_textures.minimap = MapTextureSlotSnapshot{};
+    }
+    if (g_orig_minimap_tex_destroy) g_orig_minimap_tex_destroy(obj);
+}
+
+void __fastcall site_map_tex_destroy_detour(void* obj) {
+    if (obj && memory_readable(obj, sizeof(uint64_t))) {
+        uint64_t tex_id = 0;
+        std::memcpy(&tex_id, obj, sizeof(tex_id));
+        if (tex_id != 0) world_hud_on_gpu_texture_released(tex_id);
+    }
+    {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        g_map_textures.site_map = MapTextureSlotSnapshot{};
+        g_site_map_autobuild_sim = nullptr;
+    }
+    if (g_orig_site_map_tex_destroy) g_orig_site_map_tex_destroy(obj);
+}
+
+void __fastcall sdl_release_gpu_tex_detour(void* dev, void* tex) {
+    if (tex != nullptr) {
+        world_hud_on_gpu_texture_released(reinterpret_cast<uint64_t>(tex));
+    }
+    if (g_orig_sdl_release_gpu_tex) g_orig_sdl_release_gpu_tex(dev, tex);
 }
 
 void __fastcall imgui_image_detour(const void* tex_ref, const ImVec2Raw* size,
@@ -1761,7 +1828,7 @@ uint32_t __fastcall full_hud_site_map_detour(void* a1, void* a2, void* tex_slot,
         uint64_t slot_tex = 0;
         std::memcpy(&slot_tex, tex_slot, sizeof(slot_tex));
         if (slot_tex != 0) {
-            record_captured_map_texture(kHudSiteMap, nullptr, slot_tex, 0.0f, 0.0f, 1.0f, 1.0f);
+            record_captured_map_texture(kHudSiteMap, nullptr, slot_tex, 0.0f, 0.0f, 1.0f, 1.0f, tex_slot);
         }
     }
     if (try_handle_hud_hide_or_replace(kHudSiteMap)) {
@@ -2096,7 +2163,59 @@ void __fastcall look_sync_detour(void* ctx, void* look_ptr, void* sim_ptr) {
         uint64_t minimap_tex = 0;
         std::memcpy(&minimap_tex, ctx, sizeof(minimap_tex));
         if (minimap_tex != 0) {
-            record_captured_map_texture(kHudMinimap, nullptr, minimap_tex, 0.0f, 0.0f, 1.0f, 1.0f);
+            record_captured_map_texture(kHudMinimap, nullptr, minimap_tex, 0.0f, 0.0f, 1.0f, 1.0f, ctx);
+        }
+    }
+    // On supported full builds, also capture/auto-build the ESC topographic site_map texture from frame 1.
+    if (full_gameplay && ctx && sim_ptr && look_ptr && profile.site_map_build_rva != 0 &&
+        profile.site_map_dims_rva != 0 && profile.site_map_theme_init_rva != 0) {
+        MapCurrentSnapshot cur{};
+        if (world_hud_get_map_current(cur) && cur.valid && cur.loaded) {
+            auto* const caller_rsp = static_cast<uint8_t*>(ctx) - 0x3680;
+            void* const site_map_obj = caller_rsp + 0x1350;
+            void* const gpu_ctx_slot = caller_rsp + 0x4f860;
+            if (memory_readable(site_map_obj, 0x28)) {
+                uint64_t sm_tex = 0;
+                std::memcpy(&sm_tex, site_map_obj, sizeof(sm_tex));
+                if (sm_tex != 0) {
+                    record_captured_map_texture(kHudSiteMap, nullptr, sm_tex, 0.0f, 0.0f, 1.0f, 1.0f, site_map_obj);
+                } else if (g_site_map_autobuild_sim != sim_ptr && memory_readable(gpu_ctx_slot, sizeof(void*))) {
+                    void* gpu_ctx = nullptr;
+                    std::memcpy(&gpu_ctx, gpu_ctx_slot, sizeof(gpu_ctx));
+                    if (gpu_ctx && memory_readable(gpu_ctx, sizeof(void*))) {
+                        void* gpu_dev = nullptr;
+                        std::memcpy(&gpu_dev, gpu_ctx, sizeof(gpu_dev));
+                        if (gpu_dev != nullptr) {
+                            g_site_map_autobuild_sim = sim_ptr;
+                            const auto fn_dims = reinterpret_cast<FullSiteMapDimsFn>(g_layout.module_base + profile.site_map_dims_rva);
+                            const auto fn_theme = reinterpret_cast<FullSiteMapThemeInitFn>(g_layout.module_base + profile.site_map_theme_init_rva);
+                            const auto fn_build = reinterpret_cast<FullSiteMapBuildFn>(g_layout.module_base + profile.site_map_build_rva);
+                            const uint64_t packed = fn_dims(sim_ptr);
+                            const uint32_t wf_bits = static_cast<uint32_t>(packed & 0xFFFFFFFFULL);
+                            const uint32_t hf_bits = static_cast<uint32_t>(packed >> 32);
+                            float wf = 0.0f, hf = 0.0f;
+                            std::memcpy(&wf, &wf_bits, sizeof(wf));
+                            std::memcpy(&hf, &hf_bits, sizeof(hf));
+                            if (std::isfinite(wf) && std::isfinite(hf) && wf > 1.0f && hf > 1.0f) {
+                                const float scale_f = std::clamp(640.0f / std::max(wf, hf), 1.5f, 3.0f);
+                                const int w_px = std::clamp(static_cast<int>(std::lround(wf * scale_f)), 128, 1024);
+                                const int h_px = std::clamp(static_cast<int>(std::lround(hf * scale_f)), 128, 1024);
+                                alignas(16) uint8_t theme_buf[64]{};
+                                fn_theme(theme_buf, 0);
+                                fn_build(site_map_obj, gpu_ctx, sim_ptr, look_ptr, theme_buf, w_px, h_px, scale_f);
+                                if (memory_writable(caller_rsp + 0x0a4d, 1)) {
+                                    caller_rsp[0x0a4d] = 0;
+                                }
+                                std::memcpy(&sm_tex, site_map_obj, sizeof(sm_tex));
+                                if (sm_tex != 0) {
+                                    record_captured_map_texture(kHudSiteMap, nullptr, sm_tex, 0.0f, 0.0f, 1.0f, 1.0f, site_map_obj);
+                                    log_line("INFO", "site_map auto-built on gameplay entry (%dx%d px)", w_px, h_px);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2458,6 +2577,29 @@ bool install_map_and_hud_hooks() {
         install_full_slot(kHudDebugDump, profile.hud_debug_dump_rva, &full_hud_debug_dump_detour, g_orig_full_debug_dump);
         if (profile.draw_site_map_card_rva != 0) {
             install_full_slot(kHudSiteMap, profile.draw_site_map_card_rva, &full_hud_site_map_detour, g_orig_full_site_map);
+        }
+        if (profile.minimap_tex_destroy_rva != 0) {
+            create_and_enable_hook(base + profile.minimap_tex_destroy_rva,
+                                   reinterpret_cast<void*>(&minimap_tex_destroy_detour),
+                                   reinterpret_cast<void**>(&g_orig_minimap_tex_destroy));
+        }
+        if (profile.site_map_tex_destroy_rva != 0) {
+            create_and_enable_hook(base + profile.site_map_tex_destroy_rva,
+                                   reinterpret_cast<void*>(&site_map_tex_destroy_detour),
+                                   reinterpret_cast<void**>(&g_orig_site_map_tex_destroy));
+        }
+        void* release_fn = nullptr;
+        if (HMODULE sdl_mod = GetModuleHandleW(L"SDL3.dll")) {
+            release_fn = reinterpret_cast<void*>(GetProcAddress(sdl_mod, "SDL_ReleaseGPUTexture"));
+        }
+        if (!release_fn && profile.sdl_release_gpu_tex_slot_rva != 0 &&
+            memory_readable(base + profile.sdl_release_gpu_tex_slot_rva, sizeof(void*))) {
+            std::memcpy(&release_fn, base + profile.sdl_release_gpu_tex_slot_rva, sizeof(void*));
+        }
+        if (release_fn) {
+            create_and_enable_hook(release_fn,
+                                   reinterpret_cast<void*>(&sdl_release_gpu_tex_detour),
+                                   reinterpret_cast<void**>(&g_orig_sdl_release_gpu_tex));
         }
     }
 
@@ -4729,6 +4871,29 @@ bool world_hud_get_map_textures(MapTexturesSnapshot& out) {
     std::lock_guard<std::mutex> guard(g_world_mutex);
     out = g_map_textures;
     return true;
+}
+
+bool world_hud_validate_live_map_texture(const MapTextureSlotSnapshot& slot) {
+    if (!slot.available || (slot.tex_data == nullptr && slot.tex_id == 0)) return false;
+    if (slot.live_slot_ptr != nullptr) {
+        uint64_t cur_tex_id = 0;
+        if (!memory_readable(slot.live_slot_ptr, sizeof(cur_tex_id))) return false;
+        std::memcpy(&cur_tex_id, slot.live_slot_ptr, sizeof(cur_tex_id));
+        if (cur_tex_id == 0 || cur_tex_id != slot.tex_id) return false;
+    }
+    return true;
+}
+
+void world_hud_on_gpu_texture_released(uint64_t tex_id) {
+    if (tex_id == 0) return;
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (g_map_textures.site_map.available && g_map_textures.site_map.tex_id == tex_id) {
+        g_map_textures.site_map = MapTextureSlotSnapshot{};
+        g_site_map_autobuild_sim = nullptr;
+    }
+    if (g_map_textures.minimap.available && g_map_textures.minimap.tex_id == tex_id) {
+        g_map_textures.minimap = MapTextureSlotSnapshot{};
+    }
 }
 
 void world_hud_set_test_map_textures(const MapTexturesSnapshot* snap) {

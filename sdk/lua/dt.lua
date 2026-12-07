@@ -1,5 +1,5 @@
 ---@meta
---- DirtTown ModLoader SDK 0.8.13-dev2 — Lua 5.4 type definitions (LuaLS / EmmyLua).
+--- DirtTown ModLoader SDK 0.8.13-dev3 — Lua 5.4 type definitions (LuaLS / EmmyLua).
 --- Add this folder to your workspace library settings for IDE autocomplete.
 
 ---@class DtModInfo

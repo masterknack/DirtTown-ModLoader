@@ -2262,6 +2262,16 @@ int main() {
             !mc_probe.last_opts.has_bg_rgba || mc_probe.last_opts.bg_rgba != 0) {
             return 211;
         }
+        world_hud_on_gpu_texture_released(0x11223344ULL);
+        MapTexturesSnapshot after_rel{};
+        world_hud_get_map_textures(after_rel);
+        if (after_rel.site_map.available || !after_rel.minimap.available) return 212;
+        uint64_t live_slot_val = 0x55667788ULL;
+        MapTextureSlotSnapshot live_check = after_rel.minimap;
+        live_check.live_slot_ptr = &live_slot_val;
+        if (!world_hud_validate_live_map_texture(live_check)) return 212;
+        live_slot_val = 0ULL;
+        if (world_hud_validate_live_map_texture(live_check)) return 212;
         world_hud_reset_test_state();
         MapTexturesSnapshot cleared{};
         world_hud_get_map_textures(cleared);

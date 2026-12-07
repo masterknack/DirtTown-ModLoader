@@ -1573,6 +1573,29 @@ class ProcessUncertaintyTests(unittest.TestCase):
         guard.mark_cleanup_done()
         self.assertTrue(released.wait(timeout=1.0))
 
+    def test_read_recent_game_fatal_extracts_latest_error_and_ignores_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp) / 'Dirt Town' / '392383542' / 'log'
+            log_dir.mkdir(parents=True, exist_ok=True)
+            stale = log_dir / 'run.old.log'
+            stale.write_text('fatal: old stale crash\n', encoding='utf-8')
+            old_ts = time.time() - 300.0
+            os.utime(stale, (old_ts, old_ts))
+
+            self.assertIsNone(monitor._read_recent_game_fatal(time.time(), appdata_root=tmp))
+
+            fresh = log_dir / 'run.new.log'
+            fresh.write_text(
+                'main menu\nfatal: createBuffer(8192) failed (0x887A0006)\n',
+                encoding='utf-8',
+            )
+            now_ts = time.time()
+            os.utime(fresh, (now_ts, now_ts))
+            found = monitor._read_recent_game_fatal(now_ts - 1.0, appdata_root=tmp)
+            self.assertIsNotNone(found)
+            self.assertEqual(Path(found[0]).name, 'run.new.log')
+            self.assertIn('0x887A0006', found[1])
+
 
 if __name__ == '__main__':
     unittest.main()

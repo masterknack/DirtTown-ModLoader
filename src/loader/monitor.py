@@ -518,9 +518,44 @@ def stamp(p):
         return None
 
 
+def _read_recent_game_fatal(start_epoch, appdata_root=None):
+    """Return (log_path, fatal_line) from the latest recent Dirt Town run log if it recorded a fatal line."""
+    try:
+        base = Path(appdata_root) if appdata_root is not None else Path(os.environ.get('APPDATA', ''))
+        if not base or not str(base):
+            return None
+        dt_dir = base / 'Dirt Town'
+        if not dt_dir.is_dir():
+            return None
+        candidates = []
+        for log_file in dt_dir.glob('*/log/run.*.log'):
+            try:
+                st = log_file.stat()
+            except OSError:
+                continue
+            if st.st_mtime >= float(start_epoch) - 5.0:
+                candidates.append((st.st_mtime, log_file))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for _, log_file in candidates[:3]:
+            try:
+                text = log_file.read_text(encoding='utf-8', errors='replace')
+            except OSError:
+                continue
+            fatal_lines = [ln.strip() for ln in text.splitlines() if 'fatal:' in ln.lower()]
+            if fatal_lines:
+                msg = fatal_lines[-1]
+                if len(msg) > 300:
+                    msg = msg[:297] + '...'
+                return (str(log_file), msg)
+    except Exception:
+        return None
+    return None
+
+
 def supervise(proc, root, initial, interval=2, heartbeat=30, game_executable=None,
               startup_timeout=DEFAULT_STARTUP_TIMEOUT, shutdown_event=None):
     root = Path(root)
+    start_epoch = time.time()
     start = time.monotonic()
     last = start
     next_scan = start
@@ -692,6 +727,13 @@ def supervise(proc, root, initial, interval=2, heartbeat=30, game_executable=Non
         else:
             rc = 1
         LOG.log(logging.INFO if rc == 0 else logging.ERROR, 'Game exited: %d (0x%08X)', rc, rc & 0xffffffff)
+        if rc != 0:
+            fatal_info = _read_recent_game_fatal(start_epoch)
+            if fatal_info:
+                log_path, fatal_line = fatal_info
+                LOG.error('Game fatal error (%s): %s', Path(log_path).name, fatal_line)
+                report['game_fatal'] = fatal_line
+                report['game_log'] = log_path
         report.update(status='exited' if rc == 0 else 'nonzero_exit', exit_code=rc)
         return rc
     finally:

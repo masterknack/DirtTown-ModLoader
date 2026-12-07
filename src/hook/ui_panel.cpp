@@ -3496,7 +3496,10 @@ bool lua_ui_map_circle(void* user, const char* id_key, const UiMapCircleOpts& op
     }
 
     bool textured = false;
-    if (chosen_tex && have_bounds && g_map_circle_textured_active.load(std::memory_order_acquire)) {
+    MapCurrentSnapshot cur_map{};
+    const bool map_loaded = world_hud_get_map_current(cur_map) && cur_map.valid && cur_map.loaded;
+    if (map_loaded && chosen_tex && world_hud_validate_live_map_texture(*chosen_tex) &&
+        have_bounds && g_map_circle_textured_active.load(std::memory_order_acquire)) {
         const uint32_t tex_tint = im_col32(255, 255, 255, static_cast<uint8_t>(255.0f * opacity));
         textured = draw_textured_circle_fan(dl, cx, cy, std::max(12.0f, r - 1.5f),
                                             center_x, center_z, px_per_meter, map_rot,
