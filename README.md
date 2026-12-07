@@ -62,6 +62,19 @@ No Python installation is required to use the packaged executable.
    ```
 5. Double-click **`modloader_dt.exe`** (or run `.\modloader_dt.exe`) to start the game through Steam. On a supported `dirttown.exe` build with the hook DLL present, click **MODS** beside **Quit** on the main menu (or click **MODS** inside the in-game **ESC** pause menu, or press `Ctrl+F10`) to manage mods, click **`⚙ CONFIG`** on compatible mods, or toggle Auto-Update and Telemetry.
 
+## Official Mods
+
+Standalone mods maintained by the DirtTown ModLoader project. Download the mod ZIP, put it in `<Dirt Town>/mods/` without extracting it, and launch the game through `modloader_dt.exe`.
+
+| Mod | What it adds | Minimum ModLoader | Links |
+| --- | --- | --- | --- |
+| Dirt Town Trainer | In-game controls for player movement, vehicles, weather, and HUD. | 0.8.12 (0.8.13 recommended) | [Details](https://github.com/masterknack/DirtTown-Trainer) · [Download ZIP](https://github.com/masterknack/DirtTown-Trainer/releases/download/v1.0.1/DirtTown-Trainer-1.0.1.zip) |
+| Vehicle Dashboard | Analog speed, RPM, and simulated fuel gauges, plus an odometer and engine-hour meter. | 0.8.13 | [Details](https://github.com/masterknack/DirtTown-Dashboard) · [Download ZIP](https://github.com/masterknack/DirtTown-Dashboard/releases/download/v1.0.0/DirtTown-VehicleDashboard-1.0.0.zip) |
+| Quick Switch | Switch between drivable vehicles with Tab or Shift+Tab. | 0.8.13 | [Details](https://github.com/masterknack/DirtTown-QuickSwitch) · [Download ZIP](https://github.com/masterknack/DirtTown-QuickSwitch/releases/download/v1.0.0/DirtTown-QuickSwitch-1.0.0.zip) |
+| Circle Minimap | Customizable circular terrain map with a compass, vehicles, and waypoints. | 0.8.13 | [Details](https://github.com/masterknack/DirtTown-CircleMinimap) · [Download ZIP](https://github.com/masterknack/DirtTown-CircleMinimap/releases/download/v1.0.0/DirtTown-CircleMinimap-1.0.0.zip) |
+
+These mods require native Lua gameplay or HUD capabilities on a supported Steam build. Archive Mode alone is not enough. See each mod's release notes for compatibility details.
+
 ## Dynamic Overlay vs. Archive Mode
 
 ModLoader supports two launch modes. Both apply exact-path replacements for files in the current `data.pack`. **Dynamic Overlay** also executes sandboxed **Lua 5.4** resource patch scripts (`mods/<ModName>/scripts/*.lua`).
