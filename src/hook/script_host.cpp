@@ -235,6 +235,8 @@ struct ActiveUiDrawState {
     std::string panel_key;
     unsigned int widget_seq = 0;
     int scroll_depth = 0;
+    int card_depth = 0;
+    int col_depth = 0;
 };
 
 struct RegisteredMapMarker {
@@ -1595,15 +1597,36 @@ int lua_ui_combo(lua_State* L) {
     }
 
     if (open) {
+        const float max_h = lua_isnumber(L, 4)
+            ? std::clamp(static_cast<float>(lua_tonumber(L, 4)), 60.0f, 480.0f)
+            : 168.0f;
+        const bool use_scroll = (count > 5) && bridge->begin_scroll && bridge->end_scroll &&
+            g_host.active_draw.scroll_depth < 4;
+        if (use_scroll) {
+            const std::string sc_id = next_widget_id_label("combo_list");
+            bridge->begin_scroll(bridge->user, sc_id.c_str(), max_h);
+            ++g_host.active_draw.scroll_depth;
+        }
         for (lua_Integer i = 1; i <= count; ++i) {
-            const std::string opt_lbl = (i == selected ? "* " : "  ") + items[static_cast<size_t>(i - 1)];
-            const std::string opt_id = next_widget_id_label(opt_lbl.c_str());
-            if (ui_invoke_small_button(bridge, opt_id.c_str(), i == selected)) {
+            bool picked = false;
+            if (bridge->selectable) {
+                picked = bridge->selectable(bridge->user, items[static_cast<size_t>(i - 1)].c_str(),
+                                            i == selected, nullptr, 0);
+            } else {
+                const std::string opt_lbl = (i == selected ? "* " : "  ") + items[static_cast<size_t>(i - 1)];
+                const std::string opt_id = next_widget_id_label(opt_lbl.c_str());
+                picked = ui_invoke_small_button(bridge, opt_id.c_str(), i == selected);
+            }
+            if (picked) {
                 next_sel = i;
                 changed = (next_sel != selected);
                 open = false;
                 set_ui_widget_open_flag(state_key, false);
             }
+        }
+        if (use_scroll && g_host.active_draw.scroll_depth > 0) {
+            --g_host.active_draw.scroll_depth;
+            bridge->end_scroll(bridge->user);
         }
     }
 
@@ -1947,6 +1970,643 @@ int lua_ui_tooltip(lua_State* L) {
     return 1;
 }
 
+int lua_ui_selectable(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = luaL_checkstring(L, 1);
+    const bool selected = !lua_isnoneornil(L, 2) && (lua_toboolean(L, 2) != 0);
+    const char* right_text = lua_isstring(L, 3) ? lua_tostring(L, 3) : nullptr;
+    const uint32_t right_rgba = lua_isnoneornil(L, 4) ? 0u : parse_lua_ui_color(L, 4);
+    bool clicked = false;
+    if (bridge->selectable) {
+        clicked = bridge->selectable(bridge->user, label, selected, right_text, right_rgba);
+    } else {
+        std::string full = (selected ? "* " : "  ") + std::string(label);
+        if (right_text && *right_text) full += "  [" + std::string(right_text) + "]";
+        const std::string id_label = next_widget_id_label(full.c_str());
+        clicked = ui_invoke_small_button(bridge, id_label.c_str(), selected);
+    }
+    lua_pushboolean(L, clicked ? 1 : 0);
+    return 1;
+}
+
+int lua_ui_listbox(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const lua_Integer count = static_cast<lua_Integer>(lua_rawlen(L, 2));
+    if (count < 0 || count > 256) {
+        return luaL_error(L, "ui.listbox expects an array of 0..256 items");
+    }
+    lua_Integer selected = luaL_optinteger(L, 3, 1);
+    if (count > 0 && (selected < 1 || selected > count)) selected = 1;
+    const float height = lua_isnumber(L, 4)
+        ? std::clamp(static_cast<float>(lua_tonumber(L, 4)), 44.0f, 480.0f)
+        : 140.0f;
+
+    if (label && *label) {
+        const std::string count_txt = count > 0
+            ? (std::to_string(selected) + " / " + std::to_string(count))
+            : "0";
+        if (bridge->row) bridge->row(bridge->user, label, count_txt.c_str(), rgba_col32(84, 92, 104));
+        else if (bridge->text) bridge->text(bridge->user, label, rgba_col32(84, 92, 104));
+    }
+
+    const bool use_scroll = bridge->begin_scroll && bridge->end_scroll && g_host.active_draw.scroll_depth < 4;
+    if (use_scroll) {
+        const std::string sc_id = next_widget_id_label(label ? label : "listbox");
+        bridge->begin_scroll(bridge->user, sc_id.c_str(), height);
+        ++g_host.active_draw.scroll_depth;
+    }
+
+    lua_Integer next_sel = selected;
+    bool changed = false;
+    for (lua_Integer i = 1; i <= count; ++i) {
+        lua_rawgeti(L, 2, i);
+        std::string item_lbl;
+        std::string item_right;
+        uint32_t right_col = 0;
+        if (lua_isstring(L, -1)) {
+            item_lbl = lua_tostring(L, -1);
+        } else if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "label");
+            if (lua_isstring(L, -1)) item_lbl = lua_tostring(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "right");
+            if (lua_isstring(L, -1)) item_right = lua_tostring(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "color");
+            if (!lua_isnil(L, -1)) right_col = parse_lua_ui_color(L, -1);
+            lua_pop(L, 1);
+        } else {
+            lua_pop(L, 1);
+            if (use_scroll && g_host.active_draw.scroll_depth > 0) {
+                --g_host.active_draw.scroll_depth;
+                bridge->end_scroll(bridge->user);
+            }
+            return luaL_error(L, "ui.listbox item #%d must be a string or table", static_cast<int>(i));
+        }
+        lua_pop(L, 1);
+
+        bool clicked = false;
+        if (bridge->selectable) {
+            clicked = bridge->selectable(bridge->user, item_lbl.c_str(), i == selected,
+                                         item_right.empty() ? nullptr : item_right.c_str(), right_col);
+        } else {
+            std::string full = (i == selected ? "* " : "  ") + item_lbl;
+            if (!item_right.empty()) full += " (" + item_right + ")";
+            const std::string id_label = next_widget_id_label(full.c_str());
+            clicked = ui_invoke_small_button(bridge, id_label.c_str(), i == selected);
+        }
+        if (clicked) {
+            next_sel = i;
+            changed = (next_sel != selected);
+        }
+    }
+
+    if (use_scroll && g_host.active_draw.scroll_depth > 0) {
+        --g_host.active_draw.scroll_depth;
+        bridge->end_scroll(bridge->user);
+    }
+
+    lua_pushinteger(L, count > 0 ? next_sel : 0);
+    lua_pushboolean(L, changed ? 1 : 0);
+    return 2;
+}
+
+int lua_ui_multi_select(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
+    luaL_checktype(L, 2, LUA_TTABLE);
+    luaL_checktype(L, 3, LUA_TTABLE);
+    const lua_Integer count = static_cast<lua_Integer>(lua_rawlen(L, 2));
+    if (count < 0 || count > 256) {
+        return luaL_error(L, "ui.multi_select expects an array of 0..256 items");
+    }
+    const float height = lua_isnumber(L, 4)
+        ? std::clamp(static_cast<float>(lua_tonumber(L, 4)), 44.0f, 480.0f)
+        : 140.0f;
+
+    int selected_count = 0;
+    struct MultiItem {
+        std::string key;
+        std::string label;
+        std::string right;
+        bool has_key = false;
+        bool selected = false;
+    };
+    std::vector<MultiItem> items;
+    items.reserve(static_cast<size_t>(count));
+    for (lua_Integer i = 1; i <= count; ++i) {
+        MultiItem it{};
+        lua_rawgeti(L, 2, i);
+        if (lua_isstring(L, -1)) {
+            it.label = lua_tostring(L, -1);
+        } else if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "key");
+            if (lua_isstring(L, -1)) { it.key = lua_tostring(L, -1); it.has_key = true; }
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "label");
+            if (lua_isstring(L, -1)) it.label = lua_tostring(L, -1);
+            else it.label = it.key;
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "right");
+            if (lua_isstring(L, -1)) it.right = lua_tostring(L, -1);
+            lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+
+        if (it.has_key) {
+            lua_getfield(L, 3, it.key.c_str());
+        } else {
+            lua_rawgeti(L, 3, i);
+        }
+        it.selected = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+        if (it.selected) ++selected_count;
+        items.push_back(std::move(it));
+    }
+
+    if (label && *label) {
+        const std::string cnt = std::to_string(selected_count) + " / " + std::to_string(count);
+        if (bridge->row) bridge->row(bridge->user, label, cnt.c_str(), rgba_col32(84, 92, 104));
+        else if (bridge->text) bridge->text(bridge->user, label, rgba_col32(84, 92, 104));
+    }
+
+    const bool use_scroll = bridge->begin_scroll && bridge->end_scroll && g_host.active_draw.scroll_depth < 4;
+    if (use_scroll) {
+        const std::string sc_id = next_widget_id_label(label ? label : "multi_select");
+        bridge->begin_scroll(bridge->user, sc_id.c_str(), height);
+        ++g_host.active_draw.scroll_depth;
+    }
+
+    bool any_changed = false;
+    int changed_idx = 0;
+    for (lua_Integer i = 1; i <= count; ++i) {
+        auto& it = items[static_cast<size_t>(i - 1)];
+        const std::string row_lbl = std::string(it.selected ? "[x] " : "[ ] ") + it.label;
+        bool clicked = false;
+        if (bridge->selectable) {
+            clicked = bridge->selectable(bridge->user, row_lbl.c_str(), it.selected,
+                                         it.right.empty() ? nullptr : it.right.c_str(), 0);
+        } else {
+            const std::string id_label = next_widget_id_label(row_lbl.c_str());
+            clicked = ui_invoke_small_button(bridge, id_label.c_str(), it.selected);
+        }
+        if (clicked) {
+            it.selected = !it.selected;
+            any_changed = true;
+            changed_idx = static_cast<int>(i);
+            lua_pushboolean(L, it.selected ? 1 : 0);
+            if (it.has_key) lua_setfield(L, 3, it.key.c_str());
+            else lua_rawseti(L, 3, i);
+        }
+    }
+
+    if (use_scroll && g_host.active_draw.scroll_depth > 0) {
+        --g_host.active_draw.scroll_depth;
+        bridge->end_scroll(bridge->user);
+    }
+
+    if (any_changed) {
+        const auto& ch = items[static_cast<size_t>(changed_idx - 1)];
+        if (ch.has_key) lua_pushstring(L, ch.key.c_str());
+        else lua_pushinteger(L, changed_idx);
+    } else {
+        lua_pushnil(L);
+    }
+    lua_pushboolean(L, any_changed ? 1 : 0);
+    return 2;
+}
+
+int lua_ui_segmented(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const lua_Integer count = static_cast<lua_Integer>(lua_rawlen(L, 2));
+    if (count < 1 || count > 8) {
+        return luaL_error(L, "ui.segmented expects an array of 1..8 items");
+    }
+    lua_Integer selected = luaL_optinteger(L, 3, 1);
+    if (selected < 1 || selected > count) selected = 1;
+
+    std::vector<std::string> items;
+    std::vector<const char*> ptrs;
+    items.reserve(static_cast<size_t>(count));
+    ptrs.reserve(static_cast<size_t>(count));
+    for (lua_Integer i = 1; i <= count; ++i) {
+        lua_rawgeti(L, 2, i);
+        items.emplace_back(luaL_checkstring(L, -1));
+        lua_pop(L, 1);
+    }
+    for (const auto& s : items) ptrs.push_back(s.c_str());
+
+    if (label && *label && bridge->text) {
+        bridge->text(bridge->user, label, rgba_col32(84, 92, 104));
+    }
+
+    lua_Integer next_sel = selected;
+    bool changed = false;
+    if (bridge->segmented) {
+        const int clicked = bridge->segmented(bridge->user, ptrs.data(), static_cast<int>(count),
+                                              static_cast<int>(selected - 1));
+        if (clicked >= 0 && clicked < count) {
+            next_sel = clicked + 1;
+            changed = (next_sel != selected);
+        }
+    } else {
+        for (lua_Integer i = 1; i <= count; ++i) {
+            if (i > 1 && bridge->same_line) bridge->same_line(bridge->user, 4.0f);
+            const std::string id_label = next_widget_id_label(items[static_cast<size_t>(i - 1)].c_str());
+            if (ui_invoke_small_button(bridge, id_label.c_str(), i == selected)) {
+                next_sel = i;
+                changed = (next_sel != selected);
+            }
+        }
+    }
+    lua_pushinteger(L, next_sel);
+    lua_pushboolean(L, changed ? 1 : 0);
+    return 2;
+}
+
+int lua_ui_drag_number(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = luaL_checkstring(L, 1);
+    double value = luaL_checknumber(L, 2);
+    const double speed = lua_isnumber(L, 3) ? std::max(1e-6, std::fabs(lua_tonumber(L, 3))) : 1.0;
+    const double min_v = lua_isnumber(L, 4) ? lua_tonumber(L, 4) : -1e9;
+    const double max_v = lua_isnumber(L, 5) ? lua_tonumber(L, 5) : 1e9;
+    const char* unit = lua_isstring(L, 6) ? lua_tostring(L, 6) : nullptr;
+    if (!std::isfinite(value) || !std::isfinite(min_v) || !std::isfinite(max_v) || max_v < min_v) {
+        return luaL_error(L, "ui.drag_number expects finite bounds with max >= min");
+    }
+    value = std::clamp(value, min_v, max_v);
+    bool changed = false;
+    const std::string fmt = format_ui_number(value, speed, unit);
+    if (bridge->drag_number) {
+        const std::string key = next_widget_id_label("drag");
+        double next_val = value;
+        if (bridge->drag_number(bridge->user, key.c_str(), label, &next_val, speed, min_v, max_v, fmt.c_str())) {
+            const double snapped = snap_ui_value(next_val, min_v, max_v, speed);
+            if (std::fabs(snapped - value) > 1e-9) {
+                value = snapped;
+                changed = true;
+            }
+        }
+    } else {
+        if (bridge->row) bridge->row(bridge->user, label, fmt.c_str(), rgba_col32(28, 33, 41));
+        const std::string minus_id = next_widget_id_label("-");
+        const std::string plus_id = next_widget_id_label("+");
+        if (ui_invoke_small_button(bridge, minus_id.c_str(), false)) {
+            value = std::clamp(value - speed, min_v, max_v);
+            changed = true;
+        }
+        if (bridge->same_line) bridge->same_line(bridge->user, 4.0f);
+        if (ui_invoke_small_button(bridge, plus_id.c_str(), false)) {
+            value = std::clamp(value + speed, min_v, max_v);
+            changed = true;
+        }
+    }
+    lua_pushnumber(L, value);
+    lua_pushboolean(L, changed ? 1 : 0);
+    return 2;
+}
+
+int lua_ui_input_text(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = luaL_checkstring(L, 1);
+    std::string text = lua_isstring(L, 2) ? lua_tostring(L, 2) : "";
+    const size_t max_len = lua_isnumber(L, 3)
+        ? static_cast<size_t>(std::clamp<lua_Integer>(lua_tointeger(L, 3), 1, 256))
+        : 64u;
+    if (text.size() > max_len) text.resize(max_len);
+    int flags = 0;
+    if (bridge->input_text) {
+        const std::string key = next_widget_id_label("input");
+        flags = bridge->input_text(bridge->user, key.c_str(), label, text, max_len);
+    } else if (bridge->row) {
+        bridge->row(bridge->user, label, text.c_str(), rgba_col32(28, 33, 41));
+    }
+    lua_pushlstring(L, text.data(), text.size());
+    lua_pushboolean(L, (flags & 1) ? 1 : 0);
+    lua_pushboolean(L, (flags & 2) ? 1 : 0);
+    return 3;
+}
+
+int lua_ui_keybind(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = luaL_checkstring(L, 1);
+    std::string combo = lua_isstring(L, 2) ? lua_tostring(L, 2) : "";
+    bool changed = false;
+    if (bridge->keybind) {
+        const std::string key = next_widget_id_label("keybind");
+        changed = bridge->keybind(bridge->user, key.c_str(), label, combo);
+    } else if (bridge->row) {
+        bridge->row(bridge->user, label, combo.empty() ? "Off" : combo.c_str(), rgba_col32(28, 33, 41));
+    }
+    lua_pushlstring(L, combo.data(), combo.size());
+    lua_pushboolean(L, changed ? 1 : 0);
+    return 2;
+}
+
+int lua_ui_table(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const int col_count = static_cast<int>(lua_rawlen(L, 1));
+    const int row_count = static_cast<int>(lua_rawlen(L, 2));
+    if (col_count < 1 || col_count > 8) {
+        return luaL_error(L, "ui.table expects 1..8 columns");
+    }
+    if (row_count < 0 || row_count > 256) {
+        return luaL_error(L, "ui.table expects 0..256 rows");
+    }
+
+    std::vector<std::string> header_storage;
+    std::vector<const char*> header_ptrs;
+    header_storage.reserve(static_cast<size_t>(col_count));
+    for (int c = 1; c <= col_count; ++c) {
+        lua_rawgeti(L, 1, c);
+        header_storage.emplace_back(lua_isstring(L, -1) ? lua_tostring(L, -1) : "");
+        lua_pop(L, 1);
+    }
+    for (const auto& h : header_storage) header_ptrs.push_back(h.c_str());
+
+    std::vector<std::string> cell_storage(static_cast<size_t>(row_count * col_count));
+    std::vector<const char*> cell_ptrs(static_cast<size_t>(row_count * col_count));
+    for (int r = 1; r <= row_count; ++r) {
+        lua_rawgeti(L, 2, r);
+        if (lua_istable(L, -1)) {
+            for (int c = 1; c <= col_count; ++c) {
+                lua_rawgeti(L, -1, c);
+                const size_t idx = static_cast<size_t>((r - 1) * col_count + (c - 1));
+                if (lua_isstring(L, -1)) cell_storage[idx] = lua_tostring(L, -1);
+                else if (lua_isnumber(L, -1)) cell_storage[idx] = format_ui_number(lua_tonumber(L, -1), 0.1, nullptr);
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    }
+    for (size_t i = 0; i < cell_storage.size(); ++i) cell_ptrs[i] = cell_storage[i].c_str();
+
+    float max_height = 0.0f;
+    int selected_row = 0;
+    std::vector<float> weights;
+    std::string id_key;
+    if (lua_istable(L, 3)) {
+        lua_getfield(L, 3, "height");
+        if (lua_isnumber(L, -1)) max_height = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "selected");
+        if (lua_isnumber(L, -1)) selected_row = static_cast<int>(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "id");
+        if (lua_isstring(L, -1)) id_key = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "widths");
+        if (lua_istable(L, -1)) {
+            weights.assign(static_cast<size_t>(col_count), 1.0f);
+            for (int c = 1; c <= col_count; ++c) {
+                lua_rawgeti(L, -1, c);
+                if (lua_isnumber(L, -1)) weights[static_cast<size_t>(c - 1)] = std::max(0.1f, static_cast<float>(lua_tonumber(L, -1)));
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    }
+    const std::string full_id = next_widget_id_label(id_key.empty() ? "table" : id_key.c_str());
+
+    int clicked_row = 0;
+    if (bridge->table) {
+        clicked_row = bridge->table(bridge->user, full_id.c_str(), header_ptrs.data(), col_count,
+                                    weights.empty() ? nullptr : weights.data(),
+                                    cell_ptrs.empty() ? nullptr : cell_ptrs.data(),
+                                    row_count, selected_row, max_height);
+    } else if (bridge->text) {
+        for (int r = 0; r < row_count; ++r) {
+            std::string line;
+            for (int c = 0; c < col_count; ++c) {
+                if (c > 0) line += " | ";
+                line += cell_storage[static_cast<size_t>(r * col_count + c)];
+            }
+            bridge->text(bridge->user, line.c_str(), rgba_col32(28, 33, 41));
+        }
+    }
+    if (clicked_row > 0) lua_pushinteger(L, clicked_row);
+    else lua_pushnil(L);
+    return 1;
+}
+
+int lua_ui_begin_card(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* title = lua_isstring(L, 1) ? lua_tostring(L, 1) : "";
+    const char* subtitle = lua_isstring(L, 2) ? lua_tostring(L, 2) : nullptr;
+    int kind = 4;
+    if (lua_isstring(L, 3)) {
+        const char* k = lua_tostring(L, 3);
+        if (std::strcmp(k, "info") == 0) kind = 0;
+        else if (std::strcmp(k, "ok") == 0) kind = 1;
+        else if (std::strcmp(k, "warn") == 0) kind = 2;
+        else if (std::strcmp(k, "error") == 0) kind = 3;
+    }
+    if (bridge->begin_card && g_host.active_draw.card_depth < 4) {
+        bridge->begin_card(bridge->user, title, subtitle, kind);
+        ++g_host.active_draw.card_depth;
+    } else if (bridge->header && title && *title) {
+        bridge->header(bridge->user, title);
+    }
+    return 0;
+}
+
+int lua_ui_end_card(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    if (g_host.active_draw.card_depth > 0) {
+        --g_host.active_draw.card_depth;
+        if (bridge->end_card) bridge->end_card(bridge->user);
+    }
+    return 0;
+}
+
+int lua_ui_begin_columns(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const int count = static_cast<int>(std::clamp<lua_Integer>(luaL_optinteger(L, 1, 2), 1, 4));
+    if (bridge->begin_columns && bridge->end_columns && g_host.active_draw.col_depth < 2) {
+        bridge->begin_columns(bridge->user, count);
+        ++g_host.active_draw.col_depth;
+    }
+    return 0;
+}
+
+int lua_ui_next_column(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    if (g_host.active_draw.col_depth > 0 && bridge->next_column) {
+        bridge->next_column(bridge->user);
+    }
+    return 0;
+}
+
+int lua_ui_end_columns(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    if (g_host.active_draw.col_depth > 0) {
+        --g_host.active_draw.col_depth;
+        if (bridge->end_columns) bridge->end_columns(bridge->user);
+    }
+    return 0;
+}
+
+int lua_ui_plot_impl(lua_State* L, bool bars) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const int count = static_cast<int>(std::min<lua_Integer>(lua_rawlen(L, 2), 256));
+    std::vector<float> vals;
+    vals.reserve(static_cast<size_t>(count));
+    for (int i = 1; i <= count; ++i) {
+        lua_rawgeti(L, 2, i);
+        vals.push_back(lua_isnumber(L, -1) ? static_cast<float>(lua_tonumber(L, -1)) : 0.0f);
+        lua_pop(L, 1);
+    }
+    float min_v = std::numeric_limits<float>::quiet_NaN();
+    float max_v = std::numeric_limits<float>::quiet_NaN();
+    float height = 68.0f;
+    uint32_t rgba = 0;
+    std::string overlay;
+    if (lua_istable(L, 3)) {
+        lua_getfield(L, 3, "min");
+        if (lua_isnumber(L, -1)) min_v = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "max");
+        if (lua_isnumber(L, -1)) max_v = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "height");
+        if (lua_isnumber(L, -1)) height = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "color");
+        if (!lua_isnil(L, -1)) rgba = parse_lua_ui_color(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "overlay");
+        if (lua_isstring(L, -1)) overlay = lua_tostring(L, -1);
+        lua_pop(L, 1);
+    }
+    if (bridge->plot) {
+        bridge->plot(bridge->user, label, vals.empty() ? nullptr : vals.data(), count, bars,
+                     min_v, max_v, height, rgba, overlay.empty() ? nullptr : overlay.c_str());
+    }
+    return 0;
+}
+
+int lua_ui_plot_lines(lua_State* L) { return lua_ui_plot_impl(L, false); }
+int lua_ui_plot_bars(lua_State* L) { return lua_ui_plot_impl(L, true); }
+
+int lua_ui_canvas(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* id = luaL_checkstring(L, 1);
+    const float width = static_cast<float>(luaL_checknumber(L, 2));
+    const float height = static_cast<float>(luaL_checknumber(L, 3));
+    luaL_checktype(L, 4, LUA_TTABLE);
+    if (!std::isfinite(width) || !std::isfinite(height)) {
+        return luaL_error(L, "ui.canvas expects finite width and height");
+    }
+
+    const int n = static_cast<int>(std::min<lua_Integer>(lua_rawlen(L, 4), 256));
+    std::vector<UiCanvasCmd> cmds;
+    cmds.reserve(static_cast<size_t>(n));
+    for (int i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 4, i);
+        if (lua_istable(L, -1)) {
+            lua_rawgeti(L, -1, 1);
+            const char* kind = lua_isstring(L, -1) ? lua_tostring(L, -1) : nullptr;
+            lua_pop(L, 1);
+            auto num_at = [L](int pos, float def = 0.0f) {
+                lua_rawgeti(L, -1, pos);
+                const float v = lua_isnumber(L, -1) ? static_cast<float>(lua_tonumber(L, -1)) : def;
+                lua_pop(L, 1);
+                return std::isfinite(v) ? v : def;
+            };
+            auto col_at = [L](int pos) {
+                lua_rawgeti(L, -1, pos);
+                const uint32_t c = parse_lua_ui_color(L, -1);
+                lua_pop(L, 1);
+                return c;
+            };
+            if (kind) {
+                UiCanvasCmd cmd{};
+                if (std::strcmp(kind, "rect") == 0) {
+                    cmd.kind = UiCanvasCmd::Rect;
+                    cmd.x0 = num_at(2); cmd.y0 = num_at(3); cmd.x1 = num_at(4); cmd.y1 = num_at(5);
+                    cmd.rgba = col_at(6); cmd.param = num_at(7, 0.0f);
+                    cmds.push_back(std::move(cmd));
+                } else if (std::strcmp(kind, "border") == 0) {
+                    cmd.kind = UiCanvasCmd::Border;
+                    cmd.x0 = num_at(2); cmd.y0 = num_at(3); cmd.x1 = num_at(4); cmd.y1 = num_at(5);
+                    cmd.rgba = col_at(6); cmd.param = num_at(7, 1.5f);
+                    cmds.push_back(std::move(cmd));
+                } else if (std::strcmp(kind, "line") == 0) {
+                    cmd.kind = UiCanvasCmd::Line;
+                    cmd.x0 = num_at(2); cmd.y0 = num_at(3); cmd.x1 = num_at(4); cmd.y1 = num_at(5);
+                    cmd.rgba = col_at(6); cmd.param = num_at(7, 1.8f);
+                    cmds.push_back(std::move(cmd));
+                } else if (std::strcmp(kind, "dot") == 0) {
+                    cmd.kind = UiCanvasCmd::Dot;
+                    cmd.x0 = num_at(2); cmd.y0 = num_at(3); cmd.param = num_at(4, 3.5f);
+                    cmd.rgba = col_at(5);
+                    cmds.push_back(std::move(cmd));
+                } else if (std::strcmp(kind, "text") == 0) {
+                    cmd.kind = UiCanvasCmd::Text;
+                    cmd.x0 = num_at(2); cmd.y0 = num_at(3);
+                    lua_rawgeti(L, -1, 4);
+                    if (lua_isstring(L, -1)) cmd.text = lua_tostring(L, -1);
+                    lua_pop(L, 1);
+                    lua_rawgeti(L, -1, 5);
+                    cmd.rgba = lua_isnil(L, -1) ? 0u : parse_lua_ui_color(L, -1);
+                    lua_pop(L, 1);
+                    cmds.push_back(std::move(cmd));
+                }
+            }
+        }
+        lua_pop(L, 1);
+    }
+
+    float rx = 0.0f, ry = 0.0f;
+    bool hovered = false;
+    bool clicked = false;
+    if (bridge->canvas) {
+        const std::string key = next_widget_id_label(id);
+        clicked = bridge->canvas(bridge->user, key.c_str(), width, height,
+                                 cmds.empty() ? nullptr : cmds.data(), cmds.size(),
+                                 &rx, &ry, &hovered);
+    }
+    lua_pushboolean(L, clicked ? 1 : 0);
+    lua_pushnumber(L, rx);
+    lua_pushnumber(L, ry);
+    lua_pushboolean(L, hovered ? 1 : 0);
+    return 4;
+}
+
+int lua_ui_pixel_image(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
+    const int width = static_cast<int>(luaL_checkinteger(L, 2));
+    const int height = static_cast<int>(luaL_checkinteger(L, 3));
+    luaL_checktype(L, 4, LUA_TTABLE);
+    if (width < 1 || width > 64 || height < 1 || height > 64) {
+        return luaL_error(L, "ui.pixel_image expects width and height between 1 and 64");
+    }
+    const float scale = lua_isnumber(L, 5) ? static_cast<float>(lua_tonumber(L, 5)) : 0.0f;
+    const size_t total = static_cast<size_t>(width) * static_cast<size_t>(height);
+    std::vector<uint32_t> pixels(total, 0u);
+    for (size_t i = 0; i < total; ++i) {
+        lua_rawgeti(L, 4, static_cast<lua_Integer>(i + 1));
+        if (!lua_isnil(L, -1)) {
+            pixels[i] = parse_lua_ui_color(L, -1);
+        }
+        lua_pop(L, 1);
+    }
+    if (bridge->pixel_image) {
+        bridge->pixel_image(bridge->user, label, width, height, pixels.data(), scale);
+    }
+    return 0;
+}
+
 int lua_ui_spacer(lua_State* L) {
     const UiDrawBridge* bridge = require_active_ui_bridge(L);
     const float height = lua_isnumber(L, 1) ? std::clamp(static_cast<float>(lua_tonumber(L, 1)), 0.0f, 128.0f) : 6.0f;
@@ -1967,6 +2627,23 @@ void push_scoped_ui_table(lua_State* L) {
     lua_pushcfunction(L, &lua_ui_stepper);       lua_setfield(L, -2, "stepper");
     lua_pushcfunction(L, &lua_ui_tabs);          lua_setfield(L, -2, "tabs");
     lua_pushcfunction(L, &lua_ui_combo);         lua_setfield(L, -2, "combo");
+    lua_pushcfunction(L, &lua_ui_selectable);    lua_setfield(L, -2, "selectable");
+    lua_pushcfunction(L, &lua_ui_listbox);       lua_setfield(L, -2, "listbox");
+    lua_pushcfunction(L, &lua_ui_multi_select);  lua_setfield(L, -2, "multi_select");
+    lua_pushcfunction(L, &lua_ui_segmented);     lua_setfield(L, -2, "segmented");
+    lua_pushcfunction(L, &lua_ui_drag_number);   lua_setfield(L, -2, "drag_number");
+    lua_pushcfunction(L, &lua_ui_input_text);    lua_setfield(L, -2, "input_text");
+    lua_pushcfunction(L, &lua_ui_keybind);       lua_setfield(L, -2, "keybind");
+    lua_pushcfunction(L, &lua_ui_table);         lua_setfield(L, -2, "table");
+    lua_pushcfunction(L, &lua_ui_begin_card);    lua_setfield(L, -2, "begin_card");
+    lua_pushcfunction(L, &lua_ui_end_card);      lua_setfield(L, -2, "end_card");
+    lua_pushcfunction(L, &lua_ui_begin_columns); lua_setfield(L, -2, "begin_columns");
+    lua_pushcfunction(L, &lua_ui_next_column);   lua_setfield(L, -2, "next_column");
+    lua_pushcfunction(L, &lua_ui_end_columns);   lua_setfield(L, -2, "end_columns");
+    lua_pushcfunction(L, &lua_ui_plot_lines);    lua_setfield(L, -2, "plot_lines");
+    lua_pushcfunction(L, &lua_ui_plot_bars);     lua_setfield(L, -2, "plot_bars");
+    lua_pushcfunction(L, &lua_ui_canvas);        lua_setfield(L, -2, "canvas");
+    lua_pushcfunction(L, &lua_ui_pixel_image);   lua_setfield(L, -2, "pixel_image");
     lua_pushcfunction(L, &lua_ui_presets);       lua_setfield(L, -2, "presets");
     lua_pushcfunction(L, &lua_ui_row);           lua_setfield(L, -2, "row");
     lua_pushcfunction(L, &lua_ui_badge);         lua_setfield(L, -2, "badge");
@@ -4516,6 +5193,14 @@ bool invoke_hud_callback_locked(lua_State* L, std::vector<RegisteredHudCallback>
     lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
     const int status = lua_pcall(L, 1, 0, 0);
     lua_sethook(L, nullptr, 0, 0);
+    while (g_host.active_draw.col_depth > 0) {
+        --g_host.active_draw.col_depth;
+        if (bridge.end_columns) bridge.end_columns(bridge.user);
+    }
+    while (g_host.active_draw.card_depth > 0) {
+        --g_host.active_draw.card_depth;
+        if (bridge.end_card) bridge.end_card(bridge.user);
+    }
     while (g_host.active_draw.scroll_depth > 0) {
         --g_host.active_draw.scroll_depth;
         if (bridge.end_scroll) bridge.end_scroll(bridge.user);
@@ -5853,6 +6538,14 @@ void script_host_render_ui_panels(const UiDrawBridge& bridge) {
         const int status = lua_pcall(L, 1, 0, 0);
         lua_sethook(L, nullptr, 0, 0);
 
+        while (g_host.active_draw.col_depth > 0) {
+            --g_host.active_draw.col_depth;
+            if (bridge.end_columns) bridge.end_columns(bridge.user);
+        }
+        while (g_host.active_draw.card_depth > 0) {
+            --g_host.active_draw.card_depth;
+            if (bridge.end_card) bridge.end_card(bridge.user);
+        }
         while (g_host.active_draw.scroll_depth > 0) {
             --g_host.active_draw.scroll_depth;
             if (bridge.end_scroll) bridge.end_scroll(bridge.user);

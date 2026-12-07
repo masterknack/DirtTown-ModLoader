@@ -33,7 +33,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.12-dev5"
+#define MODLOADER_VERSION "0.8.12-dev6"
 #endif
 
 namespace dt_hook {

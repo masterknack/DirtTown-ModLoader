@@ -297,6 +297,8 @@ local function clear_session()
     placement_x, placement_z = nil, nil
     marker_position, start_position, pending_teleport, undo_position = nil, nil, nil, nil
     session_start_time, session_distance_m, session_last_pos, session_start_credits = nil, 0, nil, nil
+    speed_history, speed_tick_accum = {}, 0
+    heightmap_cache_site, heightmap_cache_pixels, heightmap_cache_range = nil, nil, nil
     teleport_x, teleport_z, waypoint_index = nil, nil, 1
     pending_paint = nil
     target_vehicle_index = 1
@@ -316,7 +318,43 @@ local has_vehicle_teleport = has_teleport and dt.has("vehicle_teleport")
 local has_fly = dt.has("player_fly")
 local fly_noclip = true
 local fly_speed = 18
+local fly_hotkey_key = "fly_toggle_hotkey"
+local fly_hotkey_combo = ""
+local fly_hotkey_handle = nil
+local speed_history = {}
+local speed_tick_accum = 0
+local paint_part_filter = ""
+local heightmap_cache_site = nil
+local heightmap_cache_pixels = nil
+local heightmap_cache_range = nil
 local vehicle_teleport_offsets = {{4, 0}, {0, 4}, {0, -4}, {-4, 0}}
+
+local function set_fly_hotkey(combo)
+    if not (has_fly and dt.has("input_api")) then return false end
+    local handle = nil
+    if type(combo) == "string" and combo ~= "" then
+        handle = dt.input.on_hotkey(combo, function()
+            if dt.input.is_captured() then return end
+            local st = dt.player.fly and dt.player.fly()
+            local next_on = not (st and st.active)
+            local ok, err = dt.player.set_fly(next_on, {noclip = fly_noclip, speed = fly_speed})
+            report(ok and (next_on and (fly_noclip and "No Clip enabled." or "Fly enabled.")
+                or "Fly / No Clip disabled.") or ("Fly rejected: " .. tostring(err)), ok)
+        end, {when = "gameplay"})
+        if not handle then return false end
+    end
+    if fly_hotkey_handle then dt.input.off_hotkey(fly_hotkey_handle) end
+    fly_hotkey_handle = handle
+    fly_hotkey_combo = combo or ""
+    return true
+end
+
+if has_fly and dt.has("input_api") and dt.has("storage") then
+    local saved_fly_hk = dt.storage.get(fly_hotkey_key)
+    if type(saved_fly_hk) == "string" and saved_fly_hk ~= "" then
+        set_fly_hotkey(saved_fly_hk)
+    end
+end
 local teleport_messages = {
     map_edge = "the destination footprint crosses the map edge",
     water = "water at the destination",
@@ -489,6 +527,13 @@ if dt.has("tick_events") then
                 end
             end
             session_last_pos = {x = player.pos.x, y = player.pos.y or 0, z = player.pos.z}
+            speed_tick_accum = speed_tick_accum + 1
+            if speed_tick_accum >= 10 then
+                speed_tick_accum = 0
+                local spd = type(player.speed_kmh) == "number" and player.speed_kmh or 0
+                speed_history[#speed_history + 1] = spd
+                if #speed_history > 40 then table.remove(speed_history, 1) end
+            end
         end
         if has_credits and session_start_credits == nil then
             local bal = dt.economy.balance()
@@ -744,6 +789,100 @@ local function draw_player(ui)
             if fly_active then
                 ui.text("Controls: W/A/S/D move, Space up, Ctrl/C down, Shift 2.5x", "muted")
             end
+            if type(ui.keybind) == "function" and dt.has("input_api") then
+                local next_hk, hk_ch = ui.keybind("Fly hotkey", fly_hotkey_combo)
+                if hk_ch then
+                    local prev_hk = fly_hotkey_combo
+                    local ok = set_fly_hotkey(next_hk)
+                    if ok and dt.has("storage") then
+                        ok = dt.storage.set(fly_hotkey_key, next_hk ~= "" and next_hk or nil) and dt.storage.save()
+                        if not ok then set_fly_hotkey(prev_hk) end
+                    end
+                    report(ok and (next_hk ~= "" and ("Fly hotkey: " .. next_hk) or "Fly hotkey cleared.")
+                        or "Could not bind Fly hotkey.", ok)
+                end
+            end
+        end
+    end
+    if type(ui.canvas) == "function" and map and map.bounds and type(ui.section) == "function"
+        and ui.section("Site radar & terrain map", false) then
+        local b = map.bounds
+        local span_x = math.max(1, b.max_x - b.min_x)
+        local span_z = math.max(1, b.max_z - b.min_z)
+        local cw, ch = 260, 150
+        local function to_px(wx, wz)
+            return 6 + ((wx - b.min_x) / span_x) * (cw - 12),
+                   6 + ((wz - b.min_z) / span_z) * (ch - 12)
+        end
+        local cmds = {
+            {"border", 1, 1, cw - 2, ch - 2, {0.48, 0.54, 0.62, 0.85}, 1.5},
+            {"line", cw * 0.5, 4, cw * 0.5, ch - 4, {0.32, 0.38, 0.46, 0.55}, 1},
+            {"line", 4, ch * 0.5, cw - 4, ch * 0.5, {0.32, 0.38, 0.46, 0.55}, 1},
+        }
+        if dt.has("vehicle_api") then
+            for _, v in ipairs(dt.vehicle.list()) do
+                if v.name ~= "walker" and v.pos then
+                    local vx, vy = to_px(v.pos.x, v.pos.z)
+                    cmds[#cmds + 1] = {"dot", vx, vy, v.active and 4.5 or 3.0,
+                        v.active and {0.22, 0.85, 0.48, 1} or {0.88, 0.66, 0.24, 0.95}}
+                end
+            end
+        end
+        if marker_position then
+            local mx, my = to_px(marker_position.x, marker_position.z)
+            cmds[#cmds + 1] = {"dot", mx, my, 4.0, {0.95, 0.32, 0.32, 1}}
+            cmds[#cmds + 1] = {"text", mx + 5, my - 6, "M", {0.98, 0.85, 0.85, 1}}
+        end
+        local px, py = to_px(player.pos.x, player.pos.z)
+        local hy = player.yaw or 0
+        cmds[#cmds + 1] = {"line", px, py, px + math.sin(hy) * 12, py - math.cos(hy) * 12, {0.35, 0.92, 1.0, 1}, 2}
+        cmds[#cmds + 1] = {"dot", px, py, 4.2, {0.25, 0.78, 1.0, 1}}
+        cmds[#cmds + 1] = {"text", 6, 4, "Click to teleport", {0.82, 0.86, 0.92, 0.9}}
+        local clicked, rx, ry = ui.canvas("site_radar", cw, ch, cmds)
+        ui_tooltip(ui, "Blue=player, Orange=vehicles, Red=marker. Click anywhere on the radar to teleport there.")
+        if clicked and has_teleport and (player.mode == "on_foot" or has_vehicle_teleport)
+            and (not session or session.local_mutations) then
+            local wx = b.min_x + math.max(0, math.min(1, (rx - 6) / (cw - 12))) * span_x
+            local wz = b.min_z + math.max(0, math.min(1, (ry - 6) / (ch - 12))) * span_z
+            queue_teleport({x = wx, z = wz})
+        end
+        if type(ui.pixel_image) == "function" and dt.has("world_api") and type(dt.world.height_at) == "function" then
+            if heightmap_cache_site ~= map.id then
+                if ui.small_button("Generate terrain heightmap") then
+                    local grid_n = 24
+                    local hs, lo, hi = {}, math.huge, -math.huge
+                    for gz = 0, grid_n - 1 do
+                        for gx = 0, grid_n - 1 do
+                            local wx = b.min_x + (gx + 0.5) / grid_n * span_x
+                            local wz = b.min_z + (gz + 0.5) / grid_n * span_z
+                            local h = dt.world.height_at(wx, wz) or 0
+                            hs[#hs + 1] = h
+                            if h < lo then lo = h end
+                            if h > hi then hi = h end
+                        end
+                    end
+                    local span_h = math.max(0.5, hi - lo)
+                    local pix = {}
+                    for i, h in ipairs(hs) do
+                        local t = (h - lo) / span_h
+                        if t < 0.45 then
+                            local u = t / 0.45
+                            pix[i] = {0.16 + 0.24 * u, 0.36 + 0.28 * u, 0.20 + 0.08 * u, 1}
+                        elseif t < 0.82 then
+                            local u = (t - 0.45) / 0.37
+                            pix[i] = {0.40 + 0.32 * u, 0.64 - 0.08 * u, 0.28 + 0.14 * u, 1}
+                        else
+                            local u = (t - 0.82) / 0.18
+                            pix[i] = {0.72 + 0.24 * u, 0.56 + 0.38 * u, 0.42 + 0.52 * u, 1}
+                        end
+                    end
+                    heightmap_cache_site = map.id
+                    heightmap_cache_pixels = pix
+                    heightmap_cache_range = string.format("Elevation %.0f..%.0f m", lo, hi)
+                end
+            elseif heightmap_cache_pixels then
+                ui.pixel_image(heightmap_cache_range, 24, 24, heightmap_cache_pixels, 6)
+            end
         end
     end
     if dt.has("map_api") then
@@ -815,32 +954,46 @@ local function draw_player(ui)
                         end
                         ui_tooltip(ui, "Relocates the selected vehicle to a clear spot near you.")
                     end
-                    if type(ui.section) == "function" and type(ui.begin_scroll) == "function"
+                    if type(ui.section) == "function"
                         and ui.section(string.format("Vehicle roster (%d)", #targets), false) then
-                        if ui.begin_scroll("trainer_roster", math.min(180, #targets * 30 + 16)) then
-                            for idx, v in ipairs(targets) do
+                        if type(ui.table) == "function" then
+                            local rows = {}
+                            for _, v in ipairs(targets) do
                                 local dx = (v.pos and v.pos.x or 0) - player.pos.x
                                 local dz = (v.pos and v.pos.z or 0) - player.pos.z
                                 local dist = math.sqrt(dx * dx + dz * dz)
-                                ui_row(ui, string.format("#%d %s", idx, v.name), string.format("%.0f m", dist))
-                                local go = (type(ui.small_button) == "function" and ui.small_button("Go##r" .. v.id))
-                                    or ui.button("Go##r" .. v.id)
-                                if go then
-                                    target_vehicle_index = idx
-                                    queue_teleport({vehicle = v.id, attempt = 1})
-                                end
-                                if has_vehicle_teleport and player.mode == "on_foot" then
-                                    ui.same_line()
-                                    local bring = (type(ui.small_button) == "function" and ui.small_button("Bring##r" .. v.id))
-                                        or ui.button("Bring##r" .. v.id)
-                                    if bring then
+                                rows[#rows + 1] = {
+                                    v.name,
+                                    string.format("%.0f m", dist),
+                                    string.format("%.0f km/h", v.speed_kmh or 0),
+                                }
+                            end
+                            local clicked_row = ui.table({"Machine", "Dist", "Speed"}, rows, {
+                                height = math.min(165, #targets * 24 + 12),
+                                widths = {2.2, 1.0, 1.1},
+                                selected = target_vehicle_index,
+                                id = "trainer_roster_tbl",
+                            })
+                            if clicked_row and targets[clicked_row] then
+                                target_vehicle_index = clicked_row
+                            end
+                        elseif type(ui.begin_scroll) == "function" then
+                            if ui.begin_scroll("trainer_roster", math.min(180, #targets * 30 + 16)) then
+                                for idx, v in ipairs(targets) do
+                                    local dx = (v.pos and v.pos.x or 0) - player.pos.x
+                                    local dz = (v.pos and v.pos.z or 0) - player.pos.z
+                                    local dist = math.sqrt(dx * dx + dz * dz)
+                                    ui_row(ui, string.format("#%d %s", idx, v.name), string.format("%.0f m", dist))
+                                    local go = (type(ui.small_button) == "function" and ui.small_button("Go##r" .. v.id))
+                                        or ui.button("Go##r" .. v.id)
+                                    if go then
                                         target_vehicle_index = idx
-                                        queue_teleport({bring_vehicle = v.id, attempt = 1})
+                                        queue_teleport({vehicle = v.id, attempt = 1})
                                     end
                                 end
                             end
+                            ui.end_scroll()
                         end
-                        ui.end_scroll()
                     end
                 end
             end
@@ -874,6 +1027,11 @@ local function draw_credits(ui)
                 econ.recovery_paid > 0 and "warn" or "muted")
             ui_row(ui, "Net change", string.format("%+.2f", econ.net_change),
                 econ.net_change >= 0 and "ok" or "warn")
+            if type(ui.plot_bars) == "function" then
+                ui.plot_bars("Balance / Start / Sales / Recovery",
+                    {econ.balance, econ.starting_balance, econ.total_sales, econ.recovery_paid},
+                    {min = 0, height = 52, color = "info"})
+            end
         end
     end
     ui.text("Credit changes can persist in your save.", "muted")
@@ -944,15 +1102,37 @@ local function draw_weather(ui)
     if not (dt.has("weather_control") and weather and local_player()) then
         ui.text("Weather controls require a supported local game.", "muted")
     else
-        for i, preset in ipairs(weather_presets) do
-            if i > 1 then ui.same_line() end
-            if ui.button(preset.label) then
+        if type(ui.segmented) == "function" then
+            local preset_names = {}
+            local active_p = 1
+            for i, preset in ipairs(weather_presets) do
+                preset_names[i] = preset.label
+                if precipitation and precipitation.rain_mm_h == preset.options.rain_mm_h
+                    and precipitation.snow_m_h == preset.options.snow_m_h then
+                    active_p = i
+                end
+            end
+            local next_p, p_ch = ui.segmented("Weather preset", preset_names, active_p)
+            if p_ch then
+                local preset = weather_presets[next_p]
                 local ok, reason = apply_weather(preset.options, temperature)
                 if ok then
                     precipitation = preset.options
                     rain_draft, snow_draft = precipitation.rain_mm_h, precipitation.snow_m_h * 1000
                 end
                 report(ok and ("Precipitation requested: " .. preset.label) or tostring(reason), ok)
+            end
+        else
+            for i, preset in ipairs(weather_presets) do
+                if i > 1 then ui.same_line() end
+                if ui.button(preset.label) then
+                    local ok, reason = apply_weather(preset.options, temperature)
+                    if ok then
+                        precipitation = preset.options
+                        rain_draft, snow_draft = precipitation.rain_mm_h, precipitation.snow_m_h * 1000
+                    end
+                    report(ok and ("Precipitation requested: " .. preset.label) or tostring(reason), ok)
+                end
             end
         end
         rain_draft = ui.slider("Rain intensity (mm/h)", rain_draft or weather.rain_mm_h, 0, 200, 1)
@@ -996,7 +1176,11 @@ local function draw_setup(ui)
         ui.text("Open a supported local game to edit a setup.", "muted")
         return
     end
-    setup_index = ui_combo(ui, "Model", setup_labels, setup_index, "Previous model", "Next model")
+    if type(ui.listbox) == "function" then
+        setup_index = ui.listbox("Model", setup_labels, setup_index, 130)
+    else
+        setup_index = ui_combo(ui, "Model", setup_labels, setup_index, "Previous model", "Next model")
+    end
     local setup = setups[setup_index]
     ui.text("100% leaves the current configuration unchanged.", "muted")
     for _, field in ipairs(setup.fields) do
@@ -1082,6 +1266,12 @@ local function draw_vehicle(ui)
     end
     ui.text(string.format("%s  |  %.1f km/h", vehicle.name, vehicle.speed_kmh))
     if vehicle.rpm then ui.text(string.format("Engine: %.0f RPM", vehicle.rpm)) end
+    if type(ui.plot_lines) == "function" and #speed_history >= 2 then
+        ui.plot_lines("Speed history", speed_history, {
+            min = 0, height = 50, color = "ok",
+            overlay = string.format("%.1f km/h", vehicle.speed_kmh or 0),
+        })
+    end
     local has_live_top_speed = dt.has("vehicle_top_speed") and vehicle.top_speed
         and vehicle.stock_top_speed and vehicle.stock_top_speed > 0
     if type(ui.badge) == "function" then
@@ -1373,15 +1563,25 @@ local function draw_delivery(ui)
         ui.text("No vehicle classes are available on this build.", "muted")
         return
     end
-    local page_count = math.ceil(#delivery_classes / 3)
-    if ui.button("Previous vehicles") then delivery_page = (delivery_page - 2) % page_count + 1 end
-    ui.same_line()
-    if ui.button("Next vehicles") then delivery_page = delivery_page % page_count + 1 end
-    local first = (delivery_page - 1) * 3 + 1
-    for i = first, math.min(first + 2, #delivery_classes) do
-        local class = delivery_classes[i]
-        if i > first then ui.same_line() end
-        if ui.button(class.label, i == delivery_class) then delivery_class = i end
+    if type(ui.listbox) == "function" then
+        local list_items = {}
+        for i, c in ipairs(delivery_classes) do
+            local tag = c.delivery ~= false and (c.placement ~= false and "Deliver / Place" or "Deliver")
+                or "Place only"
+            list_items[i] = {label = c.label, right = tag}
+        end
+        delivery_class = ui.listbox("Vehicle catalogue", list_items, delivery_class, 150)
+    else
+        local page_count = math.ceil(#delivery_classes / 3)
+        if ui.button("Previous vehicles") then delivery_page = (delivery_page - 2) % page_count + 1 end
+        ui.same_line()
+        if ui.button("Next vehicles") then delivery_page = delivery_page % page_count + 1 end
+        local first = (delivery_page - 1) * 3 + 1
+        for i = first, math.min(first + 2, #delivery_classes) do
+            local class = delivery_classes[i]
+            if i > first then ui.same_line() end
+            if ui.button(class.label, i == delivery_class) then delivery_class = i end
+        end
     end
     local class = delivery_classes[delivery_class]
     ui.text("Selected: " .. class.label)
@@ -1399,11 +1599,17 @@ local function draw_delivery(ui)
         if bounds then
             placement_x = placement_x or player.pos.x
             placement_z = placement_z or player.pos.z
-            placement_x = ui.slider("Spawn X (m)", placement_x, bounds.min_x, bounds.max_x, 1)
-            placement_z = ui.slider("Spawn Z (m)", placement_z, bounds.min_z, bounds.max_z, 1)
+            if type(ui.drag_number) == "function" then
+                placement_x = ui.drag_number("Spawn X", placement_x, 1, bounds.min_x, bounds.max_x, "m")
+                placement_z = ui.drag_number("Spawn Z", placement_z, 1, bounds.min_z, bounds.max_z, "m")
+            else
+                placement_x = ui.slider("Spawn X (m)", placement_x, bounds.min_x, bounds.max_x, 1)
+                placement_z = ui.slider("Spawn Z (m)", placement_z, bounds.min_z, bounds.max_z, 1)
+            end
             if ui.button("Use player position") then
                 placement_x, placement_z = player.pos.x, player.pos.z
             end
+            ui.same_line()
             if ui.button("Spawn at X / Z") then
                 queue_delivery("spawn", dt.vehicle.spawn(class.id, {x = placement_x, z = placement_z}))
             end
@@ -1540,14 +1746,27 @@ local function draw_hud(ui)
         report(ok and "Trainer HUD overrides released." or "Some Trainer HUD overrides could not be released.", ok)
     end
     ui.text("Hide rules apply only to the listed native elements.", "muted")
-    local scrolled = type(ui.begin_scroll) == "function" and #slots > 5
-    if scrolled then ui.begin_scroll("hud_slots", 180) end
-    for _, slot in ipairs(slots) do
-        local label = hud_names[slot] or slot
-        local hide, changed = ui_toggle(ui, "Hide " .. label, hidden[slot] == true)
-        if changed then set_hud_hidden(slot, hide) end
+    if type(ui.multi_select) == "function" and #slots > 0 then
+        local hud_items = {}
+        local hud_map = {}
+        for i, slot in ipairs(slots) do
+            hud_items[i] = {key = slot, label = hud_names[slot] or slot, right = hidden[slot] and "Hidden" or "Visible"}
+            hud_map[slot] = hidden[slot] == true
+        end
+        local changed_slot, any_ch = ui.multi_select("Hidden native HUD elements", hud_items, hud_map, 175)
+        if any_ch and changed_slot then
+            set_hud_hidden(changed_slot, hud_map[changed_slot] == true)
+        end
+    else
+        local scrolled = type(ui.begin_scroll) == "function" and #slots > 5
+        if scrolled then ui.begin_scroll("hud_slots", 180) end
+        for _, slot in ipairs(slots) do
+            local label = hud_names[slot] or slot
+            local hide, changed = ui_toggle(ui, "Hide " .. label, hidden[slot] == true)
+            if changed then set_hud_hidden(slot, hide) end
+        end
+        if scrolled then ui.end_scroll() end
     end
-    if scrolled then ui.end_scroll() end
 end
 
 local function save_bandvagn_color(part, color)
@@ -1593,8 +1812,34 @@ local function draw_paint(ui)
     local entry = paint_models[paint_model_index]
 
     local part_labels = {}
-    for i, p in ipairs(entry.parts) do part_labels[i] = p:gsub("_", " ") end
-    paint_part_index = ui_combo(ui, "Part", part_labels, paint_part_index, "Previous part", "Next part")
+    local filtered_indices = {}
+    if type(ui.input_text) == "function" and #entry.parts > 6 then
+        paint_part_filter = ui.input_text("Filter parts", paint_part_filter, 32)
+    end
+    local needle = paint_part_filter:lower()
+    for i, p in ipairs(entry.parts) do
+        local pretty = p:gsub("_", " ")
+        if needle == "" or pretty:lower():find(needle, 1, true) then
+            part_labels[#part_labels + 1] = pretty
+            filtered_indices[#filtered_indices + 1] = i
+        end
+    end
+    if #filtered_indices == 0 then
+        ui.text("No parts match filter.", "muted")
+        filtered_indices[1] = paint_part_index
+        part_labels[1] = entry.parts[paint_part_index]:gsub("_", " ")
+    end
+    local sel_in_filtered = 1
+    for fi, orig_i in ipairs(filtered_indices) do
+        if orig_i == paint_part_index then sel_in_filtered = fi; break end
+    end
+    if type(ui.listbox) == "function" and #part_labels > 1 then
+        local next_fi = ui.listbox("Part", part_labels, sel_in_filtered, math.min(132, #part_labels * 26 + 10))
+        paint_part_index = filtered_indices[next_fi] or paint_part_index
+    else
+        local next_fi = ui_combo(ui, "Part", part_labels, sel_in_filtered, "Previous part", "Next part")
+        paint_part_index = filtered_indices[next_fi] or paint_part_index
+    end
     local part = entry.parts[paint_part_index]
     if entry.restart then
         ui_badge(ui, "RESTART", "restart")

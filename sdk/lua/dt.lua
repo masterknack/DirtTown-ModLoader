@@ -168,13 +168,158 @@ function dt_ui_draw.stepper(label, value, min, max, step, unit) end
 ---@return boolean changed
 function dt_ui_draw.tabs(items, active_index, per_row) end
 
----Draw a compact selector (`<`, expandable dropdown list, `>`) for 1..64 options.
+---Draw a compact selector (`<`, expandable scrollable dropdown list, `>`) for 1..64 options.
 ---@param label string
 ---@param items string[] 1..64 option labels
 ---@param selected_index? integer 1-based selected index (default 1)
+---@param max_height? number Optional max dropdown scroll height in pixels (default 168)
 ---@return integer selected_index
 ---@return boolean changed
-function dt_ui_draw.combo(label, items, selected_index) end
+function dt_ui_draw.combo(label, items, selected_index, max_height) end
+
+---Draw a full-width clickable list row with paper-ink hover/selection styling and optional right-aligned text.
+---@param label string
+---@param selected? boolean
+---@param right_text? string
+---@param right_color? DtUiColor
+---@return boolean clicked
+function dt_ui_draw.selectable(label, selected, right_text, right_color) end
+
+---@alias DtUiListItem string|{ label: string, right?: string, color?: DtUiColor }
+
+---Draw a scrollable single-selection ListBox (0..256 items).
+---@param label? string Optional header label (displays selected / count)
+---@param items DtUiListItem[]
+---@param selected_index? integer 1-based selected index
+---@param height? number Scroll container height in pixels (default 140, clamped 44..480)
+---@return integer selected_index
+---@return boolean changed
+function dt_ui_draw.listbox(label, items, selected_index, height) end
+
+---@alias DtUiMultiItem string|{ key?: string, label: string, right?: string }
+
+---Draw a scrollable multi-selection ListBox. Toggles boolean entries in `selected_map` in place.
+---@param label? string Optional header label (displays checked / total)
+---@param items DtUiMultiItem[]
+---@param selected_map table<string|integer, boolean>
+---@param height? number Scroll container height in pixels (default 140, clamped 44..480)
+---@return string|integer|nil changed_key
+---@return boolean changed
+function dt_ui_draw.multi_select(label, items, selected_map, height) end
+
+---Draw a compact single-row segmented control bar for 1..8 options.
+---@param label? string Optional caption above the segmented bar
+---@param items string[]
+---@param selected_index? integer 1-based selected index (default 1)
+---@return integer selected_index
+---@return boolean changed
+function dt_ui_draw.segmented(label, items, selected_index) end
+
+---Draw a compact single-line mouse-draggable numeric field (drag horizontally; Shift = 0.25x, Ctrl = 4x; click `<`/`>` to step).
+---@param label string
+---@param value number
+---@param speed? number Step size per drag unit / click (default 1)
+---@param min_val? number Minimum value
+---@param max_val? number Maximum value
+---@param unit? string Optional unit suffix
+---@return number value
+---@return boolean changed
+function dt_ui_draw.drag_number(label, value, speed, min_val, max_val, unit) end
+
+---Draw an interactive single-line text input box (click to focus, Enter submits, Esc cancels, Backspace deletes).
+---@param label string
+---@param value string
+---@param max_len? integer Maximum string length (1..256, default 64)
+---@return string value
+---@return boolean changed
+---@return boolean submitted
+function dt_ui_draw.input_text(label, value, max_len) end
+
+---Draw an interactive keybind capture button (click, then press any key + Ctrl/Alt/Shift; Esc/Backspace clears).
+---@param label string
+---@param combo string Current hotkey string (e.g. "Ctrl+Shift+U" or "")
+---@return string combo
+---@return boolean changed
+function dt_ui_draw.keybind(label, combo) end
+
+---@class DtUiTableOptions
+---@field height? number Optional scrollable body height in pixels
+---@field widths? number[] Optional relative column weights
+---@field selected? integer Optional 1-based highlighted row index
+---@field id? string Optional stable scroll ID
+
+---Draw a native multi-column data table with alternating row shading and optional scrollable body.
+---Returns the 1-based clicked row index or nil.
+---@param headers string[] 1..8 column headers
+---@param rows (string|number)[][] 0..256 rows
+---@param opts? DtUiTableOptions
+---@return integer|nil clicked_row
+function dt_ui_draw.table(headers, rows, opts) end
+
+---Begin a styled visual grouping card header with colored left accent stripe. Always pair with `ui.end_card()`.
+---@param title string
+---@param subtitle? string
+---@param kind? "info"|"ok"|"warn"|"error"|"neutral"
+function dt_ui_draw.begin_card(title, subtitle, kind) end
+
+---End the innermost visual card opened by `ui.begin_card`.
+function dt_ui_draw.end_card() end
+
+---Begin a multi-column layout (1..4 equal-width columns). Advance with `ui.next_column()` and close with `ui.end_columns()`.
+---@param count integer Number of columns (1..4)
+function dt_ui_draw.begin_columns(count) end
+
+---Advance cursor to the next column inside a `ui.begin_columns` region.
+function dt_ui_draw.next_column() end
+
+---End the innermost `ui.begin_columns` region and restore full panel width below the tallest column.
+function dt_ui_draw.end_columns() end
+
+---@class DtUiPlotOptions
+---@field min? number Manual Y-axis minimum (auto-scaled when omitted)
+---@field max? number Manual Y-axis maximum (auto-scaled when omitted)
+---@field height? number Plot height in pixels (default 68, clamped 28..300)
+---@field color? DtUiColor Series color
+---@field overlay? string Optional caption drawn inside top-left of the plot
+
+---Draw a dynamic real-time line chart with interactive hover crosshair readout.
+---@param label? string
+---@param values number[] Up to 256 numeric samples
+---@param opts? DtUiPlotOptions
+function dt_ui_draw.plot_lines(label, values, opts) end
+
+---Draw a dynamic vertical bar chart / histogram with interactive hover highlight.
+---@param label? string
+---@param values number[] Up to 256 numeric samples
+---@param opts? DtUiPlotOptions
+function dt_ui_draw.plot_bars(label, values, opts) end
+
+---@alias DtUiCanvasCmd
+---| { [1]: "rect", [2]: number, [3]: number, [4]: number, [5]: number, [6]: DtUiColor, [7]?: number }
+---| { [1]: "border", [2]: number, [3]: number, [4]: number, [5]: number, [6]: DtUiColor, [7]?: number }
+---| { [1]: "line", [2]: number, [3]: number, [4]: number, [5]: number, [6]: DtUiColor, [7]?: number }
+---| { [1]: "dot", [2]: number, [3]: number, [4]: number, [5]: DtUiColor }
+---| { [1]: "text", [2]: number, [3]: number, [4]: string, [5]?: DtUiColor }
+
+---Draw an interactive 2D vector canvas (radar, minimap, gauge, custom overlay) with up to 256 draw commands.
+---Returns click state, mouse coordinates relative to canvas top-left, and hover state.
+---@param id string
+---@param width number
+---@param height number
+---@param commands DtUiCanvasCmd[]
+---@return boolean clicked
+---@return number rel_x
+---@return number rel_y
+---@return boolean hovered
+function dt_ui_draw.canvas(id, width, height, commands) end
+
+---Draw a dynamic procedural pixel image / heatmap / heightmap preview (1..64 x 1..64 grid of colors).
+---@param label? string
+---@param width integer 1..64
+---@param height integer 1..64
+---@param pixels (DtUiColor|nil)[] Row-major `width * height` color entries (nil = transparent)
+---@param scale? number Optional pixel size in screen pixels (auto-fits panel width when omitted)
+function dt_ui_draw.pixel_image(label, width, height, pixels, scale) end
 
 ---Draw a row of compact preset buttons. Returns the selected value (or 1-based index for string entries) and whether it changed.
 ---@param label? string Optional caption above the preset row

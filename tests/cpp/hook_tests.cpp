@@ -1860,6 +1860,19 @@ int main() {
             int colored_progress = 0;
             int slider_tracks = 0;
             int tooltips = 0;
+            int selectables = 0;
+            int segmenteds = 0;
+            int drags = 0;
+            int inputs = 0;
+            int keybinds = 0;
+            int tables = 0;
+            int cards_begin = 0;
+            int cards_end = 0;
+            int cols_begin = 0;
+            int cols_end = 0;
+            int plots = 0;
+            int canvases = 0;
+            int pixel_images = 0;
             bool hover_on = true;
             bool drag_first_slider = true;
             std::string click_prefix;
@@ -1895,6 +1908,58 @@ int main() {
         rich_bridge.end_scroll = [](void* u) { ++static_cast<RichUiState*>(u)->scroll_ends; };
         rich_bridge.is_hovered = [](void* u) { return static_cast<RichUiState*>(u)->hover_on; };
         rich_bridge.tooltip = [](void* u, const char* txt) { if (txt && *txt) ++static_cast<RichUiState*>(u)->tooltips; };
+        rich_bridge.selectable = [](void* u, const char* lbl, bool, const char*, uint32_t) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->selectables;
+            return !s->click_prefix.empty() && lbl && std::strncmp(lbl, s->click_prefix.c_str(), s->click_prefix.size()) == 0;
+        };
+        rich_bridge.segmented = [](void* u, const char* const*, int count, int sel) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->segmenteds;
+            return (s->segmenteds == 1 && count > 1) ? ((sel + 1) % count) : -1;
+        };
+        rich_bridge.drag_number = [](void* u, const char*, const char*, double* val, double, double, double, const char*) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->drags;
+            if (s->drags == 1 && val) { *val = 42.0; return true; }
+            return false;
+        };
+        rich_bridge.input_text = [](void* u, const char*, const char*, std::string& txt, size_t) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->inputs;
+            if (s->inputs == 1) { txt = "cab"; return 3; }
+            return 0;
+        };
+        rich_bridge.keybind = [](void* u, const char*, const char*, std::string& combo) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->keybinds;
+            if (s->keybinds == 1) { combo = "Alt+F"; return true; }
+            return false;
+        };
+        rich_bridge.table = [](void* u, const char*, const char* const*, int, const float*, const char* const*, int rows, int, float) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->tables;
+            return (s->tables == 1 && rows >= 2) ? 2 : 0;
+        };
+        rich_bridge.begin_card = [](void* u, const char*, const char*, int) { ++static_cast<RichUiState*>(u)->cards_begin; };
+        rich_bridge.end_card = [](void* u) { ++static_cast<RichUiState*>(u)->cards_end; };
+        rich_bridge.begin_columns = [](void* u, int) { ++static_cast<RichUiState*>(u)->cols_begin; };
+        rich_bridge.next_column = [](void*) {};
+        rich_bridge.end_columns = [](void* u) { ++static_cast<RichUiState*>(u)->cols_end; };
+        rich_bridge.plot = [](void* u, const char*, const float*, int, bool, float, float, float, uint32_t, const char*) {
+            ++static_cast<RichUiState*>(u)->plots;
+        };
+        rich_bridge.canvas = [](void* u, const char*, float, float, const UiCanvasCmd*, size_t, float* rx, float* ry, bool* hov) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->canvases;
+            if (rx) *rx = 50.0f;
+            if (ry) *ry = 25.0f;
+            if (hov) *hov = true;
+            return s->canvases == 1;
+        };
+        rich_bridge.pixel_image = [](void* u, const char*, int, int, const uint32_t*, float) {
+            ++static_cast<RichUiState*>(u)->pixel_images;
+        };
         rich_bridge.separator = [](void*) {};
         rich_bridge.same_line = [](void*, float) {};
         rich_bridge.spacer = [](void*, float) {};
@@ -1903,7 +1968,10 @@ int main() {
             assert(dt.has("in_game_ui") and dt.has("ui_widgets"))
             local tab, combo_idx, spd, int_v, step_v = 1, 1, 100, 2, 10
             local tog, cr, cg, cb = false, 0.2, 0.4, 0.6
+            local lb_idx, seg_idx, drag_v, inp_s, kb_s = 1, 1, 10, "", ""
+            local ms_map = {a = true, b = false}
             local saw_drag, saw_tab, saw_combo, saw_preset, saw_sec = false, false, false, false, false
+            local saw_seg, saw_drag_num, saw_inp, saw_kb, saw_tbl, saw_cvs = false, false, false, false, false, false
             dt.ui.panel("rich_ui", "Rich UI", function(ui)
                 local w, h = dt.ui.screen_size()
                 assert(w == 1920 and h == 1080)
@@ -1929,11 +1997,39 @@ int main() {
                 cr, cg, cb = ui.color_picker("Paint", cr, cg, cb)
                 if ui.begin_scroll("list", 120) then
                     ui.small_button("Item")
-                    -- Intentionally omit ui.end_scroll() on frame 1 to test automatic unwind? No, close cleanly here.
                     ui.end_scroll()
                 end
+                lb_idx = ui.listbox("Vehicles", {{label = "Truck", right = "12 m"}, {label = "Dozer", right = "40 m"}}, lb_idx, 100)
+                ui.multi_select("HUD", {{key = "a", label = "Minimap"}, {key = "b", label = "Balance"}}, ms_map, 80)
+                local nseg, seg_ch = ui.segmented("Weather", {"Dry", "Rain", "Snow"}, seg_idx)
+                if seg_ch then seg_idx = nseg; saw_seg = true end
+                local nd, d_ch = ui.drag_number("X", drag_v, 1, 0, 100, "m")
+                if d_ch and nd == 42 then drag_v = nd; saw_drag_num = true end
+                local ni, i_ch, i_sub = ui.input_text("Filter", inp_s, 32)
+                if i_ch and i_sub and ni == "cab" then inp_s = ni; saw_inp = true end
+                local nkb, kb_ch = ui.keybind("Fly", kb_s)
+                if kb_ch and nkb == "Alt+F" then kb_s = nkb; saw_kb = true end
+                local trow = ui.table({"Name", "Dist"}, {{"Truck", "12 m"}, {"Dozer", "40 m"}}, {height = 80, selected = 1})
+                if trow == 2 then saw_tbl = true end
+                ui.begin_card("Telemetry", "Live", "ok")
+                ui.begin_columns(2)
+                ui.plot_lines("Speed", {0, 12, 24, 18}, {min = 0, height = 48, color = "ok"})
+                ui.next_column()
+                ui.plot_bars("Econ", {500, 400, 150, 50}, {min = 0, height = 48, color = "info"})
+                ui.end_columns()
+                local c_click, cx, cy, c_hov = ui.canvas("radar", 120, 80, {
+                    {"border", 0, 0, 120, 80, "info", 1},
+                    {"line", 10, 10, 60, 40, "ok", 2},
+                    {"dot", 60, 40, 4, "warn"},
+                    {"text", 4, 4, "N"},
+                })
+                if c_click and c_hov and cx == 50 and cy == 25 then saw_cvs = true end
+                ui.pixel_image("Heightmap", 2, 2, {"ok", "info", "warn", "error"}, 8)
+                ui.end_card()
             end, { open = true, show_in = "all" })
             dt.ui.panel("scroll_err", "ScrollErr", function(ui)
+                ui.begin_card("ErrCard", nil, "error")
+                ui.begin_columns(2)
                 if ui.begin_scroll("leak", 80) then
                     error("boom inside scroll")
                 end
@@ -1944,6 +2040,12 @@ int main() {
                 assert(saw_combo and combo_idx == 2)
                 assert(saw_preset)
                 assert(saw_sec)
+                assert(saw_seg and seg_idx == 2)
+                assert(saw_drag_num and drag_v == 42)
+                assert(saw_inp and inp_s == "cab")
+                assert(saw_kb and kb_s == "Alt+F")
+                assert(saw_tbl)
+                assert(saw_cvs)
             end)
         )LUA";
         if (!script_host_load_source(L"rich-ui-test", L"RichUiTest", L"RichUiTest/scripts/init.lua", rich_lua, lua_err)) return 204;
@@ -1970,7 +2072,13 @@ int main() {
         script_host_render_ui_panels(rich_bridge);
 
         if (rich.rows < 5 || rich.badges < 5 || rich.banners < 5 || rich.swatches < 10 ||
-            rich.colored_progress < 5 || rich.tooltips < 5 || rich.scroll_begins != rich.scroll_ends || rich.scroll_begins < 6) {
+            rich.colored_progress < 5 || rich.tooltips < 5 ||
+            rich.selectables < 20 || rich.segmenteds < 5 || rich.drags < 5 ||
+            rich.inputs < 5 || rich.keybinds < 5 || rich.tables < 5 ||
+            rich.cards_begin != rich.cards_end || rich.cards_begin < 6 ||
+            rich.cols_begin != rich.cols_end || rich.cols_begin < 6 ||
+            rich.plots < 10 || rich.canvases < 5 || rich.pixel_images < 5 ||
+            rich.scroll_begins != rich.scroll_ends || rich.scroll_begins < 16) {
             return 205;
         }
         const std::string check_lua = R"LUA(
