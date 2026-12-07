@@ -562,7 +562,7 @@ int main() {
     } mock_ui;
     UiDrawBridge mock_bridge{};
     mock_bridge.user = &mock_ui;
-    mock_bridge.begin_panel = [](void* u, const char*, const char* title, float, float, float, bool, uint8_t, bool*) -> bool {
+    mock_bridge.begin_panel = [](void* u, const char*, const char* title, float, float, float, bool, bool, uint8_t, bool*) -> bool {
         auto* s = static_cast<MockUiState*>(u); ++s->begins; s->last_title = title; return true;
     };
     mock_bridge.end_panel = [](void* u) { ++static_cast<MockUiState*>(u)->ends; };
@@ -876,7 +876,7 @@ int main() {
     UiDrawBridge close_bridge = mock_bridge;
     close_bridge.user = &close_state;
     close_bridge.begin_panel = [](void* user, const char* id, const char*,
-                                  float, float, float, bool, uint8_t, bool* open_inout) -> bool {
+                                  float, float, float, bool, bool, uint8_t, bool* open_inout) -> bool {
         auto* st = static_cast<CloseOneBridgeState*>(user);
         if (open_inout && id && st->target_key == id) {
             *open_inout = false;
@@ -996,7 +996,7 @@ int main() {
     UiDrawBridge vis_bridge = mock_bridge;
     vis_bridge.user = &vis_rec;
     vis_bridge.begin_panel = [](void* user, const char* id, const char*,
-                                float, float, float, bool, uint8_t, bool*) -> bool {
+                                float, float, float, bool, bool, uint8_t, bool*) -> bool {
         static_cast<VisiblePanelRecorder*>(user)->rendered.push_back(id ? id : "");
         return true;
     };
@@ -1201,7 +1201,7 @@ int main() {
     UiDrawBridge anchor_bridge = mock_bridge;
     anchor_bridge.user = &anchor_probe;
     anchor_bridge.begin_panel = [](void* u, const char*, const char*, float x, float y,
-                                   float, bool, uint8_t anchor, bool*) -> bool {
+                                   float, bool, bool, uint8_t anchor, bool*) -> bool {
         auto* p = static_cast<AnchorProbe*>(u);
         p->anchor = anchor; p->x = x; p->y = y;
         return true;
@@ -1336,7 +1336,7 @@ int main() {
         anchor_probe.anchor != static_cast<uint8_t>(UiAnchor::BottomRight) ||
         anchor_probe.x != -24 || anchor_probe.y != -12) return 178;
     UiDrawBridge collapsed_bridge = anchor_bridge;
-    collapsed_bridge.begin_panel = [](void*, const char*, const char*, float, float, float, bool, uint8_t, bool*) -> bool {
+    collapsed_bridge.begin_panel = [](void*, const char*, const char*, float, float, float, bool, bool, uint8_t, bool*) -> bool {
         return false;
     };
     if (!script_host_render_hud_replacement(vehicle_slot, collapsed_bridge, 0, 0, 0, 240)) return 179;
@@ -1885,7 +1885,7 @@ int main() {
 
         UiDrawBridge rich_bridge{};
         rich_bridge.user = &rich;
-        rich_bridge.begin_panel = [](void*, const char*, const char*, float, float, float, bool, uint8_t, bool*) { return true; };
+        rich_bridge.begin_panel = [](void*, const char*, const char*, float, float, float, bool, bool, uint8_t, bool*) { return true; };
         rich_bridge.end_panel = [](void*) {};
         rich_bridge.text = [](void*, const char*, uint32_t) {};
         rich_bridge.header = [](void*, const char*) {};
@@ -2180,6 +2180,88 @@ int main() {
         cfg_bridge.text_box = [](void* u, const char*, const char*, std::string&, size_t, float, bool, bool, const char*) { ++(*static_cast<CfgBridgeState*>(u)->b); return 0; };
         script_host_render_mod_config(L"cfg-mod", cfg_bridge);
         if (cfg_sliders != 1 || cfg_combos != 1 || cfg_boxes != 1) return 209;
+    }
+    script_host_shutdown();
+
+    {
+        // Verify site_minimap capability, frameless HUD panels, dt.map.textures(), dt.map.markers(), and ui.map_circle().
+        g_map_api_active.store(true, std::memory_order_release);
+        g_map_circle_textured_active.store(true, std::memory_order_release);
+        MapTexturesSnapshot mts{};
+        mts.site_map = {true, nullptr, 0x11223344ULL, 0.0f, 0.0f, 1.0f, 1.0f, 42ULL};
+        mts.minimap = {true, nullptr, 0x55667788ULL, 0.0f, 0.0f, 1.0f, 1.0f, 43ULL};
+        world_hud_set_test_map_textures(&mts);
+
+        const std::string minimap_lua = R"LUA(
+            assert(dt.has("site_minimap"))
+            local tex = dt.map.textures()
+            assert(tex.site_map.available == true and tex.site_map.captured_frame == 42)
+            assert(tex.minimap.available == true and tex.minimap.captured_frame == 43)
+            assert(tex.textured_circle == true)
+            dt.map.clear_markers()
+            assert(dt.map.set_marker("wp1", { x = 40, z = -60, label = "Dump", color = "warn" }) == true)
+            local ms = dt.map.markers()
+            assert(#ms == 1 and ms[1].label == "Dump" and ms[1].x == 40 and ms[1].z == -60)
+            dt.ui.panel("mm_circle", "Circle", function(ui)
+                local clicked, info = ui.map_circle("mm", {
+                    radius = 84,
+                    zoom_meters = 160,
+                    rotate = true,
+                    heading = 1.5,
+                    center_x = 12,
+                    center_z = -24,
+                    source = "auto",
+                    show_markers = true,
+                    show_vehicles = true,
+                    show_north = true,
+                })
+                assert(clicked == true and info.source == "site_map" and info.hovered == true)
+            end, { hud = true, frameless = true, anchor = "bottom_left", width = 176 })
+        )LUA";
+        if (!script_host_load_source(L"mm-mod", L"CircleMinimapTest", L"CircleMinimapTest/scripts/init.lua", minimap_lua, lua_err)) return 210;
+        struct MapCircleProbe {
+            bool saw_frameless = false;
+            float panel_w = 0.0f;
+            int circle_calls = 0;
+            size_t marker_count = 0;
+            UiMapCircleOpts last_opts{};
+        } mc_probe{};
+        UiDrawBridge mc_bridge{};
+        mc_bridge.user = &mc_probe;
+        mc_bridge.begin_panel = [](void* u, const char*, const char*, float, float, float w, bool hud, bool frameless, uint8_t, bool*) {
+            auto* p = static_cast<MapCircleProbe*>(u);
+            if (hud && frameless) p->saw_frameless = true;
+            p->panel_w = w;
+            return true;
+        };
+        mc_bridge.end_panel = [](void*) {};
+        mc_bridge.map_circle = [](void* u, const char*, const UiMapCircleOpts& opts,
+                                  const MapMarkerEntry*, size_t marker_count,
+                                  const char** source_used_out, float* rx_out, float* ry_out, bool* hov_out) {
+            auto* p = static_cast<MapCircleProbe*>(u);
+            ++p->circle_calls;
+            p->marker_count = marker_count;
+            p->last_opts = opts;
+            if (source_used_out) *source_used_out = "site_map";
+            if (rx_out) *rx_out = 10.0f;
+            if (ry_out) *ry_out = 20.0f;
+            if (hov_out) *hov_out = true;
+            return true;
+        };
+        script_host_render_ui_panels(mc_bridge);
+        if (!mc_probe.saw_frameless || mc_probe.panel_w != 176.0f || mc_probe.circle_calls != 1 ||
+            mc_probe.marker_count != 1 ||
+            mc_probe.last_opts.radius != 84.0f || mc_probe.last_opts.zoom_meters != 160.0f ||
+            !mc_probe.last_opts.rotate_with_heading || !mc_probe.last_opts.has_center ||
+            mc_probe.last_opts.center_x != 12.0f || mc_probe.last_opts.center_z != -24.0f) {
+            return 211;
+        }
+        world_hud_reset_test_state();
+        MapTexturesSnapshot cleared{};
+        world_hud_get_map_textures(cleared);
+        if (cleared.site_map.available || cleared.minimap.available) return 212;
+        g_map_api_active.store(false, std::memory_order_release);
+        g_map_circle_textured_active.store(false, std::memory_order_release);
     }
     script_host_shutdown();
 

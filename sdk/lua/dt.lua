@@ -1,5 +1,5 @@
 ---@meta
---- DirtTown ModLoader SDK 0.8.12 — Lua 5.4 type definitions (LuaLS / EmmyLua).
+--- DirtTown ModLoader SDK 0.8.13-dev1 — Lua 5.4 type definitions (LuaLS / EmmyLua).
 --- Add this folder to your workspace library settings for IDE autocomplete.
 
 ---@class DtModInfo
@@ -71,9 +71,10 @@ function dt_toml_doc:size() end
 ---@field anchor? DtUiAnchor Screen-edge/corner anchor that adapts automatically to resolution ("top_left", "top_center", "top_right", "bottom_left", "bottom_center", "bottom_right")
 ---@field offset_x? number Horizontal pixel offset from `anchor` (defaults to 16px inward for left/right anchors, 0 for center)
 ---@field offset_y? number Vertical pixel offset from `anchor` (defaults to 16px inward for top/bottom anchors)
----@field width? number Panel content width in pixels (180..900, default 320)
+---@field width? number Panel content width in pixels (180..900 default; 80..900 when `hud` and `frameless` are true; default 320)
 ---@field open? boolean Whether the panel starts open (default true)
 ---@field hud? boolean When true, renders as a fixed translucent HUD overlay without a close button
+---@field frameless? boolean When true together with `hud = true`, skips the warm-paper panel frame and title header (for custom HUD shapes like circular minimaps)
 ---@field show_in? DtUiScope Where this panel renders and accepts its hotkey ("gameplay" by default, "menu", "loading", or "all")
 ---@field hotkey? string Optional per-panel toggle shortcut (e.g. "F9", "Ctrl+F9", "Alt+Shift+M"). Reserved: Ctrl+F11, Ctrl+F12.
 ---@field auto_cursor? boolean When true (non-HUD), opening this panel in gameplay automatically unlocks the cursor and closing it (via hotkey or X) locks the cursor back when no other auto_cursor panel remains open.
@@ -391,6 +392,38 @@ function dt_ui_draw.end_tab_view() end
 ---@return number rel_y
 ---@return boolean hovered
 function dt_ui_draw.image(img_or_id, options) end
+
+---@class DtUiMapCircleOpts
+---@field radius? number Circle radius in pixels (36..220, default 92)
+---@field zoom_meters? number Visible map diameter across the circle in meters (25..1200, default 180; alias `zoom`)
+---@field center_x? number World X center override (defaults to active vehicle or local player position)
+---@field center_z? number World Z center override
+---@field player_yaw? number Player arrow clockwise yaw in radians (`atan(dir.x, -dir.z)`)
+---@field heading? number Map rotation clockwise heading in radians when `rotate` is true
+---@field rotate? boolean Rotate the map with `heading` (Heading-Up when true, North-Up when false; alias `rotate_with_heading`)
+---@field opacity? number Overall widget opacity 0.15..1.0 (default 0.94)
+---@field source? "auto"|"site_map"|"minimap"|"radar" Preferred map texture (`"auto"` tries `site_map` then `minimap`, default `"auto"`)
+---@field show_north? boolean Draw rotating North (`N`) pill on the rim (default true)
+---@field show_player? boolean Draw center directional chevron for player/vehicle (default true; alias `show_player_arrow`)
+---@field show_markers? boolean Draw `dt.map.set_marker` waypoints (default true)
+---@field show_vehicles? boolean Draw vehicles from `dt.vehicle.list()` (default true)
+---@field border_color? DtUiColor Outer ring color
+---@field bg_color? DtUiColor Inner fallback disc color
+---@field player_color? DtUiColor Center arrow chevron color
+---@field vehicle_color? DtUiColor Vehicle dot color
+
+---@class DtUiMapCircleInfo
+---@field source "site_map"|"minimap"|"none" Texture used for the circle background (`"none"` = radar grid fallback)
+---@field hovered boolean
+---@field x number Mouse X relative to circle bounds (pixels)
+---@field y number Mouse Y relative to circle bounds (pixels)
+
+---Render a circular topographic minimap widget (`v0.8.13+`). Requires `in_game_ui` + `map_api` (`"site_minimap"`).
+---@param id string Unique widget ID inside this panel
+---@param options? DtUiMapCircleOpts
+---@return boolean clicked
+---@return DtUiMapCircleInfo info
+function dt_ui_draw.map_circle(id, options) end
 
 ---Draw a row of compact preset buttons. Returns the selected value (or 1-based index for string entries) and whether it changed.
 ---@param label? string Optional caption above the preset row
@@ -983,6 +1016,22 @@ function dt_camera.get() end
 ---@field loaded boolean True while the map is loaded in active gameplay; false in unloading/unloaded events
 ---@field bounds? DtMapBounds Active map bounds in world meters when available
 
+---@class DtMapTextureStatus
+---@field available boolean True once this texture has been captured during the current map session
+---@field captured_frame integer Monotonic HUD frame number when this slot was last updated
+
+---@class DtMapTextures
+---@field site_map DtMapTextureStatus ESC site-map topographic texture status
+---@field minimap DtMapTextureStatus Live minimap texture status
+---@field textured_circle boolean True when ImDrawList textured circle primitives resolved cleanly
+
+---@class DtMapMarkerEntry
+---@field id string Marker ID key
+---@field label string Display label
+---@field x number World X in meters
+---@field z number World Z in meters
+---@field color integer Packed RGBA color
+
 ---@class DtMapMarker
 ---@field x number World x in meters
 ---@field z number World z in meters
@@ -1004,6 +1053,14 @@ function dt_map.bounds() end
 ---Return metadata for the active loaded map, or `nil` in menus, loading screens, or unsupported builds.
 ---@return DtMapInfo?
 function dt_map.current() end
+
+---Return capture availability of the native `site_map` and `minimap` textures for `ui.map_circle`.
+---@return DtMapTextures
+function dt_map.textures() end
+
+---Return all active mod markers registered via `dt.map.set_marker`.
+---@return DtMapMarkerEntry[]
+function dt_map.markers() end
 
 ---@param id string 1–64 ASCII letters, digits, or characters in `_.:-`
 ---@param marker DtMapMarker
@@ -1369,7 +1426,7 @@ function dt_paint.set_model_part(model, part, r, g, b, save_in_profile) end
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"mod_config"|"in_game_ui"|"hud_api"|"ui_widgets"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_top_speed"|"vehicle_teleport"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"player_fly"|"economy_api"|"paint_shop_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"mod_config"|"in_game_ui"|"hud_api"|"ui_widgets"|"site_minimap"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_top_speed"|"vehicle_teleport"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"player_fly"|"economy_api"|"paint_shop_api"|string
 ---@return boolean
 function dt.has(capability) end
 

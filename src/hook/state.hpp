@@ -33,7 +33,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.12"
+#define MODLOADER_VERSION "0.8.13-dev1"
 #endif
 
 namespace dt_hook {
@@ -261,6 +261,7 @@ extern std::atomic<bool> g_cursor_hook_active;
 extern std::atomic<bool> g_world_api_active;
 extern std::atomic<bool> g_camera_api_active;
 extern std::atomic<bool> g_map_api_active;
+extern std::atomic<bool> g_map_circle_textured_active;
 extern std::atomic<bool> g_native_hud_api_active;
 extern std::atomic<bool> g_vehicle_api_active;
 extern std::atomic<bool> g_game_features_active;
@@ -522,6 +523,24 @@ void world_hud_set_test_vehicles(const std::vector<VehicleSnapshot>& vehicles);
 void world_hud_set_test_local_context(void* sim);
 void world_hud_set_test_feature_defaults(bool weather_cycle, bool weather_precip,
                                          bool open_edge_water, bool drive_right, bool hide_native_hud);
+struct MapTextureSlotSnapshot {
+    bool available = false;
+    void* tex_data = nullptr;
+    uint64_t tex_id = 0;
+    float uv0_x = 0.0f;
+    float uv0_y = 0.0f;
+    float uv1_x = 1.0f;
+    float uv1_y = 1.0f;
+    unsigned long long captured_frame = 0;
+};
+
+struct MapTexturesSnapshot {
+    MapTextureSlotSnapshot site_map{};
+    MapTextureSlotSnapshot minimap{};
+};
+
+bool world_hud_get_map_textures(MapTexturesSnapshot& out);
+void world_hud_set_test_map_textures(const MapTexturesSnapshot* snap);
 void world_hud_set_test_env(const WorldEnvSnapshot* env_snap);
 void world_hud_reset_test_state();
 

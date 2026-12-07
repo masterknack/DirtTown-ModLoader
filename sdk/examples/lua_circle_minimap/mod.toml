@@ -1,0 +1,14 @@
+[mod]
+id = "circle-minimap"
+name = "Circle Minimap"
+version = "1.0.0"
+author = "MasterKnack"
+description = "Circular site-map HUD minimap overlay with rotation, zoom, player arrow, vehicles, waypoints, and live settings."
+enabled = true
+priority = 0
+
+[compatibility]
+min_loader_version = "0.8.13"
+max_loader_version = "0.9.99"
+required_capabilities = ["in_game_ui", "map_api", "native_hud_api", "site_minimap", "mod_config"]
+tested_game_builds = ["27140130", "27184849"]

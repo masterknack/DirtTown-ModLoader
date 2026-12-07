@@ -4,6 +4,14 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
+### Added
+
+- **Circular Site Map HUD API (`site_minimap`):**
+  - Added native live map texture capture for both the HUD `minimap` (from frame 1, even when hidden via `dt.hud.set_visible("minimap", false)`) and the ESC `site_map` topographic map (hooked on Steam build `27184849` alongside `ImDrawList` primitives `_OnChangedTexture` & `PrimReserve` resolved dynamically from `kImGuiAddImageAobPattern`).
+  - Added `frameless = true` option on HUD `dt.ui.panel(...)` overlays so circular or custom-shaped HUD mods can render with no rectangular warm-paper background or header bar.
+  - Added `ui.map_circle(id, opts)`, `dt.map.textures()`, and `dt.map.markers()` with rotated 48-segment UV circle rendering, automatic `site_map` -> `minimap` -> radar fallback, rotating North (`N`) badge, player chevron, live vehicle dots, and mod waypoints.
+- **New `Circle Minimap` Mod (`sdk/examples/lua_circle_minimap/`):** Standalone player-ready mod replacing the rectangular minimap with a configurable circular site-map HUD overlay (`MODS` & `ESC -> MODS` gear icon settings).
+
 ## [0.8.12] - 2026-12-07
 
 ### Added

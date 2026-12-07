@@ -64,6 +64,8 @@ using SetCursorScreenPosFn = void(*)(const ImVec2*);
 using GetContentRegionAvailFn = uint64_t(*)();
 using ImGuiDummyFn = void(*)(const ImVec2*);
 using AddRectFilledFn = void(*)(void*, const ImVec2*, const ImVec2*, uint32_t, float, int);
+using DrawListOnChangedTextureFn = void(__fastcall*)(void*);
+using DrawListPrimReserveFn = void(__fastcall*)(void*, int, int);
 
 struct NativeUiApi {
     bool resolved = false;
@@ -91,6 +93,8 @@ struct NativeUiApi {
     GetContentRegionAvailFn get_content_region_avail = nullptr;
     ImGuiDummyFn dummy = nullptr;
     AddRectFilledFn add_rect_filled = nullptr;
+    DrawListOnChangedTextureFn draw_list_on_changed_texture = nullptr;
+    DrawListPrimReserveFn draw_list_prim_reserve = nullptr;
 };
 
 MenuButton g_game_menu_button = nullptr;
@@ -1370,6 +1374,7 @@ struct LuaUiRenderContext {
     bool frame_begun = false;
     bool window_begun = false;
     bool is_hud = false;
+    bool is_frameless = false;
     int theme_kind = 0;
     float font_sz = 16.0f;
     float content_w = 280.0f;
@@ -1427,16 +1432,20 @@ MenuButton active_menu_button_fn() {
 }
 
 bool lua_ui_begin_panel(void* user, const char* id, const char* title,
-                        float x, float y, float width, bool hud, uint8_t anchor, bool* open_inout) {
+                        float x, float y, float width, bool hud, bool frameless,
+                        uint8_t anchor, bool* open_inout) {
     auto* ctx = static_cast<LuaUiRenderContext*>(user);
     ctx->frame_begun = false;
     ctx->window_begun = false;
     ctx->is_hud = hud;
+    ctx->is_frameless = (hud && frameless);
     ctx->font_sz = std::max(12.0f, g_ui.get_font_size());
     ctx->theme_kind = g_ui.panel_theme_kind();
     // Always respect the panel's configured width instead of get_content_region_avail(),
     // which expands to the full viewport width when AlwaysAutoResize is active.
-    ctx->content_w = std::clamp(width, 180.0f, 900.0f);
+    ctx->content_w = ctx->is_frameless
+        ? std::clamp(width, 80.0f, 900.0f)
+        : std::clamp(width, 180.0f, 900.0f);
 
     ImVec2 pos{x, y};
     ImVec2 pivot{0.0f, 0.0f};
@@ -1468,6 +1477,17 @@ bool lua_ui_begin_panel(void* user, const char* id, const char* title,
     ctx->window_begun = true;
     if (!g_ui.imgui_begin(win_name.c_str(), nullptr, flags)) {
         return false;
+    }
+
+    if (ctx->is_frameless) {
+        const ImVec2 start_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+        ctx->panel_min_x = start_pos.x;
+        ctx->panel_min_y = start_pos.y;
+        ctx->panel_max_x = start_pos.x + ctx->content_w;
+        ctx->panel_max_y = start_pos.y;
+        ctx->has_last_item = false;
+        ctx->pending_tooltip.clear();
+        return true;
     }
 
     std::memset(ctx->frame_state, 0, sizeof(ctx->frame_state));
@@ -3234,6 +3254,306 @@ bool lua_ui_dynamic_image(void* user, const char* id_key, const char* label,
     return hovered && ctx->mouse_clicked;
 }
 
+struct ImDrawVertRaw {
+    float x;
+    float y;
+    float u;
+    float v;
+    uint32_t col;
+};
+static_assert(sizeof(ImDrawVertRaw) == 20);
+
+uint32_t apply_ui_opacity(uint32_t rgba, float opacity) {
+    const uint32_t orig_a = (rgba >> 24) & 0xFFu;
+    const uint32_t scaled_a = static_cast<uint32_t>(std::clamp(static_cast<float>(orig_a) * opacity, 0.0f, 255.0f));
+    return (rgba & 0x00FFFFFFu) | (scaled_a << 24);
+}
+
+bool draw_textured_circle_fan(void* dl, float cx, float cy, float radius,
+                              float center_x, float center_z, float px_per_meter,
+                              float rot_rad, const MapBoundsSnapshot& bounds,
+                              const MapTextureSlotSnapshot& tex, uint32_t tint_rgba) {
+    if (!dl || !g_ui.draw_list_on_changed_texture || !g_ui.draw_list_prim_reserve) return false;
+    if (!tex.available || (tex.tex_data == nullptr && tex.tex_id == 0)) return false;
+    if (!bounds.valid || bounds.size_x <= 1e-3f || bounds.size_z <= 1e-3f || px_per_meter <= 1e-4f) return false;
+
+    auto* const dl_bytes = static_cast<uint8_t*>(dl);
+    void* prev_tex_data = nullptr;
+    uint64_t prev_tex_id = 0;
+    std::memcpy(&prev_tex_data, dl_bytes + 0x70, sizeof(prev_tex_data));
+    std::memcpy(&prev_tex_id, dl_bytes + 0x78, sizeof(prev_tex_id));
+
+    constexpr int kSegs = 48;
+    constexpr int kVtxCount = kSegs + 1;
+    constexpr int kIdxCount = kSegs * 3;
+    uint32_t vtx_base_check = 0;
+    std::memcpy(&vtx_base_check, dl_bytes + 0x34, sizeof(vtx_base_check));
+    if (vtx_base_check + static_cast<uint32_t>(kVtxCount) > 0xFFFFu) {
+        return false;
+    }
+
+    std::memcpy(dl_bytes + 0x70, &tex.tex_data, sizeof(tex.tex_data));
+    std::memcpy(dl_bytes + 0x78, &tex.tex_id, sizeof(tex.tex_id));
+    g_ui.draw_list_on_changed_texture(dl);
+
+    g_ui.draw_list_prim_reserve(dl, kIdxCount, kVtxCount);
+
+    uint32_t vtx_base = 0;
+    ImDrawVertRaw* vtx_ptr = nullptr;
+    uint16_t* idx_ptr = nullptr;
+    std::memcpy(&vtx_base, dl_bytes + 0x34, sizeof(vtx_base));
+    std::memcpy(&vtx_ptr, dl_bytes + 0x40, sizeof(vtx_ptr));
+    std::memcpy(&idx_ptr, dl_bytes + 0x48, sizeof(idx_ptr));
+    if (!vtx_ptr || !idx_ptr) {
+        std::memcpy(dl_bytes + 0x70, &prev_tex_data, sizeof(prev_tex_data));
+        std::memcpy(dl_bytes + 0x78, &prev_tex_id, sizeof(prev_tex_id));
+        g_ui.draw_list_on_changed_texture(dl);
+        return false;
+    }
+
+    const float uv_span_x = (tex.uv1_x - tex.uv0_x);
+    const float uv_span_y = (tex.uv1_y - tex.uv0_y);
+    const float cos_r = std::cos(rot_rad);
+    const float sin_r = std::sin(rot_rad);
+    const auto world_to_uv = [&](float sx_off, float sy_off, float& u_out, float& v_out) {
+        const float dx = (sx_off * cos_r - sy_off * sin_r) / px_per_meter;
+        const float dz = (sx_off * sin_r + sy_off * cos_r) / px_per_meter;
+        const float wx = center_x + dx;
+        const float wz = center_z + dz;
+        const float nu = std::clamp((wx - bounds.min_x) / bounds.size_x, 0.001f, 0.999f);
+        const float nv = std::clamp((wz - bounds.min_z) / bounds.size_z, 0.001f, 0.999f);
+        u_out = tex.uv0_x + nu * uv_span_x;
+        v_out = tex.uv0_y + nv * uv_span_y;
+    };
+
+    float cu = 0.5f, cv = 0.5f;
+    world_to_uv(0.0f, 0.0f, cu, cv);
+    vtx_ptr[0] = {cx, cy, cu, cv, tint_rgba};
+
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    for (int i = 0; i < kSegs; ++i) {
+        const float ang = kTwoPi * (static_cast<float>(i) / static_cast<float>(kSegs));
+        const float vx = radius * std::cos(ang);
+        const float vy = radius * std::sin(ang);
+        float pu = 0.5f, pv = 0.5f;
+        world_to_uv(vx, vy, pu, pv);
+        vtx_ptr[1 + i] = {cx + vx, cy + vy, pu, pv, tint_rgba};
+
+        const uint16_t a = static_cast<uint16_t>(vtx_base);
+        const uint16_t b = static_cast<uint16_t>(vtx_base + 1 + i);
+        const uint16_t c = static_cast<uint16_t>(vtx_base + 1 + ((i + 1) % kSegs));
+        idx_ptr[i * 3 + 0] = a;
+        idx_ptr[i * 3 + 1] = b;
+        idx_ptr[i * 3 + 2] = c;
+    }
+
+    const uint32_t next_vtx_base = vtx_base + static_cast<uint32_t>(kVtxCount);
+    ImDrawVertRaw* const next_vtx_ptr = vtx_ptr + kVtxCount;
+    uint16_t* const next_idx_ptr = idx_ptr + kIdxCount;
+    std::memcpy(dl_bytes + 0x34, &next_vtx_base, sizeof(next_vtx_base));
+    std::memcpy(dl_bytes + 0x40, &next_vtx_ptr, sizeof(next_vtx_ptr));
+    std::memcpy(dl_bytes + 0x48, &next_idx_ptr, sizeof(next_idx_ptr));
+
+    std::memcpy(dl_bytes + 0x70, &prev_tex_data, sizeof(prev_tex_data));
+    std::memcpy(dl_bytes + 0x78, &prev_tex_id, sizeof(prev_tex_id));
+    g_ui.draw_list_on_changed_texture(dl);
+    return true;
+}
+
+bool lua_ui_map_circle(void* user, const char* id_key, const UiMapCircleOpts& opts,
+                       const MapMarkerEntry* markers, size_t marker_count,
+                       const char** source_used_out, float* rel_x_out, float* rel_y_out,
+                       bool* hovered_out) {
+    (void)id_key;
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (source_used_out) *source_used_out = "none";
+    if (rel_x_out) *rel_x_out = 0.0f;
+    if (rel_y_out) *rel_y_out = 0.0f;
+    if (hovered_out) *hovered_out = false;
+    if (!ctx || !g_ui.get_window_draw_list || !g_ui.add_rect_filled) return false;
+
+    void* const dl = g_ui.get_window_draw_list();
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const float max_r = std::max(36.0f, (ctx->content_w - 8.0f) * 0.5f);
+    const float r = std::clamp(opts.radius, 36.0f, std::min(220.0f, max_r));
+    const float pad = 4.0f;
+    const float diam = r * 2.0f;
+    const float cx = pos.x + pad + r;
+    const float cy = pos.y + pad + r;
+    const float opacity = std::clamp(opts.opacity, 0.15f, 1.0f);
+
+    const ImVec2 sh0{cx - r - 2.0f, cy - r}, sh1{cx + r + 2.0f, cy + r + 4.0f};
+    g_ui.add_rect_filled(dl, &sh0, &sh1, im_col32(6, 9, 14, static_cast<uint8_t>(110.0f * opacity)), r + 2.0f, 0);
+
+    const uint32_t border_col = apply_ui_opacity(
+        opts.border_rgba ? opts.border_rgba : im_col32(236, 210, 148, 240), opacity);
+    const ImVec2 br0{cx - r - 2.5f, cy - r - 2.5f}, br1{cx + r + 2.5f, cy + r + 2.5f};
+    g_ui.add_rect_filled(dl, &br0, &br1, border_col, r + 2.5f, 0);
+
+    const uint32_t bg_col = apply_ui_opacity(
+        opts.bg_rgba ? opts.bg_rgba : im_col32(28, 34, 42, 236), opacity);
+    const ImVec2 disc0{cx - r, cy - r}, disc1{cx + r, cy + r};
+    g_ui.add_rect_filled(dl, &disc0, &disc1, bg_col, r, 0);
+
+    MapBoundsSnapshot bounds{};
+    const bool have_bounds = world_hud_get_map_bounds(bounds) && bounds.valid &&
+        bounds.size_x > 1e-3f && bounds.size_z > 1e-3f;
+    MapTexturesSnapshot textures{};
+    world_hud_get_map_textures(textures);
+
+    const float zoom_m = std::clamp(opts.zoom_meters, 25.0f, 1200.0f);
+    const float px_per_meter = (r * 2.0f) / zoom_m;
+    const float map_rot = opts.rotate_with_heading ? opts.map_heading_rad : 0.0f;
+
+    float center_x = opts.center_x;
+    float center_z = opts.center_z;
+    if (!opts.has_center && have_bounds) {
+        center_x = bounds.min_x + bounds.size_x * 0.5f;
+        center_z = bounds.min_z + bounds.size_z * 0.5f;
+    }
+
+    const MapTextureSlotSnapshot* chosen_tex = nullptr;
+    const char* chosen_name = "none";
+    if (opts.prefer_site_map && textures.site_map.available) {
+        chosen_tex = &textures.site_map;
+        chosen_name = "site_map";
+    } else if (opts.fallback_to_minimap && textures.minimap.available) {
+        chosen_tex = &textures.minimap;
+        chosen_name = "minimap";
+    } else if (!opts.prefer_site_map && textures.site_map.available && opts.fallback_to_minimap) {
+        chosen_tex = &textures.site_map;
+        chosen_name = "site_map";
+    }
+
+    bool textured = false;
+    if (chosen_tex && have_bounds && g_map_circle_textured_active.load(std::memory_order_acquire)) {
+        const uint32_t tex_tint = im_col32(255, 255, 255, static_cast<uint8_t>(255.0f * opacity));
+        textured = draw_textured_circle_fan(dl, cx, cy, std::max(12.0f, r - 1.5f),
+                                            center_x, center_z, px_per_meter, map_rot,
+                                            bounds, *chosen_tex, tex_tint);
+    }
+    if (textured) {
+        if (source_used_out) *source_used_out = chosen_name;
+    } else {
+        // Subtle radar grid & inner ring fallback when waiting for texture capture or in menu preview.
+        const ImVec2 mid0{cx - r * 0.56f, cy - r * 0.56f}, mid1{cx + r * 0.56f, cy + r * 0.56f};
+        g_ui.add_rect_filled(dl, &mid0, &mid1,
+                             apply_ui_opacity(im_col32(52, 62, 74, 96), opacity), r * 0.56f, 0);
+        const ImVec2 hx0{cx - r + 10.0f, cy - 0.5f}, hx1{cx + r - 10.0f, cy + 0.5f};
+        const ImVec2 hy0{cx - 0.5f, cy - r + 10.0f}, hy1{cx + 0.5f, cy + r - 10.0f};
+        const uint32_t grid_col = apply_ui_opacity(im_col32(132, 146, 166, 76), opacity);
+        g_ui.add_rect_filled(dl, &hx0, &hx1, grid_col, 0.0f, 0);
+        g_ui.add_rect_filled(dl, &hy0, &hy1, grid_col, 0.0f, 0);
+    }
+
+    const float cos_r = std::cos(map_rot);
+    const float sin_r = std::sin(map_rot);
+    const auto world_to_circle = [&](float wx, float wz, float max_dist, float& ox, float& oy, bool clamp_rim) -> bool {
+        const float dx = wx - center_x;
+        const float dz = wz - center_z;
+        float sx = (dx * cos_r + dz * sin_r) * px_per_meter;
+        float sy = (-dx * sin_r + dz * cos_r) * px_per_meter;
+        const float d = std::hypot(sx, sy);
+        if (d > max_dist) {
+            if (!clamp_rim) return false;
+            const float s = max_dist / d;
+            sx *= s;
+            sy *= s;
+        }
+        ox = cx + sx;
+        oy = cy + sy;
+        return true;
+    };
+
+    if (opts.show_vehicles) {
+        const std::vector<VehicleSnapshot> vehicles = world_hud_get_vehicles();
+        const uint32_t vcol = apply_ui_opacity(
+            opts.vehicle_rgba ? opts.vehicle_rgba : im_col32(250, 198, 72, 240), opacity);
+        for (const VehicleSnapshot& v : vehicles) {
+            if (!std::isfinite(v.pos_x) || !std::isfinite(v.pos_z)) continue;
+            if (std::hypot(v.pos_x - center_x, v.pos_z - center_z) < 2.2f && v.active) continue;
+            float px = 0.0f, py = 0.0f;
+            if (world_to_circle(v.pos_x, v.pos_z, r - 6.0f, px, py, false)) {
+                const ImVec2 o0{px - 4.0f, py - 4.0f}, o1{px + 4.0f, py + 4.0f};
+                const ImVec2 i0{px - 2.6f, py - 2.6f}, i1{px + 2.6f, py + 2.6f};
+                g_ui.add_rect_filled(dl, &o0, &o1, im_col32(14, 18, 24, 210), 4.0f, 0);
+                g_ui.add_rect_filled(dl, &i0, &i1, vcol, 2.6f, 0);
+            }
+        }
+    }
+
+    if (opts.show_markers && markers && marker_count > 0) {
+        for (size_t i = 0; i < marker_count; ++i) {
+            const MapMarkerEntry& m = markers[i];
+            if (!std::isfinite(m.x) || !std::isfinite(m.z)) continue;
+            float px = 0.0f, py = 0.0f;
+            if (world_to_circle(m.x, m.z, r - 6.0f, px, py, true)) {
+                const uint32_t mcol = apply_ui_opacity(m.rgba ? m.rgba : im_col32(246, 86, 86, 255), opacity);
+                const ImVec2 o0{px - 4.5f, py - 4.5f}, o1{px + 4.5f, py + 4.5f};
+                const ImVec2 i0{px - 3.0f, py - 3.0f}, i1{px + 3.0f, py + 3.0f};
+                g_ui.add_rect_filled(dl, &o0, &o1, im_col32(16, 18, 22, 230), 4.5f, 0);
+                g_ui.add_rect_filled(dl, &i0, &i1, mcol, 3.0f, 0);
+            }
+        }
+    }
+
+    if (opts.show_player_arrow) {
+        const float arrow_ang = (opts.has_player_yaw ? opts.player_yaw_rad : 0.0f) - map_rot;
+        const float fx = std::sin(arrow_ang);
+        const float fy = -std::cos(arrow_ang);
+        const float rx = -fy;
+        const float ry = fx;
+        const float tip_x = cx + fx * 9.5f;
+        const float tip_y = cy + fy * 9.5f;
+        const float lw_x = cx - fx * 6.0f - rx * 5.8f;
+        const float lw_y = cy - fy * 6.0f - ry * 5.8f;
+        const float rw_x = cx - fx * 6.0f + rx * 5.8f;
+        const float rw_y = cy - fy * 6.0f + ry * 5.8f;
+        const float tail_x = cx - fx * 3.0f;
+        const float tail_y = cy - fy * 3.0f;
+        const uint32_t outline_col = apply_ui_opacity(im_col32(14, 18, 24, 240), opacity);
+        const uint32_t arrow_col = apply_ui_opacity(
+            opts.player_rgba ? opts.player_rgba : im_col32(94, 224, 255, 255), opacity);
+        draw_stepped_line(dl, tip_x, tip_y, lw_x, lw_y, outline_col, 4.2f);
+        draw_stepped_line(dl, tip_x, tip_y, rw_x, rw_y, outline_col, 4.2f);
+        draw_stepped_line(dl, lw_x, lw_y, tail_x, tail_y, outline_col, 3.6f);
+        draw_stepped_line(dl, rw_x, rw_y, tail_x, tail_y, outline_col, 3.6f);
+        draw_stepped_line(dl, tip_x, tip_y, lw_x, lw_y, arrow_col, 2.2f);
+        draw_stepped_line(dl, tip_x, tip_y, rw_x, rw_y, arrow_col, 2.2f);
+        draw_stepped_line(dl, lw_x, lw_y, tail_x, tail_y, arrow_col, 1.8f);
+        draw_stepped_line(dl, rw_x, rw_y, tail_x, tail_y, arrow_col, 1.8f);
+        const ImVec2 c0{cx - 2.8f, cy - 2.8f}, c1{cx + 2.8f, cy + 2.8f};
+        g_ui.add_rect_filled(dl, &c0, &c1, arrow_col, 2.8f, 0);
+    }
+
+    if (opts.show_north) {
+        const float nx = cx - sin_r * (r - 2.0f);
+        const float ny = cy - cos_r * (r - 2.0f);
+        const ImVec2 np0{nx - 9.0f, ny - 9.0f}, np1{nx + 9.0f, ny + 9.0f};
+        const ImVec2 ni0{nx - 7.5f, ny - 7.5f}, ni1{nx + 7.5f, ny + 7.5f};
+        g_ui.add_rect_filled(dl, &np0, &np1, border_col, 9.0f, 0);
+        g_ui.add_rect_filled(dl, &ni0, &ni1, apply_ui_opacity(im_col32(22, 26, 34, 248), opacity), 7.5f, 0);
+        if (g_ui.draw_text) {
+            const float fsz = std::max(12.0f, ctx->font_sz);
+            g_ui.draw_text(4, pack_vec2({nx - fsz * 0.28f, ny - fsz * 0.56f}), "N", 16.0f,
+                           apply_ui_opacity(im_col32(252, 92, 74, 255), opacity));
+        }
+    }
+
+    const float total_size = diam + pad * 2.0f;
+    const bool hovered = !ctx->is_hud &&
+        std::hypot(ctx->mouse_x - cx, ctx->mouse_y - cy) <= r + 3.0f;
+    if (hovered) {
+        if (rel_x_out) *rel_x_out = ctx->mouse_x - (cx - r);
+        if (rel_y_out) *rel_y_out = ctx->mouse_y - (cy - r);
+        if (hovered_out) *hovered_out = true;
+    }
+    const ImVec2 step{total_size, total_size + 2.0f};
+    g_ui.dummy(&step);
+    ctx->set_last_item(pos.x, pos.y, pos.x + total_size, pos.y + total_size);
+    return hovered && ctx->mouse_clicked;
+}
+
 bool lua_ui_begin_scroll(void* user, const char* id, float height) {
     auto* ctx = static_cast<LuaUiRenderContext*>(user);
     if (!g_ui.begin_child || !g_ui.end_child || ctx->scroll_depth >= 4) return false;
@@ -3664,6 +3984,7 @@ void imgui_render_detour() {
             bridge.canvas = &lua_ui_canvas;
             bridge.pixel_image = &lua_ui_pixel_image;
             bridge.dynamic_image = &lua_ui_dynamic_image;
+            bridge.map_circle = &lua_ui_map_circle;
             bridge.row = &lua_ui_row;
             bridge.badge = &lua_ui_badge;
             bridge.banner = &lua_ui_banner;
@@ -3751,6 +4072,7 @@ void fill_native_hud_bridge(UiDrawBridge& bridge, LuaUiRenderContext& ctx, bool 
     bridge.canvas = &lua_ui_canvas;
     bridge.pixel_image = &lua_ui_pixel_image;
     bridge.dynamic_image = &lua_ui_dynamic_image;
+    bridge.map_circle = &lua_ui_map_circle;
     bridge.row = &lua_ui_row;
     bridge.badge = &lua_ui_badge;
     bridge.banner = &lua_ui_banner;
@@ -4388,6 +4710,47 @@ bool install_frame_ui_hook() {
             g_ui.get_io = reinterpret_cast<ImGuiGetIOFn>(reinterpret_cast<unsigned char*>(module) + get_io_rva);
             log_line("INFO", "resolved ImGui::GetIO via AOB (RVA=0x%08llX)",
                      static_cast<unsigned long long>(get_io_rva));
+        }
+    }
+    if (!g_ui.draw_list_on_changed_texture || !g_ui.draw_list_prim_reserve) {
+        uintptr_t add_img_rva = 0;
+        const uint8_t* text_start = nullptr;
+        size_t text_size = 0;
+        const size_t image_size = module_pe_image_size(module);
+        const auto* base = reinterpret_cast<const uint8_t*>(module);
+        if (scan_module_text_unique(module, kImGuiAddImageAobPattern, add_img_rva) &&
+            find_pe_section(module, ".text", text_start, text_size) && image_size > 0) {
+            constexpr uint8_t kPrimReservePattern[] = {
+                0x41, 0xB8, 0x04, 0x00, 0x00, 0x00,
+                0xBA, 0x06, 0x00, 0x00, 0x00,
+                0x48, 0x89, 0xD9, 0xE8
+            };
+            const size_t scan_limit = std::min<size_t>(0x100, image_size > add_img_rva + 24 ? image_size - add_img_rva - 20 : 0);
+            for (size_t off = 5; off < scan_limit; ++off) {
+                const uintptr_t sig_rva = add_img_rva + off;
+                if (base[sig_rva - 5] == 0xE8 &&
+                    std::memcmp(base + sig_rva, kPrimReservePattern, sizeof(kPrimReservePattern)) == 0) {
+                    uintptr_t on_changed_rva = 0;
+                    uintptr_t prim_reserve_rva = 0;
+                    if (decode_rip_relative_rva(base, image_size, sig_rva - 5, 1, 5, on_changed_rva) &&
+                        decode_rip_relative_rva(base, image_size, sig_rva + 14, 1, 5, prim_reserve_rva)) {
+                        const uint8_t* p_on_changed = base + on_changed_rva;
+                        const uint8_t* p_prim = base + prim_reserve_rva;
+                        if (p_on_changed >= text_start && p_on_changed < text_start + text_size &&
+                            p_prim >= text_start && p_prim < text_start + text_size) {
+                            g_ui.draw_list_on_changed_texture =
+                                reinterpret_cast<DrawListOnChangedTextureFn>(const_cast<uint8_t*>(p_on_changed));
+                            g_ui.draw_list_prim_reserve =
+                                reinterpret_cast<DrawListPrimReserveFn>(const_cast<uint8_t*>(p_prim));
+                            g_map_circle_textured_active.store(true, std::memory_order_release);
+                            log_line("INFO", "resolved ImDrawList circle primitives (on_changed=0x%08llX, prim_reserve=0x%08llX)",
+                                     static_cast<unsigned long long>(on_changed_rva),
+                                     static_cast<unsigned long long>(prim_reserve_rva));
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
     g_in_game_ui_active.store(ui_ok, std::memory_order_release);

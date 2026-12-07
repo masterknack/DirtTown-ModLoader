@@ -1,7 +1,7 @@
 # DirtTown ModLoader SDK
 
 <!-- sdk-meta-start -->
-- **SDK / ModLoader Version:** `0.8.12`
+- **SDK / ModLoader Version:** `0.8.13-dev1`
 - **Verified Steam Builds (App ID `5275590`):** `27140130`, `27184849`
 <!-- sdk-meta-end -->
 
@@ -61,6 +61,7 @@ Included in `DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`. Copy any folder (or zi
 | [`examples/lua_ui_panel/`](examples/lua_ui_panel/) | Native UI panel, HUD, `ui_widgets`, and gear-icon `dt.config` settings | `in_game_ui`, `frame_events`, `mod_config`, `storage` |
 | [`examples/lua_tick_input/`](examples/lua_tick_input/) | 60 Hz simulation ticks and native action/axis input monitor | `tick_events`, `input_api`, `in_game_ui` |
 | [`examples/lua_world_map_hud/`](examples/lua_world_map_hud/) | World telemetry, weather/sky controls, map markers, and native HUD slots | `world_api`, `map_api`, `weather_control`, `native_hud_api` |
+| [`examples/lua_circle_minimap/`](examples/lua_circle_minimap/) | Frameless circular HUD minimap using captured `site_map` / `minimap` textures and gear config | `site_minimap`, `in_game_ui`, `map_api`, `native_hud_api`, `mod_config` |
 | [`examples/lua_realistic_vehicle_hud/`](examples/lua_realistic_vehicle_hud/) | Live speedometer (KM/H & MPH) and tachometer HUD | `vehicle_api`, `in_game_ui`, `hud_api` |
 | [`examples/lua_drive_range/`](examples/lua_drive_range/) | Live drive-range, torque, RPM, and gear-ratio tuning | `vehicle_api`, `vehicle_tuning`, `vehicle_physics` |
 | [`examples/lua_vehicle_lifecycle/`](examples/lua_vehicle_lifecycle/) | Native vehicle delivery, placement, return, and entity roster | `vehicle_lifecycle`, `vehicle_placement`, `entity_api` |

@@ -121,6 +121,7 @@ struct FullWorldBuildProfile {
     uintptr_t hud_debug_dump_rva;
     uintptr_t tool_belt_return_rva;
     uintptr_t debug_dump_return_rva;
+    uintptr_t draw_site_map_card_rva;
     std::array<FullHudWindow, 20> hud_windows;
 
     uintptr_t teleport_footprint_rva;
@@ -213,6 +214,7 @@ constexpr FullWorldBuildProfile kFullWorld27140130{
     .hud_debug_dump_rva = 0x0076D9E0,
     .tool_belt_return_rva = 0x0079B33D,
     .debug_dump_return_rva = 0x0079B3D9,
+    .draw_site_map_card_rva = 0,
     .hud_windows = {{
         {0x01256186, "vehicle_hud", kHudVehicle},
         {0x01231C41, "mission_note", kHudMissionNote},
@@ -332,6 +334,7 @@ constexpr FullWorldBuildProfile kFullWorld27184849{
     .hud_debug_dump_rva = 0x007A3FD0,
     .tool_belt_return_rva = 0x007C9C61,
     .debug_dump_return_rva = 0x007C9BD0,
+    .draw_site_map_card_rva = 0x01296040,
     .hud_windows = {{
         {0x012C758B, "vehicle_hud", kHudVehicle},
         {0x012A2BE1, "mission_note", kHudMissionNote},
@@ -653,6 +656,7 @@ using ImGuiEndHookFn = void(*)();
 using ImGuiImageHookFn = void(__fastcall*)(const void*, const ImVec2Raw*, const ImVec2Raw*, const ImVec2Raw*);
 using ImGuiAddImageHookFn = void(__fastcall*)(void*, const void*, const ImVec2Raw*, const ImVec2Raw*,
                                               const ImVec2Raw*, const ImVec2Raw*, uint32_t);
+using FullHudSiteMapFn = uint32_t(__fastcall*)(void*, void*, void*, uint64_t, uint64_t, void*);
 
 struct KnownSiteResource {
     std::string id;
@@ -881,6 +885,13 @@ ImGuiSetNextWindowPosHookFn g_orig_set_next_pos = nullptr;
 ImGuiEndHookFn g_orig_imgui_end = nullptr;
 ImGuiImageHookFn g_orig_imgui_image = nullptr;
 ImGuiAddImageHookFn g_orig_imgui_add_image = nullptr;
+FullHudSiteMapFn g_orig_full_site_map = nullptr;
+MapTexturesSnapshot g_map_textures{};
+std::atomic<unsigned long long> g_hud_frame_seq{0};
+
+void clear_captured_map_textures_locked() {
+    g_map_textures = MapTexturesSnapshot{};
+}
 
 // Thread-local active native HUD context while executing inside one of the 6 HUD detours.
 thread_local int tl_active_hud_slot = kHudNone;
@@ -1627,9 +1638,38 @@ void imgui_end_detour() {
     g_orig_imgui_end();
 }
 
+struct ImTextureRefRaw {
+    void* tex_data = nullptr;
+    uint64_t tex_id = 0;
+};
+
+void record_captured_map_texture(int slot, void* tex_data, uint64_t tex_id,
+                                 float uv0_x, float uv0_y, float uv1_x, float uv1_y) {
+    if (tex_data == nullptr && tex_id == 0) return;
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (g_test_override_active) return;
+    MapTextureSlotSnapshot& dst = (slot == kHudSiteMap)
+        ? g_map_textures.site_map
+        : g_map_textures.minimap;
+    dst.available = true;
+    dst.tex_data = tex_data;
+    dst.tex_id = tex_id;
+    dst.uv0_x = uv0_x;
+    dst.uv0_y = uv0_y;
+    dst.uv1_x = uv1_x;
+    dst.uv1_y = uv1_y;
+    dst.captured_frame = g_hud_frame_seq.load(std::memory_order_acquire);
+}
+
 void __fastcall imgui_image_detour(const void* tex_ref, const ImVec2Raw* size,
                                    const ImVec2Raw* uv0, const ImVec2Raw* uv1) {
     if (tl_active_hud_slot == kHudMinimap && size && uv0 && uv1) {
+        if (tex_ref && memory_readable(tex_ref, sizeof(ImTextureRefRaw))) {
+            ImTextureRefRaw ref{};
+            std::memcpy(&ref, tex_ref, sizeof(ref));
+            // The minimap widget crops uv0/uv1 dynamically, while the GPU texture itself covers the full map bounds [0,1].
+            record_captured_map_texture(kHudMinimap, ref.tex_data, ref.tex_id, 0.0f, 0.0f, 1.0f, 1.0f);
+        }
         float cx = 0.0f, cy = 0.0f;
         if (ui_get_cursor_screen_pos(cx, cy)) {
             tl_map_rect.valid = true;
@@ -1649,6 +1689,21 @@ void __fastcall imgui_image_detour(const void* tex_ref, const ImVec2Raw* size,
 void __fastcall imgui_add_image_detour(void* draw_list, const void* tex_ref,
                                        const ImVec2Raw* p_min, const ImVec2Raw* p_max,
                                        const ImVec2Raw* uv0, const ImVec2Raw* uv1, uint32_t col) {
+    if ((tl_active_hud_slot == kHudSiteMap || tl_active_hud_slot == kHudMinimap) &&
+        tex_ref && memory_readable(tex_ref, sizeof(ImTextureRefRaw))) {
+        ImTextureRefRaw ref{};
+        std::memcpy(&ref, tex_ref, sizeof(ref));
+        float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+        if (tl_active_hud_slot == kHudSiteMap && uv0 && uv1 &&
+            uv1->x > uv0->x + 1e-4f && uv1->y > uv0->y + 1e-4f &&
+            std::abs(uv0->x) < 1.5f && std::abs(uv0->y) < 1.5f) {
+            u0 = uv0->x;
+            v0 = uv0->y;
+            u1 = uv1->x;
+            v1 = uv1->y;
+        }
+        record_captured_map_texture(tl_active_hud_slot, ref.tex_data, ref.tex_id, u0, v0, u1, v1);
+    }
     if (tl_active_hud_slot == kHudSiteMap && p_min && p_max && uv0 && uv1) {
         tl_map_rect.valid = true;
         tl_map_rect.min_x = p_min->x;
@@ -1664,6 +1719,9 @@ void __fastcall imgui_add_image_detour(void* draw_list, const void* tex_ref,
 }
 
 void __fastcall hud_minimap_detour(void* sim, const void* look, uint64_t tex, int zoom) {
+    if (tex != 0) {
+        record_captured_map_texture(kHudMinimap, nullptr, tex, 0.0f, 0.0f, 1.0f, 1.0f);
+    }
     if (try_handle_hud_hide_or_replace(kHudMinimap)) {
         return;
     }
@@ -1674,6 +1732,10 @@ void __fastcall hud_minimap_detour(void* sim, const void* look, uint64_t tex, in
 }
 
 float __fastcall full_hud_minimap_detour(void* sim, const void* look, uint64_t tex, int zoom) {
+    // Capture live minimap GPU texture before any hide/replace suppression so mods replacing minimap retain the texture.
+    if (tex != 0) {
+        record_captured_map_texture(kHudMinimap, nullptr, tex, 0.0f, 0.0f, 1.0f, 1.0f);
+    }
     // The full build uses the returned Y coordinate to lay out the remaining HUD.
     // Without a minimap the gameplay caller uses the viewport height instead.
     if (try_handle_hud_hide_or_replace(kHudMinimap)) return g_view_h;
@@ -1691,6 +1753,24 @@ uint8_t __fastcall hud_site_map_detour(void* sim, void* a2, void* a3) {
     g_site_map_open_latched.store(true, std::memory_order_release);
     ActiveHudScopeGuard scope(kHudSiteMap);
     return g_orig_site_map ? g_orig_site_map(sim, a2, a3) : 0;
+}
+
+uint32_t __fastcall full_hud_site_map_detour(void* a1, void* a2, void* tex_slot,
+                                             uint64_t size_packed, uint64_t pos_packed, void* a6) {
+    if (tex_slot && memory_readable(tex_slot, sizeof(uint64_t))) {
+        uint64_t slot_tex = 0;
+        std::memcpy(&slot_tex, tex_slot, sizeof(slot_tex));
+        if (slot_tex != 0) {
+            record_captured_map_texture(kHudSiteMap, nullptr, slot_tex, 0.0f, 0.0f, 1.0f, 1.0f);
+        }
+    }
+    if (try_handle_hud_hide_or_replace(kHudSiteMap)) {
+        return 0;
+    }
+    g_site_map_seen_this_frame.store(true, std::memory_order_release);
+    g_site_map_open_latched.store(true, std::memory_order_release);
+    ActiveHudScopeGuard scope(kHudSiteMap);
+    return g_orig_full_site_map ? g_orig_full_site_map(a1, a2, tex_slot, size_packed, pos_packed, a6) : 0;
 }
 
 uint64_t __fastcall hud_mission_detour(void* a1, uint8_t a2, void* a3, void* a4,
@@ -2368,6 +2448,9 @@ bool install_map_and_hud_hooks() {
         install_full_slot(kHudTrack, profile.hud_track_rva, &full_hud_track_detour, g_orig_full_track);
         install_full_slot(kHudToolBelt, profile.hud_tool_belt_rva, &full_hud_tool_belt_detour, g_orig_full_tool_belt);
         install_full_slot(kHudDebugDump, profile.hud_debug_dump_rva, &full_hud_debug_dump_detour, g_orig_full_debug_dump);
+        if (profile.draw_site_map_card_rva != 0) {
+            install_full_slot(kHudSiteMap, profile.draw_site_map_card_rva, &full_hud_site_map_detour, g_orig_full_site_map);
+        }
     }
 
     // Optional marker projection hooks for minimap & site_map.
@@ -2567,6 +2650,7 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                         MapCurrentSnapshot prev = g_map_current;
                         prev.loaded = false;
                         g_map_current = next;
+                        clear_captured_map_textures_locked();
                         g_active_sim_ptr = sim;
                         g_vehicle_sim_ptr = nullptr;
                         g_drive_range_sample = {};
@@ -2897,6 +2981,7 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
 }
 
 void world_hud_on_frame_begin(bool in_menu, float view_w, float view_h) {
+    g_hud_frame_seq.fetch_add(1, std::memory_order_acq_rel);
     if (view_w > 0.0f) g_view_w = view_w;
     if (view_h > 0.0f) g_view_h = view_h;
     g_native_windows_previous.store(g_native_windows_current.exchange(0, std::memory_order_acq_rel),
@@ -2947,6 +3032,7 @@ void world_hud_on_frame_begin(bool in_menu, float view_w, float view_h) {
                 unloaded_map.loaded = false;
                 had_active_map = true;
                 g_map_current = MapCurrentSnapshot{};
+                clear_captured_map_textures_locked();
                 g_active_sim_ptr = nullptr;
             }
         }
@@ -4631,9 +4717,26 @@ void world_hud_set_test_env(const WorldEnvSnapshot* env_snap) {
     g_env_ctrl = EnvControlState{};
 }
 
+bool world_hud_get_map_textures(MapTexturesSnapshot& out) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    out = g_map_textures;
+    return true;
+}
+
+void world_hud_set_test_map_textures(const MapTexturesSnapshot* snap) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (snap) {
+        g_test_override_active = true;
+        g_map_textures = *snap;
+    } else {
+        g_map_textures = MapTexturesSnapshot{};
+    }
+}
+
 void world_hud_reset_test_state() {
     std::lock_guard<std::mutex> guard(g_world_mutex);
     g_test_override_active = false;
+    clear_captured_map_textures_locked();
     g_local_gameplay = false;
     g_game_session = {};
     g_balance_valid = false;

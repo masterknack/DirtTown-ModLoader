@@ -1,7 +1,7 @@
 # Capabilities, Editable Fields & Compatibility
 
 <!-- sdk-meta-start -->
-- **SDK / ModLoader Version:** `0.8.12`
+- **SDK / ModLoader Version:** `0.8.13-dev1`
 - **Verified Steam Builds (App ID `5275590`):** `27140130`, `27184849`
 <!-- sdk-meta-end -->
 
@@ -18,7 +18,7 @@ Always probe optional capabilities with `dt.has(capability)` before calling them
 | `logging` | Write (log) | Session | N/A | All | Verified |
 | `resource_patch`, `toml_patch`, `toml_doc` | Write (in-memory overlay) | Process / restart | Automatic on restart | All (Dynamic Overlay) | Verified |
 | `storage`, `mod_config` | Read / Write (per-mod JSON + MODS Gear Config UI) | Persistent (`mod-data/<id>.json`) | Kept on disk | All | Verified |
-| `frame_events`, `in_game_ui`, `hud_api`, `ui_widgets` | Render / UI (33+ widgets + dynamic RGBA32 surfaces) | Session | Panels & toasts cleared | Demo, `27140130`, `27184849` | Verified |
+| `frame_events`, `in_game_ui`, `hud_api`, `ui_widgets`, `site_minimap` | Render / UI (34+ widgets, frameless HUDs, circular textured minimaps, dynamic RGBA32 surfaces) | Session | Panels & toasts cleared | Demo, `27140130`, `27184849` | Verified |
 | `tick_events`, `input_api` | Read / Callbacks | Session | Hooks & hotkeys removed | Demo, `27140130` (102), `27184849` (105) | Verified |
 | `world_api`, `camera_api`, `map_api` | Read (`height_at`, markers) | Session | Mod markers cleared | Demo, `27140130`, `27184849` | Verified |
 | `native_hud_api`, `native_hud_windows` | Read / Visibility / Pos / Extend / Replace | Session | Native HUD restored | Demo (subset), `27140130`, `27184849` (9 slots) | Verified |

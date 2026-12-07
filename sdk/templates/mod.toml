@@ -12,7 +12,7 @@ priority = 0
 
 [compatibility]
 # <!-- sdk-min-loader -->
-min_loader_version = "0.8.12"
+min_loader_version = "0.8.13"
 max_loader_version = "0.9.99"
 # Capabilities matching dt.has(...) required by this mod
 required_capabilities = ["toml_doc"]

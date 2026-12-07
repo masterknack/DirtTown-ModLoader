@@ -73,6 +73,7 @@ std::atomic<bool> g_cursor_hook_active{false};
 std::atomic<bool> g_world_api_active{false};
 std::atomic<bool> g_camera_api_active{false};
 std::atomic<bool> g_map_api_active{false};
+std::atomic<bool> g_map_circle_textured_active{false};
 std::atomic<bool> g_native_hud_api_active{false};
 std::atomic<bool> g_vehicle_api_active{false};
 std::atomic<bool> g_game_features_active{false};

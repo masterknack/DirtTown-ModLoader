@@ -219,6 +219,7 @@ struct RegisteredUiPanel {
     float y = 24.0f;
     float width = 320.0f;
     bool hud = false;
+    bool frameless = false;
     bool open = true;
     bool auto_cursor = false;
     PanelShowIn show_in = PanelShowIn::Gameplay;
@@ -814,6 +815,9 @@ int lua_dt_has(lua_State* L) {
                        std::strcmp(cap, "hud_api") == 0 ||
                        std::strcmp(cap, "ui_widgets") == 0)) {
         supported = g_in_game_ui_active.load(std::memory_order_acquire);
+    } else if (!supported && std::strcmp(cap, "site_minimap") == 0) {
+        supported = g_in_game_ui_active.load(std::memory_order_acquire) &&
+            g_map_api_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "frame_events") == 0) {
         supported = g_frame_hook_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "tick_events") == 0) {
@@ -2935,6 +2939,181 @@ int lua_ui_spacer(lua_State* L) {
     return 0;
 }
 
+int lua_ui_map_circle(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* id = luaL_checkstring(L, 1);
+
+    UiMapCircleOpts opts{};
+    VehicleSnapshot actor{};
+    if (world_hud_get_active_vehicle(actor) || world_hud_get_local_player(actor)) {
+        if (std::isfinite(actor.pos_x) && std::isfinite(actor.pos_z)) {
+            opts.has_center = true;
+            opts.center_x = static_cast<float>(actor.pos_x);
+            opts.center_z = static_cast<float>(actor.pos_z);
+        }
+        const double dlen = std::hypot(actor.dir_x, actor.dir_z);
+        if (dlen > 1e-4) {
+            opts.has_player_yaw = true;
+            opts.player_yaw_rad = static_cast<float>(std::atan2(actor.dir_x, -actor.dir_z));
+            opts.map_heading_rad = opts.player_yaw_rad;
+        }
+    }
+    CameraSnapshot cam{};
+    if (world_hud_get_camera(cam) && cam.valid) {
+        const double clen = std::hypot(cam.dir_x, cam.dir_z);
+        if (clen > 1e-4) {
+            opts.map_heading_rad = static_cast<float>(std::atan2(cam.dir_x, -cam.dir_z));
+        }
+    }
+
+    if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "radius");
+        if (lua_isnumber(L, -1)) opts.radius = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "zoom_meters");
+        if (lua_isnumber(L, -1)) {
+            opts.zoom_meters = static_cast<float>(lua_tonumber(L, -1));
+        } else {
+            lua_pop(L, 1);
+            lua_getfield(L, 2, "zoom");
+            if (lua_isnumber(L, -1)) opts.zoom_meters = static_cast<float>(lua_tonumber(L, -1));
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "center_x");
+        const bool has_cx = lua_isnumber(L, -1) != 0;
+        const float cx = has_cx ? static_cast<float>(lua_tonumber(L, -1)) : 0.0f;
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "center_z");
+        const bool has_cz = lua_isnumber(L, -1) != 0;
+        const float cz = has_cz ? static_cast<float>(lua_tonumber(L, -1)) : 0.0f;
+        lua_pop(L, 1);
+        if (has_cx && has_cz && std::isfinite(cx) && std::isfinite(cz)) {
+            opts.has_center = true;
+            opts.center_x = cx;
+            opts.center_z = cz;
+        }
+
+        lua_getfield(L, 2, "player_yaw");
+        if (lua_isnumber(L, -1) && std::isfinite(lua_tonumber(L, -1))) {
+            opts.has_player_yaw = true;
+            opts.player_yaw_rad = static_cast<float>(lua_tonumber(L, -1));
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "heading");
+        if (lua_isnumber(L, -1) && std::isfinite(lua_tonumber(L, -1))) {
+            opts.map_heading_rad = static_cast<float>(lua_tonumber(L, -1));
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "rotate");
+        if (lua_isboolean(L, -1)) {
+            opts.rotate_with_heading = lua_toboolean(L, -1) != 0;
+        } else {
+            lua_pop(L, 1);
+            lua_getfield(L, 2, "rotate_with_heading");
+            if (lua_isboolean(L, -1)) opts.rotate_with_heading = lua_toboolean(L, -1) != 0;
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "opacity");
+        if (lua_isnumber(L, -1) && std::isfinite(lua_tonumber(L, -1))) {
+            opts.opacity = static_cast<float>(lua_tonumber(L, -1));
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "source");
+        if (lua_isstring(L, -1)) {
+            const char* src = lua_tostring(L, -1);
+            if (src) {
+                if (std::strcmp(src, "site_map") == 0) {
+                    opts.prefer_site_map = true;
+                    opts.fallback_to_minimap = false;
+                } else if (std::strcmp(src, "minimap") == 0) {
+                    opts.prefer_site_map = false;
+                    opts.fallback_to_minimap = true;
+                } else if (std::strcmp(src, "radar") == 0 || std::strcmp(src, "none") == 0) {
+                    opts.prefer_site_map = false;
+                    opts.fallback_to_minimap = false;
+                } else {
+                    opts.prefer_site_map = true;
+                    opts.fallback_to_minimap = true;
+                }
+            }
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "show_north");
+        if (lua_isboolean(L, -1)) opts.show_north = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "show_player");
+        if (lua_isboolean(L, -1)) {
+            opts.show_player_arrow = lua_toboolean(L, -1) != 0;
+        } else {
+            lua_pop(L, 1);
+            lua_getfield(L, 2, "show_player_arrow");
+            if (lua_isboolean(L, -1)) opts.show_player_arrow = lua_toboolean(L, -1) != 0;
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "show_markers");
+        if (lua_isboolean(L, -1)) opts.show_markers = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "show_vehicles");
+        if (lua_isboolean(L, -1)) opts.show_vehicles = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "border_color");
+        if (!lua_isnil(L, -1)) opts.border_rgba = parse_lua_ui_color(L, -1);
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "bg_color");
+        if (!lua_isnil(L, -1)) opts.bg_rgba = parse_lua_ui_color(L, -1);
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "player_color");
+        if (!lua_isnil(L, -1)) opts.player_rgba = parse_lua_ui_color(L, -1);
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "vehicle_color");
+        if (!lua_isnil(L, -1)) opts.vehicle_rgba = parse_lua_ui_color(L, -1);
+        lua_pop(L, 1);
+    }
+
+    const char* source_used = "none";
+    float rx = 0.0f, ry = 0.0f;
+    bool hovered = false;
+    bool clicked = false;
+    if (bridge->map_circle) {
+        std::vector<MapMarkerEntry> markers;
+        if (opts.show_markers) {
+            markers.reserve(g_host.map_markers.size());
+            for (const auto& marker : g_host.map_markers) {
+                markers.push_back({marker.key, marker.label, marker.x, marker.z, marker.rgba});
+            }
+        }
+        const std::string key = next_widget_id_label(id);
+        clicked = bridge->map_circle(bridge->user, key.c_str(), opts,
+                                     markers.empty() ? nullptr : markers.data(), markers.size(),
+                                     &source_used, &rx, &ry, &hovered);
+    }
+    lua_pushboolean(L, clicked ? 1 : 0);
+    lua_createtable(L, 0, 4);
+    lua_pushstring(L, source_used ? source_used : "none");
+    lua_setfield(L, -2, "source");
+    lua_pushboolean(L, hovered ? 1 : 0);
+    lua_setfield(L, -2, "hovered");
+    lua_pushnumber(L, rx);
+    lua_setfield(L, -2, "x");
+    lua_pushnumber(L, ry);
+    lua_setfield(L, -2, "y");
+    return 2;
+}
+
 void push_scoped_ui_table(lua_State* L) {
     lua_newtable(L);
     lua_pushcfunction(L, &lua_ui_text);          lua_setfield(L, -2, "text");
@@ -2971,6 +3150,7 @@ void push_scoped_ui_table(lua_State* L) {
     lua_pushcfunction(L, &lua_ui_canvas);        lua_setfield(L, -2, "canvas");
     lua_pushcfunction(L, &lua_ui_pixel_image);   lua_setfield(L, -2, "pixel_image");
     lua_pushcfunction(L, &lua_ui_image);         lua_setfield(L, -2, "image");
+    lua_pushcfunction(L, &lua_ui_map_circle);    lua_setfield(L, -2, "map_circle");
     lua_pushcfunction(L, &lua_ui_presets);       lua_setfield(L, -2, "presets");
     lua_pushcfunction(L, &lua_ui_row);           lua_setfield(L, -2, "row");
     lua_pushcfunction(L, &lua_ui_badge);         lua_setfield(L, -2, "badge");
@@ -4320,7 +4500,9 @@ int lua_dt_ui_panel(lua_State* L) {
     bool has_offset_x = false;
     bool has_offset_y = false;
     float width = 320.0f;
+    bool has_width = false;
     bool hud = false;
+    bool frameless = false;
     bool open = true;
     bool auto_cursor = false;
     PanelShowIn show_in = PanelShowIn::Gameplay;
@@ -4357,10 +4539,16 @@ int lua_dt_ui_panel(lua_State* L) {
         }
         lua_pop(L, 1);
         lua_getfield(L, 4, "width");
-        if (lua_isnumber(L, -1)) width = std::clamp(static_cast<float>(lua_tonumber(L, -1)), 180.0f, 900.0f);
+        if (lua_isnumber(L, -1)) {
+            width = static_cast<float>(lua_tonumber(L, -1));
+            has_width = true;
+        }
         lua_pop(L, 1);
         lua_getfield(L, 4, "hud");
         if (lua_isboolean(L, -1)) hud = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+        lua_getfield(L, 4, "frameless");
+        if (lua_isboolean(L, -1)) frameless = lua_toboolean(L, -1) != 0;
         lua_pop(L, 1);
         lua_getfield(L, 4, "open");
         if (lua_isboolean(L, -1)) open = lua_toboolean(L, -1) != 0;
@@ -4425,6 +4613,11 @@ int lua_dt_ui_panel(lua_State* L) {
     }
     if (hud) {
         auto_cursor = false;
+    } else {
+        frameless = false;
+    }
+    if (has_width) {
+        width = std::clamp(width, (hud && frameless) ? 80.0f : 180.0f, 900.0f);
     }
 
     if (hotkey.vk != 0) {
@@ -4450,6 +4643,7 @@ int lua_dt_ui_panel(lua_State* L) {
             existing.y = y;
             existing.width = width;
             existing.hud = hud;
+            existing.frameless = frameless;
             existing.open = open;
             existing.auto_cursor = auto_cursor;
             existing.show_in = show_in;
@@ -4474,7 +4668,7 @@ int lua_dt_ui_panel(lua_State* L) {
         g_host.current_mod_id, g_host.current_mod_name,
         std::move(id_utf8), std::move(name_utf8),
         key, panel_id, title,
-        x, y, width, hud, open, auto_cursor, show_in, anchor, std::move(toolbar_label), std::move(hotkey),
+        x, y, width, hud, frameless, open, auto_cursor, show_in, anchor, std::move(toolbar_label), std::move(hotkey),
         ref, 0, false
     });
     ++count;
@@ -5243,6 +5437,47 @@ int lua_dt_map_current(lua_State* L) {
         return 1;
     }
     push_map_current_table(L, m);
+    return 1;
+}
+
+int lua_dt_map_textures(lua_State* L) {
+    MapTexturesSnapshot snap{};
+    world_hud_get_map_textures(snap);
+    const auto push_slot = [&](const MapTextureSlotSnapshot& s) {
+        lua_createtable(L, 0, 2);
+        lua_pushboolean(L, s.available ? 1 : 0);
+        lua_setfield(L, -2, "available");
+        lua_pushinteger(L, static_cast<lua_Integer>(s.captured_frame));
+        lua_setfield(L, -2, "captured_frame");
+    };
+    lua_createtable(L, 0, 3);
+    push_slot(snap.site_map);
+    lua_setfield(L, -2, "site_map");
+    push_slot(snap.minimap);
+    lua_setfield(L, -2, "minimap");
+    lua_pushboolean(L, g_map_circle_textured_active.load(std::memory_order_acquire) ? 1 : 0);
+    lua_setfield(L, -2, "textured_circle");
+    return 1;
+}
+
+int lua_dt_map_markers(lua_State* L) {
+    // Caller already holds g_script_mutex via script_host_load_source / tick / frame / UI callbacks.
+    lua_createtable(L, static_cast<int>(g_host.map_markers.size()), 0);
+    int idx = 0;
+    for (const auto& m : g_host.map_markers) {
+        lua_createtable(L, 0, 5);
+        lua_pushlstring(L, m.key.data(), m.key.size());
+        lua_setfield(L, -2, "id");
+        lua_pushlstring(L, m.label.data(), m.label.size());
+        lua_setfield(L, -2, "label");
+        lua_pushnumber(L, m.x);
+        lua_setfield(L, -2, "x");
+        lua_pushnumber(L, m.z);
+        lua_setfield(L, -2, "z");
+        lua_pushinteger(L, static_cast<lua_Integer>(m.rgba));
+        lua_setfield(L, -2, "color");
+        lua_rawseti(L, -2, ++idx);
+    }
     return 1;
 }
 
@@ -6467,6 +6702,7 @@ bool ensure_lua_vm_locked() {
     static const luaL_Reg map_api[] = {
         {"is_open", lua_dt_map_is_open}, {"minimap_visible", lua_dt_map_minimap_visible},
         {"bounds", lua_dt_map_bounds}, {"current", lua_dt_map_current},
+        {"textures", lua_dt_map_textures}, {"markers", lua_dt_map_markers},
         {"set_marker", lua_dt_map_set_marker}, {"remove_marker", lua_dt_map_remove_marker},
         {"clear_markers", lua_dt_map_clear_markers}, {nullptr, nullptr},
     };
@@ -7609,7 +7845,7 @@ void script_host_render_ui_panels(const UiDrawBridge& bridge) {
         const bool was_open = panel.open;
         bool open_now = panel.open;
         if (!bridge.begin_panel(bridge.user, panel.key.c_str(), panel.title.c_str(),
-                                panel.x, panel.y, panel.width, panel.hud,
+                                panel.x, panel.y, panel.width, panel.hud, panel.frameless,
                                 static_cast<uint8_t>(panel.anchor), &open_now)) {
             panel.open = open_now;
             on_panel_open_changed_locked(panel, was_open, panel.open, in_menu);
@@ -7739,7 +7975,7 @@ bool script_host_render_hud_replacement(int slot, const UiDrawBridge& bridge,
         if (!hud_callback_active(callback, slot)) continue;
         bool open = true;
         const bool begun = bridge.begin_panel(bridge.user, callback.draw_key.c_str(), world_hud_slot_name(slot),
-                                              x, y, width, true, anchor, &open);
+                                              x, y, width, true, false, anchor, &open);
         const bool ok = !begun || invoke_hud_callback_locked(g_host.L, g_host.hud_replaces, i - 1,
                                                              bridge, "replace");
         bridge.end_panel(bridge.user);

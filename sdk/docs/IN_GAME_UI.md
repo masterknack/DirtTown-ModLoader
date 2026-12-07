@@ -129,7 +129,8 @@ The `ui` table passed to `draw_fn(ui)` is strictly scoped to that draw pass (cal
 | `ui.plot_bars(label?, values [, opts])` | — | Dynamic vertical bar chart / histogram with hover readout (`v0.8.12+`) |
 | `ui.canvas(id, w, h, commands)` | `clicked, rx, ry, hovered` | Interactive 2D vector canvas (`rect`, `border`, `line`, `dot`, `text` commands, up to 256) (`v0.8.12+`) |
 | `ui.pixel_image(label?, w, h, pixels [, scale])` | — | Procedural dynamic pixel grid / heatmap / heightmap preview (`1..64 × 1..64`, RLE-batched) (`v0.8.12+`) |
-| `dt.ui.create_image(id, w, h)` + `ui.image(img [, opts])` | `clicked, rx, ry, hovered` | Retained C++ RGBA32 dynamic surface (`1..128 × 1..128`, up to 16/mod) with `:clear`, `:set_pixel`, `:fill_rect`, `:draw_line`, `:draw_circle`, C++-accelerated `:blit_heightmap(min_x, min_z, max_x, max_z [, opts])`, `:size`, `:destroy`, and interactive `ui.image` rendering with crisp vector `overlays` (`v0.8.12+`) |
+| `ui.image(img [, opts])` | `clicked, rx, ry, hovered` | Retained dynamic RGBA32 surface (`1..128 × 1..128`) created via `dt.ui.create_image` with `:blit_heightmap` and vector `overlays` (`v0.8.12+`) |
+| `ui.map_circle(id [, opts])` | `clicked, info` | Circular topographic minimap (`site_minimap`) using rotated live `site_map` / `minimap` textures, North badge, player chevron, vehicles, and markers (`v0.8.13+`) |
 | `ui.presets(label?, items, current?)` | `selected, changed` | Row of quick preset buttons (strings or `{ label, value }` tables) (`v0.8.12+`) |
 | `ui.row(label, value [, color])` | — | Two-column key-value readout row (`v0.8.12+`) |
 | `ui.badge(text [, kind])` | — | Compact rounded pill badge (`"live"`, `"restart"`, `"ok"`, `"info"`, `"warn"`, `"error"`, `"muted"`, or `{r,g,b}`) (`v0.8.12+`) |
@@ -173,7 +174,7 @@ Fields on `frame`:
 - **Automatic circuit breaker:** if a frame callback or UI panel throws **3 consecutive runtime errors**, ModLoader automatically disables that callback/panel and logs the error once instead of spamming every frame.
 - **Keep `draw_fn` lightweight:** avoid allocating large strings or tables every frame; compute heavy values lazily or at a lower cadence.
 
-See [`../examples/lua_ui_panel/`](../examples/lua_ui_panel/) for a complete runnable mod combining a live FPS HUD with an interactive settings panel.
+See [`../examples/lua_ui_panel/`](../examples/lua_ui_panel/) for a complete runnable mod combining a live FPS HUD with an interactive settings panel, and [`../examples/lua_circle_minimap/`](../examples/lua_circle_minimap/) for a `frameless = true` circular HUD minimap.
 
 ## 6. Declarative Mod Config UI (`dt.config`, Gear Button in MODS)
 

@@ -71,7 +71,7 @@ An explicit `dt.game.set_feature_enabled` override takes precedence for the `wea
 
 ## Native game HUD
 
-`dt.hud.list()` gives the control slots whose hooks installed for the current session. The verified Steam build profiles (`27140130` and `27184849`) include `vehicle_hud`, `minimap`, `mission_note`, `stick_card`, `brief`, `balance`, `truck_card`, `track_card`, `tool_belt`, and `debug_dump` (with `site_map` read-only visibility via `dt.map`).
+`dt.hud.list()` gives the control slots whose hooks installed for the current session. The verified Steam build profiles (`27140130` and `27184849`) include `vehicle_hud`, `minimap`, `mission_note`, `stick_card`, `brief`, `balance`, `truck_card`, `track_card`, `tool_belt`, and `debug_dump` (`27184849` also captures `site_map` texture on ESC map open via `dt.map.textures()`, and `dt.map.markers()` reads active mod markers for custom circular HUDs such as `ui.map_circle`).
 
 Use v0.8.10-dev4 or newer for `balance`. Earlier development builds could observe the balance window in `dt.hud.windows()` even when its control hook failed.
 

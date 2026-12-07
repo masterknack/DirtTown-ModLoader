@@ -231,10 +231,34 @@ struct UiCanvasCmd {
     std::string text;
 };
 
+struct UiMapCircleOpts {
+    float radius = 92.0f;
+    float zoom_meters = 180.0f;
+    float center_x = 0.0f;
+    float center_z = 0.0f;
+    bool has_center = false;
+    float player_yaw_rad = 0.0f;
+    bool has_player_yaw = false;
+    bool rotate_with_heading = false;
+    float map_heading_rad = 0.0f;
+    float opacity = 0.94f;
+    bool prefer_site_map = true;
+    bool fallback_to_minimap = true;
+    bool show_north = true;
+    bool show_player_arrow = true;
+    bool show_markers = true;
+    bool show_vehicles = true;
+    uint32_t border_rgba = 0;
+    uint32_t bg_rgba = 0;
+    uint32_t player_rgba = 0;
+    uint32_t vehicle_rgba = 0;
+};
+
 struct UiDrawBridge {
     void* user = nullptr;
     bool (*begin_panel)(void* user, const char* id, const char* title,
-                        float x, float y, float width, bool hud, uint8_t anchor, bool* open_inout) = nullptr;
+                        float x, float y, float width, bool hud, bool frameless,
+                        uint8_t anchor, bool* open_inout) = nullptr;
     void (*end_panel)(void* user) = nullptr;
     void (*text)(void* user, const char* text, uint32_t rgba) = nullptr;
     void (*header)(void* user, const char* text) = nullptr;
@@ -283,6 +307,10 @@ struct UiDrawBridge {
                           float display_w, float display_h,
                           const UiCanvasCmd* overlays, size_t overlay_count,
                           float* rel_x_out, float* rel_y_out, bool* hovered_out) = nullptr;
+    bool (*map_circle)(void* user, const char* id_key, const UiMapCircleOpts& opts,
+                       const MapMarkerEntry* markers, size_t marker_count,
+                       const char** source_used_out, float* rel_x_out, float* rel_y_out,
+                       bool* hovered_out) = nullptr;
     void (*row)(void* user, const char* label, const char* value, uint32_t value_rgba) = nullptr;
     void (*badge)(void* user, const char* text, uint32_t bg_rgba, uint32_t fg_rgba) = nullptr;
     void (*banner)(void* user, const char* message, int kind) = nullptr;
