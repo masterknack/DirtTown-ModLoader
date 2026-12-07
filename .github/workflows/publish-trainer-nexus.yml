@@ -1,0 +1,170 @@
+name: Publish Dirt Town Trainer to Nexus Mods
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload Dirt Town Trainer to Nexus Mods after packaging
+        default: false
+        type: boolean
+      file_id:
+        description: Optional Nexus file ID override (auto-detected if mod 74 has a single file group)
+        type: string
+      file_description:
+        description: Optional short description for the uploaded file (255 chars max)
+        type: string
+      changelog:
+        description: Optional player-facing release notes for Nexus Mods
+        type: string
+      summary:
+        description: Optional replacement short description for the Nexus mod page (350 chars max)
+        type: string
+      description:
+        description: Optional replacement full description for the Nexus mod page (BBCode)
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nexus-trainer-publication
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      NEXUS_MOD_ID: '47764331298890'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Package standalone Dirt Town Trainer ZIP
+        id: pkg
+        shell: pwsh
+        env:
+          NEXUS_SUMMARY: ${{ inputs.summary }}
+          NEXUS_FILE_DESC: ${{ inputs.file_description }}
+        run: |
+          if ($env:NEXUS_SUMMARY -and ($env:NEXUS_SUMMARY.Trim() -replace '\s+', ' ').Length -gt 350) {
+            throw 'The Nexus mod page summary must be 350 characters or fewer.'
+          }
+          if ($env:NEXUS_FILE_DESC -and ($env:NEXUS_FILE_DESC.Trim() -replace '\s+', ' ').Length -gt 255) {
+            throw 'The Nexus file description must be 255 characters or fewer.'
+          }
+          python3 -c @'
+          import hashlib, os, pathlib, tomllib, zipfile
+          src = pathlib.Path('sdk/examples/lua_trainer')
+          manifest = tomllib.loads((src / 'mod.toml').read_text(encoding='utf-8'))
+          version = str(manifest['mod']['version']).strip()
+          out_dir = pathlib.Path('trainer-release')
+          out_dir.mkdir(parents=True, exist_ok=True)
+          zip_name = f'DirtTown-Trainer-{version}.zip'
+          zip_path = out_dir / zip_name
+          entries = [
+              ('DirtTown-Trainer/mod.toml', src / 'mod.toml'),
+              ('DirtTown-Trainer/README.md', src / 'README.md'),
+              ('DirtTown-Trainer/scripts/init.lua', src / 'scripts/init.lua'),
+          ]
+          with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for arc, fp in entries:
+                  zi = zipfile.ZipInfo(arc, date_time=(2026, 12, 7, 17, 0, 0))
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  zf.writestr(zi, fp.read_bytes())
+          digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          print(f'Packaged {zip_path} ({zip_path.stat().st_size} bytes, SHA-256 {digest})')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              f.write(f'version={version}\n')
+              f.write(f'zip_path={zip_path.as_posix()}\n')
+          '@
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to package Dirt Town Trainer ZIP.' }
+
+      - name: Check file groups and existing versions on Nexus Mods
+        id: nexus
+        shell: pwsh
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          INPUT_FILE_ID: ${{ inputs.file_id }}
+          VAR_FILE_ID: ${{ vars.NEXUS_TRAINER_FILE_ID }}
+          TRAINER_VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          if (-not $env:NEXUS_API_KEY) {
+            throw 'Set the NEXUSMODS_API_KEY Actions secret before running this workflow.'
+          }
+          $headers = @{ apikey = $env:NEXUS_API_KEY; Accept = 'application/json' }
+          $api = 'https://api.nexusmods.com/v3'
+          $groups = @((Invoke-RestMethod "$api/mods/$env:NEXUS_MOD_ID/files" -Headers $headers).data.mod_files)
+          $groups | Format-Table id, name
+          if ($env:PUBLISH -ne 'true') {
+            Write-Output 'Dry run complete.'
+            exit 0
+          }
+          $fileId = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_FILE_ID)) { $env:INPUT_FILE_ID.Trim() }
+                    elseif (-not [string]::IsNullOrWhiteSpace($env:VAR_FILE_ID)) { $env:VAR_FILE_ID.Trim() }
+                    elseif ($groups.Count -eq 1) { [string]$groups[0].id }
+                    else { throw "Specify file_id input or NEXUS_TRAINER_FILE_ID variable (found $($groups.Count) file groups)." }
+          if (-not ($groups | Where-Object { [string]$_.id -ceq $fileId })) {
+            throw "The file ID '$fileId' does not belong to Dirt Town Trainer (mod 74)."
+          }
+          $escaped = [Uri]::EscapeDataString($fileId)
+          $response = Invoke-RestMethod "$api/mod-files/$escaped/versions" -Headers $headers
+          if ('versions' -notin $response.data.PSObject.Properties.Name) { throw 'Could not read existing versions.' }
+          $current = $response.data.versions | Where-Object { $_.version -ceq $env:TRAINER_VERSION }
+          "file_id=$fileId" >> $env:GITHUB_OUTPUT
+          "trainer_upload=$(((-not $current)).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          if ($current) { Write-Output "Already on Nexus: Trainer v$env:TRAINER_VERSION ($($current.security_scan_status -join ', '))." }
+
+      - name: Upload Dirt Town Trainer
+        if: inputs.publish && steps.nexus.outputs.trainer_upload == 'true'
+        uses: Nexus-Mods/upload-action@98532f7670c27cbecc78fae03fa3e278147827e2 # v1.0.0-beta.11
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ steps.nexus.outputs.file_id }}
+          filename: ${{ steps.pkg.outputs.zip_path }}
+          version: ${{ steps.pkg.outputs.version }}
+          category: main
+          update_mod_version: true
+          display_name: Dirt Town Trainer ${{ steps.pkg.outputs.version }}
+          description: ${{ inputs.file_description || 'In-game Trainer for Dirt Town (singleplayer). Interactive click-to-teleport map, Fly / No Clip, vehicle teleport & summon, credits, weather/time, live vehicle tuning, paint, and compact HUD. Requires DirtTown ModLoader v0.8.12+.' }}
+
+      - name: Publish player-facing release notes once
+        if: inputs.publish && inputs.changelog != ''
+        shell: pwsh
+        env:
+          NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          NEXUS_CHANGELOG: ${{ inputs.changelog }}
+          NEXUS_VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          $url = "https://api.nexusmods.com/v3/mods/$env:NEXUS_MOD_ID/changelogs"
+          $headers = @{ apikey = $env:NEXUS_API_KEY; Accept = 'application/json' }
+          $page = 1
+          do {
+            $response = Invoke-RestMethod "${url}?page=$page&page_size=100" -Headers $headers
+            if ($response.data | Where-Object { $_.version -ceq $env:NEXUS_VERSION }) {
+              Write-Output 'A changelog entry already exists for this release.'
+              exit 0
+            }
+            $page++
+          } while ($response.data.Count -eq 100)
+          $body = @{ version = $env:NEXUS_VERSION; changelog = $env:NEXUS_CHANGELOG } | ConvertTo-Json -Compress
+          Invoke-RestMethod $url -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body | Out-Null
+
+      - name: Update the supplied Nexus mod page descriptions
+        if: inputs.publish && (inputs.summary != '' || inputs.description != '')
+        shell: pwsh
+        env:
+          NEXUS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          NEXUS_SUMMARY: ${{ inputs.summary }}
+          NEXUS_DESCRIPTION: ${{ inputs.description }}
+        run: |
+          $fields = @{}
+          if (-not [string]::IsNullOrWhiteSpace($env:NEXUS_SUMMARY)) { $fields.summary = $env:NEXUS_SUMMARY }
+          if (-not [string]::IsNullOrWhiteSpace($env:NEXUS_DESCRIPTION)) { $fields.description = $env:NEXUS_DESCRIPTION }
+          if (-not $fields.Count) { exit 0 }
+          $url = "https://api.nexusmods.com/v3/mods/$env:NEXUS_MOD_ID"
+          $headers = @{ apikey = $env:NEXUS_API_KEY; Accept = 'application/json' }
+          $body = $fields | ConvertTo-Json -Compress
+          Invoke-RestMethod $url -Method Patch -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body | Out-Null
