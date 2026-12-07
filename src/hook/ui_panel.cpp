@@ -1217,7 +1217,16 @@ struct LuaUiRenderContext {
     float content_w = 280.0f;
     float view_w = 1920.0f;
     float view_h = 1080.0f;
+    float mouse_x = -1.0e6f;
+    float mouse_y = -1.0e6f;
+    bool mouse_down = false;
+    bool mouse_clicked = false;
+    int scroll_depth = 0;
+    float saved_content_w[4]{};
 };
+
+bool g_prev_ui_mouse_down = false;
+std::string g_active_slider_id;
 
 MenuButton active_menu_button_fn() {
     return g_game_menu_button ? g_game_menu_button : g_ui.raw_menu_button;
@@ -1290,6 +1299,11 @@ bool lua_ui_begin_panel(void* user, const char* id, const char* title,
 
 void lua_ui_end_panel(void* user) {
     auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    while (ctx->scroll_depth > 0) {
+        --ctx->scroll_depth;
+        ctx->content_w = ctx->saved_content_w[ctx->scroll_depth];
+        if (g_ui.end_child) g_ui.end_child();
+    }
     if (ctx->frame_begun) {
         g_ui.panel_frame_end(ctx->frame_state);
         ctx->frame_begun = false;
@@ -1319,7 +1333,14 @@ bool lua_ui_button(void* user, const char* id_label, bool active) {
     return fn(id_label, ctx->theme_kind, active, 0.86f, nullptr);
 }
 
-void lua_ui_progress(void* user, float fraction, const char* label) {
+bool lua_ui_small_button(void* user, const char* id_label, bool active) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    MenuButton fn = active_menu_button_fn();
+    if (!fn || !id_label) return false;
+    return fn(id_label, ctx->theme_kind, active, 0.72f, nullptr);
+}
+
+void lua_ui_progress_colored(void* user, float fraction, const char* label, uint32_t fill_rgba) {
     auto* ctx = static_cast<LuaUiRenderContext*>(user);
     if (label && *label) {
         draw_wrapped_line(4, label, ctx->content_w, im_col32(28, 33, 41), ctx->font_sz * 0.14f);
@@ -1333,10 +1354,219 @@ void lua_ui_progress(void* user, float fraction, const char* label) {
     const float clamped = std::clamp(fraction, 0.0f, 1.0f);
     if (clamped > 0.001f) {
         const ImVec2 fill_max{pos.x + ctx->content_w * clamped, pos.y + bar_h};
-        g_ui.add_rect_filled(draw_list, &bg_min, &fill_max, im_col32(34, 148, 86, 240), 4.0f, 0);
+        g_ui.add_rect_filled(draw_list, &bg_min, &fill_max, fill_rgba, 4.0f, 0);
     }
     const ImVec2 step{ctx->content_w, bar_h + ctx->font_sz * 0.30f};
     g_ui.dummy(&step);
+}
+
+void lua_ui_progress(void* user, float fraction, const char* label) {
+    lua_ui_progress_colored(user, fraction, label, im_col32(34, 148, 86, 240));
+}
+
+bool lua_ui_slider_track(void* user, const char* id_key, float* fraction_inout,
+                         const char* label, const char* value_text) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!fraction_inout || !id_key) return false;
+    const float track_w = std::max(80.0f, ctx->content_w);
+    const ImVec2 head_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    float head_h = ctx->font_sz;
+    if (value_text && *value_text && g_ui.measure_text && g_ui.draw_text) {
+        const ImVec2 val_sz = unpack_vec2(g_ui.measure_text(4, value_text, track_w * 0.55f));
+        const float val_w = std::isfinite(val_sz.x) ? std::clamp(val_sz.x, 12.0f, track_w * 0.55f) : 48.0f;
+        const float lbl_w = std::max(40.0f, track_w - val_w - 8.0f);
+        if (label && *label) {
+            const ImVec2 lbl_sz = unpack_vec2(g_ui.measure_text(4, label, lbl_w));
+            g_ui.draw_text(4, pack_vec2(head_pos), label, lbl_w, im_col32(28, 33, 41));
+            if (std::isfinite(lbl_sz.y)) head_h = std::max(head_h, lbl_sz.y);
+        }
+        g_ui.draw_text(4, pack_vec2({head_pos.x + track_w - val_w, head_pos.y}),
+                       value_text, val_w + 4.0f, im_col32(22, 92, 54));
+        if (std::isfinite(val_sz.y)) head_h = std::max(head_h, val_sz.y);
+        const ImVec2 head_step{track_w, head_h + ctx->font_sz * 0.14f};
+        g_ui.dummy(&head_step);
+    } else if (label && *label) {
+        draw_wrapped_line(4, label, track_w, im_col32(28, 33, 41), ctx->font_sz * 0.14f);
+    }
+
+    void* const draw_list = g_ui.get_window_draw_list();
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const float bar_h = std::max(12.0f, ctx->font_sz * 0.72f);
+    const ImVec2 bg_min{pos.x, pos.y};
+    const ImVec2 bg_max{pos.x + track_w, pos.y + bar_h};
+
+    bool changed = false;
+    const bool hovered = !ctx->is_hud &&
+        ctx->mouse_x >= bg_min.x - 4.0f && ctx->mouse_x <= bg_max.x + 4.0f &&
+        ctx->mouse_y >= bg_min.y - 4.0f && ctx->mouse_y <= bg_max.y + 4.0f;
+    if (hovered && ctx->mouse_clicked) {
+        g_active_slider_id = id_key;
+    }
+    const bool dragging = !ctx->is_hud && ctx->mouse_down && g_active_slider_id == id_key;
+    if (dragging) {
+        const float next_frac = std::clamp((ctx->mouse_x - bg_min.x) / track_w, 0.0f, 1.0f);
+        if (std::fabs(next_frac - *fraction_inout) > 1e-5f) {
+            *fraction_inout = next_frac;
+            changed = true;
+        }
+    }
+
+    const float clamped = std::clamp(*fraction_inout, 0.0f, 1.0f);
+    const uint32_t bg_col = hovered || dragging ? im_col32(52, 60, 72, 225) : im_col32(42, 48, 58, 200);
+    const uint32_t fill_col = dragging ? im_col32(196, 128, 22, 245) : im_col32(34, 148, 86, 240);
+    g_ui.add_rect_filled(draw_list, &bg_min, &bg_max, bg_col, 5.0f, 0);
+    if (clamped > 0.001f) {
+        const ImVec2 fill_max{pos.x + track_w * clamped, pos.y + bar_h};
+        g_ui.add_rect_filled(draw_list, &bg_min, &fill_max, fill_col, 5.0f, 0);
+    }
+    const float knob_w = std::max(8.0f, bar_h * 0.72f);
+    const float knob_x = std::clamp(pos.x + track_w * clamped - knob_w * 0.5f, pos.x, pos.x + track_w - knob_w);
+    const ImVec2 knob_min{knob_x, pos.y - 1.5f};
+    const ImVec2 knob_max{knob_x + knob_w, pos.y + bar_h + 1.5f};
+    g_ui.add_rect_filled(draw_list, &knob_min, &knob_max, im_col32(246, 241, 228, 255), 3.0f, 0);
+
+    const ImVec2 step{track_w, bar_h + ctx->font_sz * 0.24f};
+    g_ui.dummy(&step);
+    return changed;
+}
+
+void lua_ui_row(void* user, const char* label, const char* value, uint32_t value_rgba) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!label && !value) return;
+    const float w = std::max(100.0f, ctx->content_w);
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    float row_h = ctx->font_sz;
+    float val_w = 0.0f;
+    if (value && *value && g_ui.measure_text) {
+        const ImVec2 vsz = unpack_vec2(g_ui.measure_text(4, value, w * 0.62f));
+        val_w = std::isfinite(vsz.x) ? std::clamp(vsz.x, 10.0f, w * 0.62f) : 48.0f;
+        if (std::isfinite(vsz.y)) row_h = std::max(row_h, vsz.y);
+    }
+    const float lbl_w = std::max(40.0f, w - val_w - 8.0f);
+    if (label && *label && g_ui.draw_text) {
+        if (g_ui.measure_text) {
+            const ImVec2 lsz = unpack_vec2(g_ui.measure_text(4, label, lbl_w));
+            if (std::isfinite(lsz.y)) row_h = std::max(row_h, lsz.y);
+        }
+        g_ui.draw_text(4, pack_vec2(pos), label, lbl_w, im_col32(74, 80, 90));
+    }
+    if (value && *value && g_ui.draw_text) {
+        g_ui.draw_text(4, pack_vec2({pos.x + w - val_w, pos.y}), value, val_w + 4.0f, value_rgba);
+    }
+    const ImVec2 step{w, row_h + ctx->font_sz * 0.20f};
+    g_ui.dummy(&step);
+}
+
+void lua_ui_badge(void* user, const char* text, uint32_t bg_rgba, uint32_t fg_rgba) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!text || !*text || !g_ui.get_window_draw_list || !g_ui.add_rect_filled) return;
+    void* const draw_list = g_ui.get_window_draw_list();
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const float pad_x = std::max(6.0f, ctx->font_sz * 0.42f);
+    const float pad_y = std::max(2.0f, ctx->font_sz * 0.14f);
+    ImVec2 tsz{ctx->font_sz * 2.5f, ctx->font_sz};
+    if (g_ui.measure_text) {
+        const ImVec2 measured = unpack_vec2(g_ui.measure_text(4, text, ctx->content_w));
+        if (std::isfinite(measured.x) && std::isfinite(measured.y)) tsz = measured;
+    }
+    const float pill_w = std::min(ctx->content_w, tsz.x + pad_x * 2.0f);
+    const float pill_h = tsz.y + pad_y * 2.0f;
+    const ImVec2 pmin{pos.x, pos.y};
+    const ImVec2 pmax{pos.x + pill_w, pos.y + pill_h};
+    g_ui.add_rect_filled(draw_list, &pmin, &pmax, bg_rgba, 4.0f, 0);
+    if (g_ui.draw_text) {
+        g_ui.draw_text(4, pack_vec2({pos.x + pad_x, pos.y + pad_y}), text, pill_w - pad_x, fg_rgba);
+    }
+    const ImVec2 step{pill_w, pill_h + ctx->font_sz * 0.14f};
+    g_ui.dummy(&step);
+}
+
+void lua_ui_banner(void* user, const char* message, int kind) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!message || !*message || !g_ui.get_window_draw_list || !g_ui.add_rect_filled) return;
+    void* const draw_list = g_ui.get_window_draw_list();
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const float w = std::max(100.0f, ctx->content_w);
+    const float accent_w = 4.0f;
+    const float pad_x = std::max(6.0f, ctx->font_sz * 0.45f);
+    const float pad_y = std::max(4.0f, ctx->font_sz * 0.28f);
+    const float text_w = std::max(60.0f, w - accent_w - pad_x * 2.0f);
+    float text_h = ctx->font_sz;
+    if (g_ui.measure_text) {
+        const ImVec2 m = unpack_vec2(g_ui.measure_text(4, message, text_w));
+        if (std::isfinite(m.y)) text_h = std::max(text_h, m.y);
+    }
+    const float box_h = text_h + pad_y * 2.0f;
+    uint32_t accent = im_col32(46, 98, 152, 240);
+    uint32_t tint = im_col32(226, 232, 240, 215);
+    if (kind == 1) { accent = im_col32(26, 138, 76, 245); tint = im_col32(220, 238, 224, 215); }
+    else if (kind == 2) { accent = im_col32(190, 120, 18, 245); tint = im_col32(244, 234, 210, 220); }
+    else if (kind == 3) { accent = im_col32(186, 40, 44, 245); tint = im_col32(244, 222, 222, 220); }
+    const ImVec2 bmin{pos.x, pos.y};
+    const ImVec2 bmax{pos.x + w, pos.y + box_h};
+    const ImVec2 amax{pos.x + accent_w, pos.y + box_h};
+    g_ui.add_rect_filled(draw_list, &bmin, &bmax, tint, 4.0f, 0);
+    g_ui.add_rect_filled(draw_list, &bmin, &amax, accent, 2.0f, 0);
+    if (g_ui.draw_text) {
+        g_ui.draw_text(4, pack_vec2({pos.x + accent_w + pad_x * 0.8f, pos.y + pad_y}),
+                       message, text_w, im_col32(24, 28, 36));
+    }
+    const ImVec2 step{w, box_h + ctx->font_sz * 0.24f};
+    g_ui.dummy(&step);
+}
+
+void lua_ui_color_swatch(void* user, const char* label, uint32_t rgba, float size) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!g_ui.get_window_draw_list || !g_ui.add_rect_filled) return;
+    void* const draw_list = g_ui.get_window_draw_list();
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const float sw = std::clamp(size > 0.0f ? size : ctx->font_sz * 1.25f, 10.0f, 64.0f);
+    const ImVec2 bmin{pos.x, pos.y};
+    const ImVec2 bmax{pos.x + sw, pos.y + sw};
+    const ImVec2 imin{pos.x + 1.5f, pos.y + 1.5f};
+    const ImVec2 imax{pos.x + sw - 1.5f, pos.y + sw - 1.5f};
+    g_ui.add_rect_filled(draw_list, &bmin, &bmax, im_col32(30, 34, 42, 235), 4.0f, 0);
+    g_ui.add_rect_filled(draw_list, &imin, &imax, rgba, 3.0f, 0);
+    float total_w = sw;
+    float total_h = sw;
+    if (label && *label && g_ui.draw_text) {
+        const float text_x = pos.x + sw + 8.0f;
+        const float text_w = std::max(40.0f, ctx->content_w - sw - 8.0f);
+        float text_y = pos.y + std::max(0.0f, (sw - ctx->font_sz) * 0.5f);
+        if (g_ui.measure_text) {
+            const ImVec2 m = unpack_vec2(g_ui.measure_text(4, label, text_w));
+            if (std::isfinite(m.y)) {
+                total_h = std::max(total_h, m.y);
+                text_y = pos.y + std::max(0.0f, (total_h - m.y) * 0.5f);
+            }
+            if (std::isfinite(m.x)) total_w = std::min(ctx->content_w, sw + 8.0f + m.x);
+        } else {
+            total_w = ctx->content_w;
+        }
+        g_ui.draw_text(4, pack_vec2({text_x, text_y}), label, text_w, im_col32(28, 33, 41));
+    }
+    const ImVec2 step{total_w, total_h + ctx->font_sz * 0.22f};
+    g_ui.dummy(&step);
+}
+
+bool lua_ui_begin_scroll(void* user, const char* id, float height) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!g_ui.begin_child || !g_ui.end_child || ctx->scroll_depth >= 4) return false;
+    const float h = std::clamp(height, 40.0f, 900.0f);
+    const ImVec2 sz{ctx->content_w, h};
+    const bool visible = g_ui.begin_child(id ? id : "##dtui.scroll", &sz, 0, 0);
+    ctx->saved_content_w[ctx->scroll_depth] = ctx->content_w;
+    ++ctx->scroll_depth;
+    ctx->content_w = std::max(120.0f, ctx->content_w - 14.0f);
+    return visible;
+}
+
+void lua_ui_end_scroll(void* user) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (ctx->scroll_depth <= 0) return;
+    --ctx->scroll_depth;
+    ctx->content_w = ctx->saved_content_w[ctx->scroll_depth];
+    if (g_ui.end_child) g_ui.end_child();
 }
 
 void lua_ui_separator(void* user) {
@@ -1661,10 +1891,24 @@ void imgui_render_detour() {
         }
 
         bool want_text_input = false;
+        float ui_mouse_x = -1.0e6f;
+        float ui_mouse_y = -1.0e6f;
+        bool ui_mouse_down = false;
         if (current_io) {
             const auto* io_bytes = static_cast<const uint8_t*>(current_io);
             want_text_input = (io_bytes[0xCB] != 0);
+            float mx = -1.0e6f, my = -1.0e6f;
+            std::memcpy(&mx, io_bytes + 0xF8, sizeof(float));
+            std::memcpy(&my, io_bytes + 0xFC, sizeof(float));
+            if (std::isfinite(mx) && std::isfinite(my)) {
+                ui_mouse_x = mx;
+                ui_mouse_y = my;
+            }
+            ui_mouse_down = (io_bytes[0x100] != 0);
         }
+        const bool ui_mouse_clicked = ui_mouse_down && !g_prev_ui_mouse_down;
+        g_prev_ui_mouse_down = ui_mouse_down;
+        if (!ui_mouse_down) g_active_slider_id.clear();
         script_host_poll_panel_hotkeys(game_fg, frame.in_menu, want_text_input);
 
         sim_input_on_frame_begin(frame.in_menu);
@@ -1676,6 +1920,10 @@ void imgui_render_detour() {
             LuaUiRenderContext render_ctx{};
             render_ctx.view_w = view_w;
             render_ctx.view_h = view_h;
+            render_ctx.mouse_x = ui_mouse_x;
+            render_ctx.mouse_y = ui_mouse_y;
+            render_ctx.mouse_down = ui_mouse_down;
+            render_ctx.mouse_clicked = ui_mouse_clicked;
             UiDrawBridge bridge{};
             bridge.user = &render_ctx;
             bridge.begin_panel = &lua_ui_begin_panel;
@@ -1683,7 +1931,16 @@ void imgui_render_detour() {
             bridge.text = &lua_ui_text;
             bridge.header = &lua_ui_header;
             bridge.button = &lua_ui_button;
+            bridge.small_button = &lua_ui_small_button;
             bridge.progress = &lua_ui_progress;
+            bridge.progress_colored = &lua_ui_progress_colored;
+            bridge.slider_track = &lua_ui_slider_track;
+            bridge.row = &lua_ui_row;
+            bridge.badge = &lua_ui_badge;
+            bridge.banner = &lua_ui_banner;
+            bridge.color_swatch = &lua_ui_color_swatch;
+            bridge.begin_scroll = &lua_ui_begin_scroll;
+            bridge.end_scroll = &lua_ui_end_scroll;
             bridge.separator = &lua_ui_separator;
             bridge.same_line = &lua_ui_same_line;
             bridge.spacer = &lua_ui_spacer;
@@ -1719,7 +1976,16 @@ void fill_native_hud_bridge(UiDrawBridge& bridge, LuaUiRenderContext& ctx, bool 
     bridge.text = &lua_ui_text;
     bridge.header = &lua_ui_header;
     bridge.button = &lua_ui_button;
+    bridge.small_button = &lua_ui_small_button;
     bridge.progress = &lua_ui_progress;
+    bridge.progress_colored = &lua_ui_progress_colored;
+    bridge.slider_track = &lua_ui_slider_track;
+    bridge.row = &lua_ui_row;
+    bridge.badge = &lua_ui_badge;
+    bridge.banner = &lua_ui_banner;
+    bridge.color_swatch = &lua_ui_color_swatch;
+    bridge.begin_scroll = &lua_ui_begin_scroll;
+    bridge.end_scroll = &lua_ui_end_scroll;
     bridge.separator = &lua_ui_separator;
     bridge.same_line = &lua_ui_same_line;
     bridge.spacer = &lua_ui_spacer;

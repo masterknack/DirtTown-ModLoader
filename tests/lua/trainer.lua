@@ -87,9 +87,9 @@ dt = {
 }
 dofile("sdk/examples/lua_trainer/scripts/init.lua")
 
-local last_texts, last_sliders = {}, {}
-local function frame(button, x, z, checkbox, slider_overrides)
-    last_texts, last_sliders = {}, {}
+local last_texts, last_sliders, last_badges, last_banners = {}, {}, {}, {}
+local function frame(button, x, z, checkbox, slider_overrides, preset_override)
+    last_texts, last_sliders, last_badges, last_banners = {}, {}, {}, {}
     panels.trainer.draw({
         button = function(label) return label == button end,
         slider = function(label, value)
@@ -102,6 +102,13 @@ local function frame(button, x, z, checkbox, slider_overrides)
             return value, false
         end,
         text = function(msg) last_texts[#last_texts + 1] = msg end,
+        row = function(label, value) last_texts[#last_texts + 1] = label .. ": " .. value end,
+        badge = function(text, kind) last_badges[#last_badges + 1] = {text = text, kind = kind} end,
+        banner = function(msg, kind) last_banners[#last_banners + 1] = {msg = msg, kind = kind} end,
+        presets = function(_, items, current)
+            if preset_override ~= nil then return preset_override, true end
+            return current, false
+        end,
         separator = noop, same_line = noop,
         checkbox = function(_, value)
             if checkbox ~= nil then return checkbox, true end
@@ -168,10 +175,14 @@ active_vehicle = {id = 7, name = "bandvagn", speed_kmh = 40.0, top_speed = 20.0,
 frame("Vehicle")
 frame(nil, nil, nil, nil, {["Live top speed (%)"] = 125})
 assert(has_text("Top speed: 72.0 km/h (stock 72.0 km/h)"))
+assert(#last_badges >= 1 and last_badges[1].text == "LIVE")
+assert(#last_banners >= 1)
 assert(#vehicle_sets == 1 and vehicle_sets[1].id == 7 and vehicle_sets[1].prop == "top_speed"
     and vehicle_sets[1].value == 25.0)
+frame(nil, nil, nil, nil, nil, 150)
+assert(#vehicle_sets == 2 and vehicle_sets[2].prop == "top_speed" and vehicle_sets[2].value == 30.0)
 frame("Restore top speed")
-assert(#vehicle_sets == 2 and vehicle_sets[2].prop == "top_speed" and vehicle_sets[2].value == nil)
+assert(#vehicle_sets == 3 and vehicle_sets[3].prop == "top_speed" and vehicle_sets[3].value == nil)
 -- Fail-closed fallback to read-only when capability is absent.
 caps.vehicle_top_speed = false
 frame(nil)

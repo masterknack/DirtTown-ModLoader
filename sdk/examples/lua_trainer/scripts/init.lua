@@ -547,30 +547,76 @@ local function format_session_stats()
     return "Stats: " .. table.concat(parts, "  |  ")
 end
 
+local function ui_row(ui, label, value, color)
+    if type(ui.row) == "function" then
+        ui.row(label, value, color)
+    else
+        ui.text(label .. ": " .. value, color)
+    end
+end
+
+local function ui_badge(ui, text, kind)
+    if type(ui.badge) == "function" then ui.badge(text, kind) end
+end
+
+local function ui_banner(ui, msg, kind)
+    if type(ui.banner) == "function" then
+        ui.banner(msg, kind)
+    else
+        ui.text(msg, kind)
+    end
+end
+
+local function ui_toggle(ui, label, value)
+    if type(ui.toggle) == "function" then return ui.toggle(label, value) end
+    return ui.checkbox(label, value)
+end
+
+local function ui_combo(ui, label, items, index, prev_lbl, next_lbl)
+    if type(ui.combo) == "function" then return ui.combo(label, items, index) end
+    local next_idx, changed = index, false
+    if ui.button(prev_lbl) then next_idx = (index - 2) % #items + 1; changed = true end
+    ui.same_line()
+    if ui.button(next_lbl) then next_idx = index % #items + 1; changed = true end
+    ui.text(string.format("%s: %s (%d / %d)", label, items[next_idx], next_idx, #items))
+    return next_idx, changed
+end
+
 local function draw_player(ui)
     local map = dt.has("map_api") and dt.map.current()
     if map then
-        ui.text(string.format("Map: %s (%s)", map.name, map.id))
+        ui_row(ui, "Map", string.format("%s (%s)", map.name, map.id))
     else
         ui.text("Current map unavailable.", "muted")
     end
     local session = dt.has("game_session") and dt.game.session()
     if session then
         local label = session.role and (session.mode .. " (" .. session.role .. ")") or session.mode
-        ui.text("Session: " .. label, "muted")
+        ui_row(ui, "Session", label, session.local_mutations and "ok" or "warn")
     end
     local player = local_player()
     if not player then
         ui.text("Local player snapshot unavailable.", "muted")
         return
     end
-    ui.text(player.mode == "seated" and ("Driving " .. player.name) or "On foot")
-    ui.text(string.format("Position (m): X %.1f  Y %.1f  Z %.1f", player.pos.x, player.pos.y, player.pos.z))
-    ui.text(string.format("Speed: %.1f km/h  |  Heading: %.0f deg",
+    if type(ui.badge) == "function" then
+        ui_badge(ui, player.mode == "seated" and ("SEATED: " .. player.name) or "ON FOOT",
+            player.mode == "seated" and "live" or "info")
+        if session then
+            ui.same_line()
+            ui_badge(ui, session.local_mutations and "LOCAL" or "READ-ONLY",
+                session.local_mutations and "ok" or "warn")
+        end
+    else
+        ui.text(player.mode == "seated" and ("Driving " .. player.name) or "On foot")
+    end
+    ui_row(ui, "Position (m)", string.format("X %.1f  Y %.1f  Z %.1f", player.pos.x, player.pos.y, player.pos.z))
+    ui_row(ui, "Speed / Heading", string.format("%.1f km/h  |  %.0f deg",
         player.speed_kmh, math.deg(player.yaw) % 360))
-    ui.text(string.format("Velocity (m/s): X %.1f  Y %.1f  Z %.1f", player.vel.x, player.vel.y, player.vel.z))
+    ui_row(ui, "Velocity (m/s)", string.format("X %.1f  Y %.1f  Z %.1f", player.vel.x, player.vel.y, player.vel.z))
     if player.mode == "seated" then
-        ui.text(player.rpm and string.format("Engine: %.0f RPM", player.rpm) or "Engine RPM unavailable.")
+        ui_row(ui, "Engine", player.rpm and string.format("%.0f RPM", player.rpm) or "Unavailable",
+            player.rpm and nil or "muted")
     end
     local stats_line = format_session_stats()
     if stats_line then ui.text(stats_line, "muted") end
@@ -758,22 +804,23 @@ local function draw_weather(ui)
     draw_time_of_day(ui)
 end
 
+local setup_labels = {}
+for i, s in ipairs(setups) do setup_labels[i] = s.label end
+
 local function draw_setup(ui)
     ui.separator()
+    ui_badge(ui, "RESTART", "restart")
     ui.text("Model-wide setup applies after restarting ModLoader.", "muted")
     if not local_player() then
         ui.text("Open a supported local game to edit a setup.", "muted")
         return
     end
-    if ui.button("Previous model") then setup_index = (setup_index - 2) % #setups + 1 end
-    ui.same_line()
-    if ui.button("Next model") then setup_index = setup_index % #setups + 1 end
+    setup_index = ui_combo(ui, "Model", setup_labels, setup_index, "Previous model", "Next model")
     local setup = setups[setup_index]
-    ui.text(string.format("%s (%d / %d)", setup.label, setup_index, #setups))
     ui.text("100% leaves the current configuration unchanged.", "muted")
     for _, field in ipairs(setup.fields) do
         setup.draft[field.key] = ui.slider(field.label .. " (%)", setup.draft[field.key],
-            min_percent, max_percent, 5)
+            min_percent, max_percent, 5, "%")
     end
     local save = ui.button("Save setup for next restart")
     local reset = ui.button("Restore model defaults after restart")
@@ -807,7 +854,7 @@ local function live_slider(ui, vehicle, label, property, actual, stock, min, max
         pending = nil
     end
     local percent = (pending and pending.value or actual) / stock * 100
-    local next_percent, changed = ui.slider(label, percent, min, max, 1)
+    local next_percent, changed = ui.slider(label, percent, min, max, 1, "%")
     if changed then
         local target = stock * next_percent / 100
         if set_vehicle(vehicle, property, target) then
@@ -856,6 +903,9 @@ local function draw_vehicle(ui)
     if vehicle.rpm then ui.text(string.format("Engine: %.0f RPM", vehicle.rpm)) end
     local has_live_top_speed = dt.has("vehicle_top_speed") and vehicle.top_speed
         and vehicle.stock_top_speed and vehicle.stock_top_speed > 0
+    if type(ui.badge) == "function" then
+        ui_badge(ui, has_live_top_speed and "LIVE" or "READ-ONLY", has_live_top_speed and "live" or "muted")
+    end
     if vehicle.top_speed then
         if has_live_top_speed then
             ui.text(string.format("Top speed: %.1f km/h (stock %.1f km/h)",
@@ -880,6 +930,20 @@ local function draw_vehicle(ui)
     if has_live_top_speed then
         live_slider(ui, vehicle, "Live top speed (%)", "top_speed",
             vehicle.top_speed, vehicle.stock_top_speed, 50, 150)
+        if type(ui.presets) == "function" then
+            local cur_pct = math.floor(((live_pending.top_speed and live_pending.top_speed.value or vehicle.top_speed)
+                / vehicle.stock_top_speed * 100) + 0.5)
+            local preset_pct, p_changed = ui.presets(nil, {
+                {label = "75%", value = 75}, {label = "100%", value = 100},
+                {label = "125%", value = 125}, {label = "150%", value = 150},
+            }, cur_pct)
+            if p_changed then
+                local target = vehicle.stock_top_speed * preset_pct / 100
+                if set_vehicle(vehicle, "top_speed", target) then
+                    live_pending.top_speed = {value = target}
+                end
+            end
+        end
         if ui.button("Restore top speed") then
             local ok, err = dt.vehicle.set(vehicle.id, "top_speed", nil)
             if ok then live_pending.top_speed = {value = vehicle.stock_top_speed} end
@@ -1205,11 +1269,14 @@ local function draw_hud(ui)
         report(ok and "Trainer HUD overrides released." or "Some Trainer HUD overrides could not be released.", ok)
     end
     ui.text("Hide rules apply only to the listed native elements.", "muted")
+    local scrolled = type(ui.begin_scroll) == "function" and #slots > 5
+    if scrolled then ui.begin_scroll("hud_slots", 180) end
     for _, slot in ipairs(slots) do
         local label = hud_names[slot] or slot
-        local hide, changed = ui.checkbox("Hide " .. label, hidden[slot] == true)
+        local hide, changed = ui_toggle(ui, "Hide " .. label, hidden[slot] == true)
         if changed then set_hud_hidden(slot, hide) end
     end
+    if scrolled then ui.end_scroll() end
 end
 
 local function save_bandvagn_color(part, color)
@@ -1244,22 +1311,22 @@ local function draw_paint(ui)
         end
     end
     local previous_model, previous_part = paint_model_index, paint_part_index
-    local next_model = ui.button("Previous paint model") and -1 or 0
-    ui.same_line()
-    if ui.button("Next paint model") then next_model = 1 end
-    if next_model ~= 0 then
-        paint_model_index = (paint_model_index - 1 + next_model) % #paint_models + 1
+    local model_labels = {}
+    for i, m in ipairs(paint_models) do model_labels[i] = delivery_labels[m.model] or m.model end
+    local next_model, model_changed = ui_combo(ui, "Model", model_labels, paint_model_index,
+        "Previous paint model", "Next paint model")
+    if model_changed then
+        paint_model_index = next_model
         paint_part_index = 1
     end
     local entry = paint_models[paint_model_index]
-    ui.text("Model: " .. (delivery_labels[entry.model] or entry.model))
 
-    if ui.button("Previous part") then paint_part_index = (paint_part_index - 2) % #entry.parts + 1 end
-    ui.same_line()
-    if ui.button("Next part") then paint_part_index = paint_part_index % #entry.parts + 1 end
+    local part_labels = {}
+    for i, p in ipairs(entry.parts) do part_labels[i] = p:gsub("_", " ") end
+    paint_part_index = ui_combo(ui, "Part", part_labels, paint_part_index, "Previous part", "Next part")
     local part = entry.parts[paint_part_index]
-    ui.text("Part: " .. part:gsub("_", " "))
     if entry.restart then
+        ui_badge(ui, "RESTART", "restart")
         ui.text("Changes all Bandvagns after restarting ModLoader. Use in local play.", "muted")
         if previous_model ~= paint_model_index or previous_part ~= paint_part_index then
             local color = dt.storage.get(bandvagn_paint_key .. part)
@@ -1268,11 +1335,26 @@ local function draw_paint(ui)
             end
         end
     else
+        ui_badge(ui, "LIVE PALETTE", "live")
         ui.text("Applies to matching vehicles using your local palette.", "muted")
     end
-    paint_rgb[1] = ui.slider("Red", paint_rgb[1], 0, 255, 1)
-    paint_rgb[2] = ui.slider("Green", paint_rgb[2], 0, 255, 1)
-    paint_rgb[3] = ui.slider("Blue", paint_rgb[3], 0, 255, 1)
+    if type(ui.color_picker) == "function" then
+        local nr, ng, nb, c_changed = ui.color_picker("Selected color",
+            paint_rgb[1] / 255, paint_rgb[2] / 255, paint_rgb[3] / 255)
+        if c_changed then
+            paint_rgb[1] = math.floor(nr * 255 + 0.5)
+            paint_rgb[2] = math.floor(ng * 255 + 0.5)
+            paint_rgb[3] = math.floor(nb * 255 + 0.5)
+        end
+    else
+        if type(ui.color_swatch) == "function" then
+            ui.color_swatch(string.format("#%02X%02X%02X", paint_rgb[1], paint_rgb[2], paint_rgb[3]),
+                paint_rgb[1] / 255, paint_rgb[2] / 255, paint_rgb[3] / 255)
+        end
+        paint_rgb[1] = ui.slider("Red", paint_rgb[1], 0, 255, 1)
+        paint_rgb[2] = ui.slider("Green", paint_rgb[2], 0, 255, 1)
+        paint_rgb[3] = ui.slider("Blue", paint_rgb[3], 0, 255, 1)
+    end
     if entry.restart then
         if ui.button("Save Bandvagn color for restart") then
             save_bandvagn_color(part, {paint_rgb[1] / 255, paint_rgb[2] / 255, paint_rgb[3] / 255})
@@ -1295,16 +1377,25 @@ local function draw_paint(ui)
     end
 end
 
+local page_index = 1
 local draw = {Player = draw_player, Credits = draw_credits, Weather = draw_weather, Vehicle = draw_vehicle,
     Delivery = draw_delivery, Paint = draw_paint, HUD = draw_hud}
 dt.ui.panel("trainer", "Dirt Town Trainer", function(ui)
-    for i, name in ipairs(pages) do
-        if i > 1 and i ~= 4 then ui.same_line() end
-        if ui.button(name, name == page) and name ~= page then page, status = name, nil end
+    for i, name in ipairs(pages) do if name == page then page_index = i; break end end
+    if type(ui.tabs) == "function" then
+        local next_idx, changed = ui.tabs(pages, page_index, 4)
+        if changed then page_index, page, status = next_idx, pages[next_idx], nil end
+    else
+        for i, name in ipairs(pages) do
+            if i > 1 and i ~= 4 then ui.same_line() end
+            if ui.button(name, name == page) and name ~= page then
+                page_index, page, status = i, name, nil
+            end
+        end
+        ui.separator()
     end
-    ui.separator()
     draw[page](ui)
-    if status then ui.text(status, status_color) end
+    if status then ui_banner(ui, status, status_color) end
 end, {open = true, auto_cursor = true, hotkey = "Ctrl+Shift+J", toolbar = "Trainer", width = 460, show_in = "gameplay"})
 
 dt.ui.panel(compact_hud_id, "TRAINER", draw_compact_hud, {

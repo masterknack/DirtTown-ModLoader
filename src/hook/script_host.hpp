@@ -227,7 +227,17 @@ struct UiDrawBridge {
     void (*text)(void* user, const char* text, uint32_t rgba) = nullptr;
     void (*header)(void* user, const char* text) = nullptr;
     bool (*button)(void* user, const char* id_label, bool active) = nullptr;
+    bool (*small_button)(void* user, const char* id_label, bool active) = nullptr;
     void (*progress)(void* user, float fraction, const char* label) = nullptr;
+    void (*progress_colored)(void* user, float fraction, const char* label, uint32_t fill_rgba) = nullptr;
+    bool (*slider_track)(void* user, const char* id_key, float* fraction_inout,
+                         const char* label, const char* value_text) = nullptr;
+    void (*row)(void* user, const char* label, const char* value, uint32_t value_rgba) = nullptr;
+    void (*badge)(void* user, const char* text, uint32_t bg_rgba, uint32_t fg_rgba) = nullptr;
+    void (*banner)(void* user, const char* message, int kind) = nullptr;
+    void (*color_swatch)(void* user, const char* label, uint32_t rgba, float size) = nullptr;
+    bool (*begin_scroll)(void* user, const char* id, float height) = nullptr;
+    void (*end_scroll)(void* user) = nullptr;
     void (*separator)(void* user) = nullptr;
     void (*same_line)(void* user, float spacing) = nullptr;
     void (*spacer)(void* user, float height) = nullptr;

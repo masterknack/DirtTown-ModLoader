@@ -234,6 +234,7 @@ struct ActiveUiDrawState {
     const UiDrawBridge* bridge = nullptr;
     std::string panel_key;
     unsigned int widget_seq = 0;
+    int scroll_depth = 0;
 };
 
 struct RegisteredMapMarker {
@@ -323,6 +324,9 @@ struct ScriptHostState {
     int frame_table_ref = LUA_NOREF;
     int ui_table_ref = LUA_NOREF;
     ActiveUiDrawState active_draw{};
+    std::unordered_map<std::string, bool> ui_widget_open;
+    float last_viewport_w = 0.0f;
+    float last_viewport_h = 0.0f;
     unsigned int loaded_scripts = 0;
     unsigned int failed_scripts = 0;
     unsigned int patches_applied = 0;
@@ -737,7 +741,9 @@ int lua_dt_has(lua_State* L) {
         std::strcmp(cap, "toml_patch") == 0 ||
         std::strcmp(cap, "toml_doc") == 0 ||
         std::strcmp(cap, "storage") == 0;
-    if (!supported && (std::strcmp(cap, "in_game_ui") == 0 || std::strcmp(cap, "hud_api") == 0)) {
+    if (!supported && (std::strcmp(cap, "in_game_ui") == 0 ||
+                       std::strcmp(cap, "hud_api") == 0 ||
+                       std::strcmp(cap, "ui_widgets") == 0)) {
         supported = g_in_game_ui_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "frame_events") == 0) {
         supported = g_frame_hook_active.load(std::memory_order_acquire);
@@ -1250,6 +1256,7 @@ uint32_t parse_lua_ui_color(lua_State* L, int idx) {
     if (lua_isstring(L, idx)) {
         const char* name = lua_tostring(L, idx);
         if (std::strcmp(name, "ok") == 0) return rgba_col32(18, 122, 64);
+        if (std::strcmp(name, "info") == 0) return rgba_col32(34, 88, 146);
         if (std::strcmp(name, "warn") == 0) return rgba_col32(174, 98, 12);
         if (std::strcmp(name, "error") == 0) return rgba_col32(186, 36, 44);
         if (std::strcmp(name, "muted") == 0) return rgba_col32(84, 92, 104);
@@ -1320,39 +1327,576 @@ int lua_ui_checkbox(lua_State* L) {
     return 2;
 }
 
-int lua_ui_slider(lua_State* L) {
+bool ui_invoke_small_button(const UiDrawBridge* bridge, const char* id_label, bool active) {
+    if (!bridge || !id_label) return false;
+    if (bridge->small_button) return bridge->small_button(bridge->user, id_label, active);
+    if (bridge->button) return bridge->button(bridge->user, id_label, active);
+    return false;
+}
+
+std::string format_ui_number(double value, double step, const char* unit) {
+    std::ostringstream oss;
+    const bool whole = (step >= 1.0 && std::fabs(value - std::round(value)) < 1e-6);
+    oss << std::fixed << std::setprecision(whole ? 0 : 2) << value;
+    if (unit && *unit) {
+        if (unit[0] != '%') oss << ' ';
+        oss << unit;
+    }
+    return oss.str();
+}
+
+double snap_ui_value(double raw, double min_v, double max_v, double step) {
+    const double clamped = std::clamp(raw, min_v, max_v);
+    if (step > 0.0 && std::isfinite(step)) {
+        const double steps = std::round((clamped - min_v) / step);
+        return std::clamp(min_v + steps * step, min_v, max_v);
+    }
+    return clamped;
+}
+
+bool get_ui_widget_open_flag(const std::string& key, bool default_open) {
+    auto it = g_host.ui_widget_open.find(key);
+    if (it != g_host.ui_widget_open.end()) return it->second;
+    if (g_host.ui_widget_open.size() < 512) {
+        g_host.ui_widget_open.emplace(key, default_open);
+    }
+    return default_open;
+}
+
+void set_ui_widget_open_flag(const std::string& key, bool open) {
+    auto it = g_host.ui_widget_open.find(key);
+    if (it != g_host.ui_widget_open.end()) {
+        it->second = open;
+    } else if (g_host.ui_widget_open.size() < 512) {
+        g_host.ui_widget_open.emplace(key, open);
+    }
+}
+
+int lua_ui_small_button(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = luaL_checkstring(L, 1);
+    const bool active = lua_toboolean(L, 2) != 0;
+    const std::string id_label = next_widget_id_label(label);
+    const bool pressed = ui_invoke_small_button(bridge, id_label.c_str(), active);
+    lua_pushboolean(L, pressed ? 1 : 0);
+    return 1;
+}
+
+int lua_ui_toggle(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = luaL_checkstring(L, 1);
+    const bool current = lua_toboolean(L, 2) != 0;
+    const std::string display = std::string(current ? "ON  | " : "OFF | ") + label;
+    const std::string id_label = next_widget_id_label(display.c_str());
+    const bool clicked = ui_invoke_small_button(bridge, id_label.c_str(), current);
+    const bool next_val = clicked ? !current : current;
+    lua_pushboolean(L, next_val ? 1 : 0);
+    lua_pushboolean(L, clicked ? 1 : 0);
+    return 2;
+}
+
+int lua_ui_slider_impl(lua_State* L, bool integer_mode) {
     const UiDrawBridge* bridge = require_active_ui_bridge(L);
     const char* label = luaL_checkstring(L, 1);
     double value = luaL_checknumber(L, 2);
     const double min_v = luaL_checknumber(L, 3);
     const double max_v = luaL_checknumber(L, 4);
     if (!std::isfinite(value) || !std::isfinite(min_v) || !std::isfinite(max_v) || max_v <= min_v) {
-        return luaL_error(L, "ui.slider expects finite value and max > min");
+        return luaL_error(L, "%s expects finite value and max > min",
+                          integer_mode ? "ui.slider_int" : "ui.slider");
     }
-    double step = lua_isnumber(L, 5) ? lua_tonumber(L, 5) : (max_v - min_v) * 0.05;
-    if (!std::isfinite(step) || step <= 0.0) step = (max_v - min_v) * 0.05;
+    double step = lua_isnumber(L, 5) ? lua_tonumber(L, 5)
+        : (integer_mode ? 1.0 : (max_v - min_v) * 0.05);
+    if (!std::isfinite(step) || step <= 0.0) {
+        step = integer_mode ? 1.0 : (max_v - min_v) * 0.05;
+    }
+    if (integer_mode) step = std::max(1.0, std::round(step));
+    const char* unit = lua_isstring(L, 6) ? lua_tostring(L, 6) : nullptr;
     value = std::clamp(value, min_v, max_v);
+    if (integer_mode) value = std::round(value);
 
-    std::ostringstream oss;
-    oss << label << ": " << std::fixed << std::setprecision(step >= 1.0 ? 0 : 2) << value;
-    const float frac = static_cast<float>((value - min_v) / (max_v - min_v));
-    if (bridge->progress) bridge->progress(bridge->user, frac, oss.str().c_str());
+    const std::string val_str = format_ui_number(value, step, unit);
+    float frac = static_cast<float>((value - min_v) / (max_v - min_v));
+    bool changed = false;
+
+    if (bridge->slider_track) {
+        const std::string track_key = next_widget_id_label("slider");
+        if (bridge->slider_track(bridge->user, track_key.c_str(), &frac, label, val_str.c_str())) {
+            const double raw = min_v + static_cast<double>(std::clamp(frac, 0.0f, 1.0f)) * (max_v - min_v);
+            const double snapped = integer_mode
+                ? std::clamp(std::round(snap_ui_value(raw, min_v, max_v, step)), min_v, max_v)
+                : snap_ui_value(raw, min_v, max_v, step);
+            if (std::fabs(snapped - value) > 1e-9) {
+                value = snapped;
+                changed = true;
+            }
+        }
+    } else if (bridge->progress) {
+        const std::string header = std::string(label) + ": " + val_str;
+        bridge->progress(bridge->user, frac, header.c_str());
+    }
 
     const std::string minus_id = next_widget_id_label("-");
     const std::string plus_id = next_widget_id_label("+");
-    bool changed = false;
-    if (bridge->button && bridge->button(bridge->user, minus_id.c_str(), false)) {
+    if (ui_invoke_small_button(bridge, minus_id.c_str(), false)) {
         value = std::clamp(value - step, min_v, max_v);
+        if (integer_mode) value = std::round(value);
         changed = true;
     }
     if (bridge->same_line) bridge->same_line(bridge->user, 6.0f);
-    if (bridge->button && bridge->button(bridge->user, plus_id.c_str(), false)) {
+    if (ui_invoke_small_button(bridge, plus_id.c_str(), false)) {
         value = std::clamp(value + step, min_v, max_v);
+        if (integer_mode) value = std::round(value);
         changed = true;
+    }
+    if (integer_mode) {
+        lua_pushinteger(L, static_cast<lua_Integer>(std::llround(value)));
+    } else {
+        lua_pushnumber(L, value);
+    }
+    lua_pushboolean(L, changed ? 1 : 0);
+    return 2;
+}
+
+int lua_ui_slider(lua_State* L) {
+    return lua_ui_slider_impl(L, false);
+}
+
+int lua_ui_slider_int(lua_State* L) {
+    return lua_ui_slider_impl(L, true);
+}
+
+int lua_ui_stepper(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = luaL_checkstring(L, 1);
+    double value = luaL_checknumber(L, 2);
+    const double min_v = luaL_checknumber(L, 3);
+    const double max_v = luaL_checknumber(L, 4);
+    if (!std::isfinite(value) || !std::isfinite(min_v) || !std::isfinite(max_v) || max_v <= min_v) {
+        return luaL_error(L, "ui.stepper expects finite value and max > min");
+    }
+    double step = lua_isnumber(L, 5) ? lua_tonumber(L, 5) : 1.0;
+    if (!std::isfinite(step) || step <= 0.0) step = 1.0;
+    const char* unit = lua_isstring(L, 6) ? lua_tostring(L, 6) : nullptr;
+    value = std::clamp(value, min_v, max_v);
+
+    const std::string val_str = format_ui_number(value, step, unit);
+    if (bridge->row) {
+        bridge->row(bridge->user, label, val_str.c_str(), rgba_col32(28, 33, 41));
+    } else if (bridge->text) {
+        const std::string line = std::string(label) + ": " + val_str;
+        bridge->text(bridge->user, line.c_str(), rgba_col32(28, 33, 41));
+    }
+    const std::string minus_id = next_widget_id_label("-");
+    const std::string plus_id = next_widget_id_label("+");
+    bool changed = false;
+    if (ui_invoke_small_button(bridge, minus_id.c_str(), false)) {
+        const double next_v = std::clamp(value - step, min_v, max_v);
+        if (next_v != value) { value = next_v; changed = true; }
+    }
+    if (bridge->same_line) bridge->same_line(bridge->user, 6.0f);
+    if (ui_invoke_small_button(bridge, plus_id.c_str(), false)) {
+        const double next_v = std::clamp(value + step, min_v, max_v);
+        if (next_v != value) { value = next_v; changed = true; }
     }
     lua_pushnumber(L, value);
     lua_pushboolean(L, changed ? 1 : 0);
     return 2;
+}
+
+int lua_ui_tabs(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    luaL_checktype(L, 1, LUA_TTABLE);
+    const lua_Integer count = static_cast<lua_Integer>(lua_rawlen(L, 1));
+    if (count < 1 || count > 16) {
+        return luaL_error(L, "ui.tabs expects a non-empty array of 1..16 tab labels");
+    }
+    lua_Integer active = luaL_optinteger(L, 2, 1);
+    if (active < 1 || active > count) active = 1;
+    const lua_Integer per_row = luaL_optinteger(L, 3, 4);
+    const lua_Integer wrap_n = std::clamp<lua_Integer>(per_row, 1, 16);
+
+    lua_Integer next_active = active;
+    bool changed = false;
+    for (lua_Integer i = 1; i <= count; ++i) {
+        lua_rawgeti(L, 1, i);
+        const char* tab_lbl = luaL_checkstring(L, -1);
+        if ((i - 1) % wrap_n != 0 && bridge->same_line) {
+            bridge->same_line(bridge->user, 4.0f);
+        }
+        const std::string id_label = next_widget_id_label(tab_lbl);
+        if (ui_invoke_small_button(bridge, id_label.c_str(), i == active)) {
+            if (i != active) {
+                next_active = i;
+                changed = true;
+            }
+        }
+        lua_pop(L, 1);
+    }
+    if (bridge->separator) bridge->separator(bridge->user);
+    lua_pushinteger(L, next_active);
+    lua_pushboolean(L, changed ? 1 : 0);
+    return 2;
+}
+
+int lua_ui_combo(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const lua_Integer count = static_cast<lua_Integer>(lua_rawlen(L, 2));
+    if (count < 1 || count > 64) {
+        return luaL_error(L, "ui.combo expects a non-empty array of 1..64 items");
+    }
+    lua_Integer selected = luaL_optinteger(L, 3, 1);
+    if (selected < 1 || selected > count) selected = 1;
+
+    std::vector<std::string> items;
+    items.reserve(static_cast<size_t>(count));
+    for (lua_Integer i = 1; i <= count; ++i) {
+        lua_rawgeti(L, 2, i);
+        const char* s = luaL_checkstring(L, -1);
+        items.emplace_back(s ? s : "");
+        lua_pop(L, 1);
+    }
+
+    const std::string state_key = g_host.active_draw.panel_key + "|combo|" + std::string(label);
+    bool open = get_ui_widget_open_flag(state_key, false);
+
+    if (bridge->row) {
+        const std::string idx_text = std::to_string(selected) + " / " + std::to_string(count);
+        bridge->row(bridge->user, label, idx_text.c_str(), rgba_col32(84, 92, 104));
+    } else if (bridge->text) {
+        bridge->text(bridge->user, label, rgba_col32(84, 92, 104));
+    }
+
+    bool changed = false;
+    lua_Integer next_sel = selected;
+    const std::string prev_id = next_widget_id_label("<");
+    if (ui_invoke_small_button(bridge, prev_id.c_str(), false)) {
+        next_sel = (selected - 2 + count) % count + 1;
+        changed = (next_sel != selected);
+    }
+    if (bridge->same_line) bridge->same_line(bridge->user, 4.0f);
+    const std::string cur_lbl = items[static_cast<size_t>(selected - 1)] + (open ? " [v]" : " [>]");
+    const std::string cur_id = next_widget_id_label(cur_lbl.c_str());
+    if (ui_invoke_small_button(bridge, cur_id.c_str(), open)) {
+        open = !open;
+        set_ui_widget_open_flag(state_key, open);
+    }
+    if (bridge->same_line) bridge->same_line(bridge->user, 4.0f);
+    const std::string next_id = next_widget_id_label(">");
+    if (ui_invoke_small_button(bridge, next_id.c_str(), false)) {
+        next_sel = (selected % count) + 1;
+        changed = (next_sel != selected);
+    }
+
+    if (open) {
+        for (lua_Integer i = 1; i <= count; ++i) {
+            const std::string opt_lbl = (i == selected ? "* " : "  ") + items[static_cast<size_t>(i - 1)];
+            const std::string opt_id = next_widget_id_label(opt_lbl.c_str());
+            if (ui_invoke_small_button(bridge, opt_id.c_str(), i == selected)) {
+                next_sel = i;
+                changed = (next_sel != selected);
+                open = false;
+                set_ui_widget_open_flag(state_key, false);
+            }
+        }
+    }
+
+    lua_pushinteger(L, next_sel);
+    lua_pushboolean(L, changed ? 1 : 0);
+    return 2;
+}
+
+int lua_ui_presets(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const lua_Integer count = static_cast<lua_Integer>(lua_rawlen(L, 2));
+    if (count < 1 || count > 16) {
+        return luaL_error(L, "ui.presets expects a non-empty array of 1..16 options");
+    }
+    const bool has_current = !lua_isnoneornil(L, 3);
+    if (label && *label && bridge->text) {
+        bridge->text(bridge->user, label, rgba_col32(84, 92, 104));
+    }
+
+    int clicked_idx = 0;
+    bool clicked_has_value = false;
+    for (lua_Integer i = 1; i <= count; ++i) {
+        if (i > 1 && (i - 1) % 4 != 0 && bridge->same_line) {
+            bridge->same_line(bridge->user, 4.0f);
+        }
+        lua_rawgeti(L, 2, i);
+        std::string item_label;
+        bool is_active = false;
+        if (lua_isstring(L, -1)) {
+            item_label = lua_tostring(L, -1);
+            if (has_current && lua_isinteger(L, 3) && lua_tointeger(L, 3) == i) is_active = true;
+        } else if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "label");
+            const char* lbl = luaL_checkstring(L, -1);
+            item_label = lbl ? lbl : "";
+            lua_pop(L, 1);
+            if (has_current) {
+                lua_getfield(L, -1, "value");
+                if (!lua_isnil(L, -1) && lua_compare(L, -1, 3, LUA_OPEQ)) is_active = true;
+                lua_pop(L, 1);
+            }
+        } else {
+            lua_pop(L, 1);
+            return luaL_error(L, "ui.presets entries must be strings or { label = ..., value = ... } tables");
+        }
+        const std::string id_label = next_widget_id_label(item_label.c_str());
+        if (ui_invoke_small_button(bridge, id_label.c_str(), is_active)) {
+            clicked_idx = static_cast<int>(i);
+            if (lua_istable(L, -1)) {
+                lua_getfield(L, -1, "value");
+                clicked_has_value = !lua_isnil(L, -1);
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    }
+
+    if (clicked_idx > 0) {
+        if (clicked_has_value) {
+            lua_rawgeti(L, 2, clicked_idx);
+            lua_getfield(L, -1, "value");
+            lua_remove(L, -2);
+        } else {
+            lua_pushinteger(L, clicked_idx);
+        }
+        lua_pushboolean(L, 1);
+        return 2;
+    }
+    if (has_current) {
+        lua_pushvalue(L, 3);
+    } else {
+        lua_pushnil(L);
+    }
+    lua_pushboolean(L, 0);
+    return 2;
+}
+
+int lua_ui_row(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = luaL_checkstring(L, 1);
+    const char* value = luaL_checkstring(L, 2);
+    const uint32_t color = parse_lua_ui_color(L, 3);
+    if (bridge->row) {
+        bridge->row(bridge->user, label, value, color);
+    } else if (bridge->text) {
+        const std::string line = std::string(label) + ": " + value;
+        bridge->text(bridge->user, line.c_str(), color);
+    }
+    return 0;
+}
+
+int lua_ui_badge(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* text = luaL_checkstring(L, 1);
+    uint32_t bg = rgba_col32(58, 72, 92, 230);
+    uint32_t fg = rgba_col32(246, 243, 236, 255);
+    if (lua_isstring(L, 2)) {
+        const char* kind = lua_tostring(L, 2);
+        if (std::strcmp(kind, "ok") == 0 || std::strcmp(kind, "live") == 0) {
+            bg = rgba_col32(24, 132, 72, 240);
+        } else if (std::strcmp(kind, "warn") == 0 || std::strcmp(kind, "restart") == 0) {
+            bg = rgba_col32(184, 114, 18, 240);
+        } else if (std::strcmp(kind, "error") == 0) {
+            bg = rgba_col32(182, 38, 44, 240);
+        } else if (std::strcmp(kind, "info") == 0) {
+            bg = rgba_col32(38, 92, 148, 240);
+        } else if (std::strcmp(kind, "muted") == 0) {
+            bg = rgba_col32(110, 116, 126, 225);
+        }
+    } else if (lua_istable(L, 2)) {
+        bg = parse_lua_ui_color(L, 2);
+    }
+    if (bridge->badge) {
+        bridge->badge(bridge->user, text, bg, fg);
+    } else if (bridge->text) {
+        const std::string fallback = "[" + std::string(text) + "]";
+        bridge->text(bridge->user, fallback.c_str(), bg);
+    }
+    return 0;
+}
+
+int lua_ui_banner(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* msg = luaL_checkstring(L, 1);
+    int kind = 0;
+    if (lua_isstring(L, 2)) {
+        const char* k = lua_tostring(L, 2);
+        if (std::strcmp(k, "ok") == 0) kind = 1;
+        else if (std::strcmp(k, "warn") == 0) kind = 2;
+        else if (std::strcmp(k, "error") == 0) kind = 3;
+    }
+    if (bridge->banner) {
+        bridge->banner(bridge->user, msg, kind);
+    } else if (bridge->text) {
+        bridge->text(bridge->user, msg, parse_lua_ui_color(L, 2));
+    }
+    return 0;
+}
+
+int lua_ui_section(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* title = luaL_checkstring(L, 1);
+    const bool default_open = lua_isnoneornil(L, 2) ? false : (lua_toboolean(L, 2) != 0);
+    const std::string state_key = g_host.active_draw.panel_key + "|sec|" + std::string(title);
+    bool open = get_ui_widget_open_flag(state_key, default_open);
+    const std::string lbl = std::string(open ? "[-] " : "[+] ") + title;
+    const std::string id_label = next_widget_id_label(lbl.c_str());
+    if (ui_invoke_small_button(bridge, id_label.c_str(), open)) {
+        open = !open;
+        set_ui_widget_open_flag(state_key, open);
+    }
+    lua_pushboolean(L, open ? 1 : 0);
+    return 1;
+}
+
+int lua_ui_begin_scroll(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* id = luaL_checkstring(L, 1);
+    const double height = luaL_checknumber(L, 2);
+    if (!std::isfinite(height) || height < 20.0 || height > 2000.0) {
+        return luaL_error(L, "ui.begin_scroll expects finite height between 20 and 2000");
+    }
+    if (!bridge->begin_scroll || !bridge->end_scroll || g_host.active_draw.scroll_depth >= 4) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    const std::string child_id = next_widget_id_label(id);
+    const bool visible = bridge->begin_scroll(bridge->user, child_id.c_str(), static_cast<float>(height));
+    ++g_host.active_draw.scroll_depth;
+    lua_pushboolean(L, visible ? 1 : 0);
+    return 1;
+}
+
+int lua_ui_end_scroll(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    if (g_host.active_draw.scroll_depth > 0) {
+        --g_host.active_draw.scroll_depth;
+        if (bridge->end_scroll) bridge->end_scroll(bridge->user);
+    }
+    return 0;
+}
+
+uint32_t rgb01_to_col32(double r, double g, double b) {
+    const auto c = [](double v) -> uint8_t {
+        if (!std::isfinite(v)) return 0;
+        return static_cast<uint8_t>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0));
+    };
+    return rgba_col32(c(r), c(g), c(b), 255);
+}
+
+int lua_ui_color_swatch(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = lua_isstring(L, 1) ? lua_tostring(L, 1) : "";
+    double r = 0.0, g = 0.0, b = 0.0;
+    float size = 0.0f;
+    if (lua_istable(L, 2)) {
+        lua_rawgeti(L, 2, 1); r = luaL_checknumber(L, -1); lua_pop(L, 1);
+        lua_rawgeti(L, 2, 2); g = luaL_checknumber(L, -1); lua_pop(L, 1);
+        lua_rawgeti(L, 2, 3); b = luaL_checknumber(L, -1); lua_pop(L, 1);
+        if (lua_isnumber(L, 3)) size = static_cast<float>(lua_tonumber(L, 3));
+    } else {
+        r = luaL_checknumber(L, 2);
+        g = luaL_checknumber(L, 3);
+        b = luaL_checknumber(L, 4);
+        if (lua_isnumber(L, 5)) size = static_cast<float>(lua_tonumber(L, 5));
+    }
+    if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+        return luaL_error(L, "ui.color_swatch expects finite RGB values in 0..1");
+    }
+    const uint32_t col = rgb01_to_col32(r, g, b);
+    if (bridge->color_swatch) {
+        bridge->color_swatch(bridge->user, label, col, size);
+    } else if (bridge->text && label && *label) {
+        bridge->text(bridge->user, label, col);
+    }
+    return 0;
+}
+
+int lua_ui_color_picker(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = luaL_checkstring(L, 1);
+    double r = luaL_checknumber(L, 2);
+    double g = luaL_checknumber(L, 3);
+    double b = luaL_checknumber(L, 4);
+    if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+        return luaL_error(L, "ui.color_picker expects finite RGB values in 0..1");
+    }
+    r = std::clamp(r, 0.0, 1.0);
+    g = std::clamp(g, 0.0, 1.0);
+    b = std::clamp(b, 0.0, 1.0);
+    bool changed = false;
+
+    const int ri = static_cast<int>(std::lround(r * 255.0));
+    const int gi = static_cast<int>(std::lround(g * 255.0));
+    const int bi = static_cast<int>(std::lround(b * 255.0));
+    char hex_buf[96]{};
+    std::snprintf(hex_buf, sizeof(hex_buf), "%s  #%02X%02X%02X (%d, %d, %d)",
+                  label, ri, gi, bi, ri, gi, bi);
+    if (bridge->color_swatch) {
+        bridge->color_swatch(bridge->user, hex_buf, rgb01_to_col32(r, g, b), 0.0f);
+    } else if (bridge->text) {
+        bridge->text(bridge->user, hex_buf, rgb01_to_col32(r, g, b));
+    }
+
+    struct SwatchPreset { const char* name; double r, g, b; };
+    static constexpr SwatchPreset kSwatches[] = {
+        {"Red", 0.85, 0.16, 0.14},
+        {"Amber", 0.90, 0.56, 0.08},
+        {"Green", 0.16, 0.56, 0.28},
+        {"Teal", 0.12, 0.56, 0.66},
+        {"Slate", 0.24, 0.30, 0.38},
+        {"White", 0.92, 0.92, 0.89},
+    };
+    for (size_t i = 0; i < sizeof(kSwatches) / sizeof(kSwatches[0]); ++i) {
+        if (i > 0 && bridge->same_line) bridge->same_line(bridge->user, 4.0f);
+        const std::string sid = next_widget_id_label(kSwatches[i].name);
+        if (ui_invoke_small_button(bridge, sid.c_str(), false)) {
+            r = kSwatches[i].r; g = kSwatches[i].g; b = kSwatches[i].b;
+            changed = true;
+        }
+    }
+
+    auto channel_slider = [&](const char* cname, double& ch) {
+        double v255 = std::round(ch * 255.0);
+        const std::string vstr = std::to_string(static_cast<int>(v255));
+        float frac = static_cast<float>(v255 / 255.0);
+        if (bridge->slider_track) {
+            const std::string tk = next_widget_id_label(cname);
+            if (bridge->slider_track(bridge->user, tk.c_str(), &frac, cname, vstr.c_str())) {
+                const double nv = std::clamp(std::round(static_cast<double>(frac) * 255.0), 0.0, 255.0);
+                if (nv != v255) { v255 = nv; ch = v255 / 255.0; changed = true; }
+            }
+        } else if (bridge->progress) {
+            const std::string lbl = std::string(cname) + ": " + vstr;
+            bridge->progress(bridge->user, frac, lbl.c_str());
+        }
+        const std::string mid = next_widget_id_label("-");
+        const std::string pid = next_widget_id_label("+");
+        if (ui_invoke_small_button(bridge, mid.c_str(), false)) {
+            v255 = std::clamp(v255 - 5.0, 0.0, 255.0); ch = v255 / 255.0; changed = true;
+        }
+        if (bridge->same_line) bridge->same_line(bridge->user, 4.0f);
+        if (ui_invoke_small_button(bridge, pid.c_str(), false)) {
+            v255 = std::clamp(v255 + 5.0, 0.0, 255.0); ch = v255 / 255.0; changed = true;
+        }
+    };
+    channel_slider("Red", r);
+    channel_slider("Green", g);
+    channel_slider("Blue", b);
+
+    lua_pushnumber(L, r);
+    lua_pushnumber(L, g);
+    lua_pushnumber(L, b);
+    lua_pushboolean(L, changed ? 1 : 0);
+    return 4;
 }
 
 int lua_ui_progress(lua_State* L) {
@@ -1360,7 +1904,11 @@ int lua_ui_progress(lua_State* L) {
     const double frac = luaL_checknumber(L, 1);
     const char* label = lua_isstring(L, 2) ? lua_tostring(L, 2) : nullptr;
     const float clamped = std::isfinite(frac) ? static_cast<float>(std::clamp(frac, 0.0, 1.0)) : 0.0f;
-    if (bridge->progress) bridge->progress(bridge->user, clamped, label);
+    if (!lua_isnoneornil(L, 3) && bridge->progress_colored) {
+        bridge->progress_colored(bridge->user, clamped, label, parse_lua_ui_color(L, 3));
+    } else if (bridge->progress) {
+        bridge->progress(bridge->user, clamped, label);
+    }
     return 0;
 }
 
@@ -1386,15 +1934,30 @@ int lua_ui_spacer(lua_State* L) {
 
 void push_scoped_ui_table(lua_State* L) {
     lua_newtable(L);
-    lua_pushcfunction(L, &lua_ui_text);      lua_setfield(L, -2, "text");
-    lua_pushcfunction(L, &lua_ui_header);    lua_setfield(L, -2, "header");
-    lua_pushcfunction(L, &lua_ui_button);    lua_setfield(L, -2, "button");
-    lua_pushcfunction(L, &lua_ui_checkbox);  lua_setfield(L, -2, "checkbox");
-    lua_pushcfunction(L, &lua_ui_slider);    lua_setfield(L, -2, "slider");
-    lua_pushcfunction(L, &lua_ui_progress);  lua_setfield(L, -2, "progress");
-    lua_pushcfunction(L, &lua_ui_separator); lua_setfield(L, -2, "separator");
-    lua_pushcfunction(L, &lua_ui_same_line); lua_setfield(L, -2, "same_line");
-    lua_pushcfunction(L, &lua_ui_spacer);    lua_setfield(L, -2, "spacer");
+    lua_pushcfunction(L, &lua_ui_text);          lua_setfield(L, -2, "text");
+    lua_pushcfunction(L, &lua_ui_header);        lua_setfield(L, -2, "header");
+    lua_pushcfunction(L, &lua_ui_button);        lua_setfield(L, -2, "button");
+    lua_pushcfunction(L, &lua_ui_small_button);  lua_setfield(L, -2, "small_button");
+    lua_pushcfunction(L, &lua_ui_checkbox);      lua_setfield(L, -2, "checkbox");
+    lua_pushcfunction(L, &lua_ui_toggle);        lua_setfield(L, -2, "toggle");
+    lua_pushcfunction(L, &lua_ui_slider);        lua_setfield(L, -2, "slider");
+    lua_pushcfunction(L, &lua_ui_slider_int);    lua_setfield(L, -2, "slider_int");
+    lua_pushcfunction(L, &lua_ui_stepper);       lua_setfield(L, -2, "stepper");
+    lua_pushcfunction(L, &lua_ui_tabs);          lua_setfield(L, -2, "tabs");
+    lua_pushcfunction(L, &lua_ui_combo);         lua_setfield(L, -2, "combo");
+    lua_pushcfunction(L, &lua_ui_presets);       lua_setfield(L, -2, "presets");
+    lua_pushcfunction(L, &lua_ui_row);           lua_setfield(L, -2, "row");
+    lua_pushcfunction(L, &lua_ui_badge);         lua_setfield(L, -2, "badge");
+    lua_pushcfunction(L, &lua_ui_banner);        lua_setfield(L, -2, "banner");
+    lua_pushcfunction(L, &lua_ui_section);       lua_setfield(L, -2, "section");
+    lua_pushcfunction(L, &lua_ui_begin_scroll);  lua_setfield(L, -2, "begin_scroll");
+    lua_pushcfunction(L, &lua_ui_end_scroll);    lua_setfield(L, -2, "end_scroll");
+    lua_pushcfunction(L, &lua_ui_color_swatch);  lua_setfield(L, -2, "color_swatch");
+    lua_pushcfunction(L, &lua_ui_color_picker);  lua_setfield(L, -2, "color_picker");
+    lua_pushcfunction(L, &lua_ui_progress);      lua_setfield(L, -2, "progress");
+    lua_pushcfunction(L, &lua_ui_separator);     lua_setfield(L, -2, "separator");
+    lua_pushcfunction(L, &lua_ui_same_line);     lua_setfield(L, -2, "same_line");
+    lua_pushcfunction(L, &lua_ui_spacer);        lua_setfield(L, -2, "spacer");
 }
 
 bool parse_panel_hotkey(const std::string& raw, PanelHotkey& out, std::string& err_out);
@@ -2630,6 +3193,12 @@ int lua_dt_ui_set_cursor_mode(lua_State* L) {
     return 0;
 }
 
+int lua_dt_ui_screen_size(lua_State* L) {
+    lua_pushnumber(L, g_host.last_viewport_w);
+    lua_pushnumber(L, g_host.last_viewport_h);
+    return 2;
+}
+
 // --- dt.world / dt.camera / dt.map / dt.hud bindings (v0.8.8) ---
 
 bool finite_float(double value) {
@@ -3779,6 +4348,10 @@ bool invoke_hud_callback_locked(lua_State* L, std::vector<RegisteredHudCallback>
     lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
     const int status = lua_pcall(L, 1, 0, 0);
     lua_sethook(L, nullptr, 0, 0);
+    while (g_host.active_draw.scroll_depth > 0) {
+        --g_host.active_draw.scroll_depth;
+        if (bridge.end_scroll) bridge.end_scroll(bridge.user);
+    }
     g_host.active_draw = ActiveUiDrawState{};
     RegisteredHudCallback& cb = vec[idx];
     if (status != LUA_OK) {
@@ -4058,6 +4631,8 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "toolbar_button");
     lua_pushcfunction(L, &lua_dt_ui_remove_toolbar_button);
     lua_setfield(L, -2, "remove_toolbar_button");
+    lua_pushcfunction(L, &lua_dt_ui_screen_size);
+    lua_setfield(L, -2, "screen_size");
     lua_setfield(L, -2, "ui");
 
     // Pre-allocate reusable `dt.mod`, `frame`, and scoped `ui` tables to avoid per-frame GC churn.
@@ -4707,6 +5282,8 @@ void script_host_dispatch_frame(const FrameContext& frame) {
         ? std::clamp(static_cast<double>(frame.dt), 0.00005, 1.0)
         : (1.0 / 60.0);
     g_host.session_time_sec += frame_dt;
+    if (std::isfinite(frame.width) && frame.width > 0.0f) g_host.last_viewport_w = frame.width;
+    if (std::isfinite(frame.height) && frame.height > 0.0f) g_host.last_viewport_h = frame.height;
 
     // Advance and expire active toast notifications.
     if (!g_host.toasts.empty()) {
@@ -5103,6 +5680,10 @@ void script_host_render_ui_panels(const UiDrawBridge& bridge) {
         const int status = lua_pcall(L, 1, 0, 0);
         lua_sethook(L, nullptr, 0, 0);
 
+        while (g_host.active_draw.scroll_depth > 0) {
+            --g_host.active_draw.scroll_depth;
+            if (bridge.end_scroll) bridge.end_scroll(bridge.user);
+        }
         g_host.active_draw = ActiveUiDrawState{};
         bridge.end_panel(bridge.user);
 

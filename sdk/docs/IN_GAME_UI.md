@@ -93,19 +93,34 @@ Helper methods:
 - `dt.ui.is_open(id)` — check if your panel is currently open.
 - `dt.ui.is_visible()` / `dt.ui.set_visible(bool)` — read/set global Lua UI visibility (`Ctrl+F11`).
 - `dt.ui.is_cursor_mode()` / `dt.ui.set_cursor_mode(bool)` — read/set in-game UI cursor mode (`Ctrl+F12`, `v0.8.6+`).
+- `dt.ui.screen_size()` — return the primary game viewport `(width, height)` in pixels (`v0.8.12+`).
 
 ## 3. Widget Reference (Inside `draw_fn(ui)`)
 
-The `ui` table passed to `draw_fn(ui)` is strictly scoped to that draw pass (calling `ui.*` outside `draw_fn` throws an error). Every widget uses Dirt Town's own native ImGui style:
+The `ui` table passed to `draw_fn(ui)` is strictly scoped to that draw pass (calling `ui.*` outside `draw_fn` throws an error). Check `dt.has("ui_widgets")` before relying on the expanded v0.8.12 widget suite on older ModLoader builds. Every widget uses Dirt Town's own native ImGui style:
 
 | Function | Return | Description |
 | :--- | :--- | :--- |
 | `ui.header(text)` | — | Bold section header |
-| `ui.text(msg [, color])` | — | Wrapped text; `color` can be `"default"`, `"muted"`, `"ok"`, `"warn"`, `"error"`, or `{ r, g, b [, a] }` (`0..1`) |
+| `ui.text(msg [, color])` | — | Wrapped text; `color` can be `"default"`, `"muted"`, `"info"`, `"ok"`, `"warn"`, `"error"`, or `{ r, g, b [, a] }` (`0..1`) |
 | `ui.button(label [, active])` | `boolean` | Native button; returns `true` on the frame clicked |
+| `ui.small_button(label [, active])` | `boolean` | Compact lower-scale native button for inline actions and dense rows (`v0.8.12+`) |
 | `ui.checkbox(label, value)` | `new_val, changed` | Native toggle (`[x]` / `[ ]`) |
-| `ui.slider(label, val, min, max [, step])` | `new_val, changed` | Progress bar + `-` / `+` stepper buttons |
-| `ui.progress(fraction [, label])` | — | Native filled bar (`0.0..1.0`) with optional label |
+| `ui.toggle(label, value)` | `new_val, changed` | Compact `ON` / `OFF` pill toggle (`v0.8.12+`) |
+| `ui.slider(label, val, min, max [, step, unit])` | `new_val, changed` | Clickable & draggable native slider track + `-` / `+` fine-step buttons with optional unit (`v0.8.12+`) |
+| `ui.slider_int(label, val, min, max [, step, unit])` | `new_int, changed` | Integer-snapped draggable slider (`v0.8.12+`) |
+| `ui.stepper(label, val, min, max [, step, unit])` | `new_val, changed` | Compact key-value row with `-` and `+` buttons (`v0.8.12+`) |
+| `ui.tabs(items, active_index [, per_row])` | `index, changed` | Horizontal tab bar with active highlight and bottom separator (`v0.8.12+`) |
+| `ui.combo(label, items, selected_index)` | `index, changed` | Compact `<` / expandable dropdown / `>` option selector (`v0.8.12+`) |
+| `ui.presets(label?, items, current?)` | `selected, changed` | Row of quick preset buttons (strings or `{ label, value }` tables) (`v0.8.12+`) |
+| `ui.row(label, value [, color])` | — | Two-column key-value readout row (`v0.8.12+`) |
+| `ui.badge(text [, kind])` | — | Compact rounded pill badge (`"live"`, `"restart"`, `"ok"`, `"info"`, `"warn"`, `"error"`, `"muted"`, or `{r,g,b}`) (`v0.8.12+`) |
+| `ui.banner(message [, kind])` | — | Tinted inline status callout box with colored left accent bar (`v0.8.12+`) |
+| `ui.section(title [, default_open])` | `boolean` | Collapsible accordion section with persistent per-panel open state (`v0.8.12+`) |
+| `ui.begin_scroll(id, height)` / `ui.end_scroll()` | `boolean` / — | Native scrollable child region (`20..2000` px, auto-closed on error) (`v0.8.12+`) |
+| `ui.color_swatch(label, r, g, b [, size])` | — | Bordered rounded RGB color preview box (`r,g,b` in `0..1`, or `{r,g,b}` table) (`v0.8.12+`) |
+| `ui.color_picker(label, r, g, b)` | `r, g, b, changed` | Live color swatch, 6 quick presets, and draggable R/G/B tracks (`v0.8.12+`) |
+| `ui.progress(fraction [, label, color])` | — | Native filled bar (`0.0..1.0`) with optional label and fill color |
 | `ui.separator()` | — | Horizontal divider line |
 | `ui.same_line([spacing])` | — | Place the next widget on the same row |
 | `ui.spacer([height])` | — | Vertical empty spacing (default `6` px) |

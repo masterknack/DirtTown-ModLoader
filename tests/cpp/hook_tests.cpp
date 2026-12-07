@@ -1828,6 +1828,138 @@ int main() {
     g_weather_control_active.store(false);
     g_env_control_active.store(false);
 
+    // v0.8.12-dev3 native UI widget suite (ui_widgets capability, draggable slider track,
+    // tabs, combo, presets, stepper, toggle, row, badge, banner, section, scroll auto-unwind,
+    // color_swatch, color_picker, colored progress, and dt.ui.screen_size).
+    script_host_shutdown();
+    {
+        g_in_game_ui_active.store(true, std::memory_order_release);
+        g_frame_hook_active.store(true, std::memory_order_release);
+
+        struct RichUiState {
+            int rows = 0;
+            int badges = 0;
+            int banners = 0;
+            int swatches = 0;
+            int scroll_begins = 0;
+            int scroll_ends = 0;
+            int colored_progress = 0;
+            int slider_tracks = 0;
+            bool drag_first_slider = true;
+            std::string click_prefix;
+        } rich{};
+
+        UiDrawBridge rich_bridge{};
+        rich_bridge.user = &rich;
+        rich_bridge.begin_panel = [](void*, const char*, const char*, float, float, float, bool, uint8_t, bool*) { return true; };
+        rich_bridge.end_panel = [](void*) {};
+        rich_bridge.text = [](void*, const char*, uint32_t) {};
+        rich_bridge.header = [](void*, const char*) {};
+        rich_bridge.button = [](void* u, const char* lbl, bool) {
+            auto* s = static_cast<RichUiState*>(u);
+            return !s->click_prefix.empty() && lbl && std::strncmp(lbl, s->click_prefix.c_str(), s->click_prefix.size()) == 0;
+        };
+        rich_bridge.small_button = rich_bridge.button;
+        rich_bridge.progress = [](void*, float, const char*) {};
+        rich_bridge.progress_colored = [](void* u, float, const char*, uint32_t) { ++static_cast<RichUiState*>(u)->colored_progress; };
+        rich_bridge.slider_track = [](void* u, const char*, float* frac, const char*, const char*) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->slider_tracks;
+            if (s->drag_first_slider && s->slider_tracks == 1 && frac) {
+                *frac = 0.75f;
+                return true;
+            }
+            return false;
+        };
+        rich_bridge.row = [](void* u, const char*, const char*, uint32_t) { ++static_cast<RichUiState*>(u)->rows; };
+        rich_bridge.badge = [](void* u, const char*, uint32_t, uint32_t) { ++static_cast<RichUiState*>(u)->badges; };
+        rich_bridge.banner = [](void* u, const char*, int) { ++static_cast<RichUiState*>(u)->banners; };
+        rich_bridge.color_swatch = [](void* u, const char*, uint32_t, float) { ++static_cast<RichUiState*>(u)->swatches; };
+        rich_bridge.begin_scroll = [](void* u, const char*, float) { ++static_cast<RichUiState*>(u)->scroll_begins; return true; };
+        rich_bridge.end_scroll = [](void* u) { ++static_cast<RichUiState*>(u)->scroll_ends; };
+        rich_bridge.separator = [](void*) {};
+        rich_bridge.same_line = [](void*, float) {};
+        rich_bridge.spacer = [](void*, float) {};
+
+        const std::string rich_lua = R"LUA(
+            assert(dt.has("in_game_ui") and dt.has("ui_widgets"))
+            local tab, combo_idx, spd, int_v, step_v = 1, 1, 100, 2, 10
+            local tog, cr, cg, cb = false, 0.2, 0.4, 0.6
+            local saw_drag, saw_tab, saw_combo, saw_preset, saw_sec = false, false, false, false, false
+            dt.ui.panel("rich_ui", "Rich UI", function(ui)
+                local w, h = dt.ui.screen_size()
+                assert(w == 1920 and h == 1080)
+                local nt, tc = ui.tabs({"One", "Two"}, tab, 2)
+                if tc then tab = nt; saw_tab = true end
+                ui.row("Speed", "42 km/h", "ok")
+                ui.badge("LIVE", "live")
+                ui.banner("Ready", "ok")
+                ui.progress(0.5, "Load", "info")
+                local ns, sc = ui.slider("Top speed", spd, 50, 150, 5, "%")
+                if sc then spd = ns; saw_drag = true end
+                int_v = ui.slider_int("Range", int_v, 1, 4, 1)
+                step_v = ui.stepper("Step", step_v, 0, 100, 10, "m")
+                tog = ui.toggle("Compact HUD", tog)
+                local nc, cc = ui.combo("Model", {"Truck", "Dozer", "Hauler"}, combo_idx)
+                if cc then combo_idx = nc; saw_combo = true end
+                local pv, pc = ui.presets("Quick", {{label = "75%", value = 75}, {label = "125%", value = 125}}, 75)
+                if pc and pv == 125 then saw_preset = true end
+                if ui.section("Advanced", false) then saw_sec = true end
+                ui.color_swatch("Preview", {0.5, 0.25, 0.75}, 18)
+                cr, cg, cb = ui.color_picker("Paint", cr, cg, cb)
+                if ui.begin_scroll("list", 120) then
+                    ui.small_button("Item")
+                    -- Intentionally omit ui.end_scroll() on frame 1 to test automatic unwind? No, close cleanly here.
+                    ui.end_scroll()
+                end
+            end, { open = true, show_in = "all" })
+            dt.ui.panel("scroll_err", "ScrollErr", function(ui)
+                if ui.begin_scroll("leak", 80) then
+                    error("boom inside scroll")
+                end
+            end, { open = true, show_in = "all" })
+            dt.events.on("rich_check", function()
+                assert(saw_drag and spd == 125)
+                assert(saw_tab and tab == 2)
+                assert(saw_combo and combo_idx == 2)
+                assert(saw_preset)
+                assert(saw_sec)
+            end)
+        )LUA";
+        if (!script_host_load_source(L"rich-ui-test", L"RichUiTest", L"RichUiTest/scripts/init.lua", rich_lua, lua_err)) return 204;
+
+        FrameContext fc{};
+        fc.dt = 1.0f / 60.0f; fc.frame = 1; fc.width = 1920.0f; fc.height = 1080.0f; fc.in_menu = false; fc.focused = true;
+        script_host_dispatch_frame(fc);
+
+        // Pass 1: drag first slider to 0.75 (50..150 -> 125), click tab "Two"
+        rich.click_prefix = "Two";
+        script_host_render_ui_panels(rich_bridge);
+        rich.drag_first_slider = false;
+        // Pass 2: click ">" on combo (1 -> 2)
+        rich.click_prefix = ">";
+        script_host_render_ui_panels(rich_bridge);
+        // Pass 3: click preset "125%"
+        rich.click_prefix = "125%";
+        script_host_render_ui_panels(rich_bridge);
+        // Pass 4: click collapsible section "[+] Advanced"
+        rich.click_prefix = "[+] Advanced";
+        script_host_render_ui_panels(rich_bridge);
+        // Pass 5: verify section stays open persistently without clicking
+        rich.click_prefix.clear();
+        script_host_render_ui_panels(rich_bridge);
+
+        if (rich.rows < 5 || rich.badges < 5 || rich.banners < 5 || rich.swatches < 10 ||
+            rich.colored_progress < 5 || rich.scroll_begins != rich.scroll_ends || rich.scroll_begins < 6) {
+            return 205;
+        }
+        const std::string check_lua = R"LUA(
+            assert(dt.events.emit("rich_check") == 1)
+        )LUA";
+        if (!script_host_load_source(L"rich-ui-verify", L"RichUiVerify", L"RichUiVerify/scripts/init.lua", check_lua, lua_err)) return 206;
+    }
+    script_host_shutdown();
+
     // Clean up test storage file & folder.
     script_host_shutdown();
     const std::wstring storage_dir = test_dir + L"\\mod-data";

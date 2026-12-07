@@ -85,12 +85,14 @@ function dt_toml_doc:size() end
 ---@class DtHotkeyOptions
 ---@field when? DtUiScope Where this hotkey is active ("gameplay" by default, "menu", "loading", or "all")
 
----@alias DtUiColor "default"|"muted"|"ok"|"warn"|"error"|number[]
+---@alias DtUiColor "default"|"muted"|"info"|"ok"|"warn"|"error"|number[]
+---@alias DtUiBadgeKind "default"|"muted"|"info"|"ok"|"live"|"warn"|"restart"|"error"|number[]
+---@alias DtUiPresetOption string|{ label: string, value?: any }
 
 ---@class DtUiDrawContext
 local dt_ui_draw = {}
 
----Draw wrapped text with an optional named color ("ok", "warn", "error", "muted") or {r, g, b [, a]} in 0..1.
+---Draw wrapped text with an optional named color ("info", "ok", "warn", "error", "muted") or {r, g, b [, a]} in 0..1.
 ---@param message string
 ---@param color? DtUiColor
 function dt_ui_draw.text(message, color) end
@@ -105,6 +107,12 @@ function dt_ui_draw.header(title) end
 ---@return boolean clicked
 function dt_ui_draw.button(label, active) end
 
+---Draw a compact lower-scale native button for inline actions, resets, and dense rows.
+---@param label string
+---@param active? boolean Highlight button as active
+---@return boolean clicked
+function dt_ui_draw.small_button(label, active) end
+
 ---Draw a checkbox toggle button. Returns the updated boolean value and whether it changed this frame.
 ---@param label string
 ---@param value boolean
@@ -112,20 +120,125 @@ function dt_ui_draw.button(label, active) end
 ---@return boolean changed
 function dt_ui_draw.checkbox(label, value) end
 
----Draw a progress-bar stepper slider with `-` and `+` buttons. Returns the updated number and whether it changed.
+---Draw an ON/OFF pill toggle button. Returns the updated boolean value and whether it changed this frame.
+---@param label string
+---@param value boolean
+---@return boolean new_value
+---@return boolean changed
+function dt_ui_draw.toggle(label, value) end
+
+---Draw an interactive draggable slider track with `-` and `+` fine-step buttons.
 ---@param label string
 ---@param value number
 ---@param min number
 ---@param max number
----@param step? number Increment per click (defaults to 5% of range)
+---@param step? number Increment per step (defaults to 5% of range)
+---@param unit? string Optional display unit suffix (e.g. "%", "km/h", "°C")
 ---@return number new_value
 ---@return boolean changed
-function dt_ui_draw.slider(label, value, min, max, step) end
+function dt_ui_draw.slider(label, value, min, max, step, unit) end
 
----Draw a native filled progress bar (fraction clamped to 0.0..1.0) with an optional label above it.
+---Draw an interactive integer-snapped draggable slider with `-` and `+` buttons.
+---@param label string
+---@param value integer
+---@param min integer
+---@param max integer
+---@param step? integer Increment per step (default 1)
+---@param unit? string Optional display unit suffix
+---@return integer new_value
+---@return boolean changed
+function dt_ui_draw.slider_int(label, value, min, max, step, unit) end
+
+---Draw a compact key-value stepper row with `-` and `+` buttons.
+---@param label string
+---@param value number
+---@param min number
+---@param max number
+---@param step? number Increment per click (default 1)
+---@param unit? string Optional display unit suffix
+---@return number new_value
+---@return boolean changed
+function dt_ui_draw.stepper(label, value, min, max, step, unit) end
+
+---Draw a horizontal tab bar with active highlight and divider line.
+---@param items string[] 1..16 tab labels
+---@param active_index? integer 1-based active tab index (default 1)
+---@param per_row? integer Maximum tabs per horizontal row (default 4)
+---@return integer selected_index
+---@return boolean changed
+function dt_ui_draw.tabs(items, active_index, per_row) end
+
+---Draw a compact selector (`<`, expandable dropdown list, `>`) for 1..64 options.
+---@param label string
+---@param items string[] 1..64 option labels
+---@param selected_index? integer 1-based selected index (default 1)
+---@return integer selected_index
+---@return boolean changed
+function dt_ui_draw.combo(label, items, selected_index) end
+
+---Draw a row of compact preset buttons. Returns the selected value (or 1-based index for string entries) and whether it changed.
+---@param label? string Optional caption above the preset row
+---@param items DtUiPresetOption[] 1..16 preset entries
+---@param current? any Currently active index or value to highlight
+---@return any selected
+---@return boolean changed
+function dt_ui_draw.presets(label, items, current) end
+
+---Draw a two-column key-value readout row (label left, value right).
+---@param label string
+---@param value string
+---@param color? DtUiColor Optional color for the value text
+function dt_ui_draw.row(label, value, color) end
+
+---Draw a compact rounded status pill badge (composable with `ui.same_line()`).
+---@param text string
+---@param kind? DtUiBadgeKind Named badge style ("live", "restart", "ok", "info", "warn", "error", "muted") or {r, g, b [, a]}
+function dt_ui_draw.badge(text, kind) end
+
+---Draw a warm-paper tinted inline status/callout banner with a colored left accent bar.
+---@param message string
+---@param kind? DtNotifyKind Banner style ("info" default, "ok", "warn", "error")
+function dt_ui_draw.banner(message, kind) end
+
+---Draw a collapsible accordion header with persistent per-panel open state. Returns true while expanded.
+---@param title string
+---@param default_open? boolean Initial expanded state (default false)
+---@return boolean is_open
+function dt_ui_draw.section(title, default_open) end
+
+---Begin a scrollable child region inside the panel (height 20..2000 px, max nesting depth 4). Always pair with `ui.end_scroll()`.
+---@param id string
+---@param height number
+---@return boolean visible
+function dt_ui_draw.begin_scroll(id, height) end
+
+---End the innermost scrollable child region opened by `ui.begin_scroll`.
+function dt_ui_draw.end_scroll() end
+
+---Draw a bordered color preview square with an optional label beside it.
+---@param label string
+---@param r number|number[] Red channel in 0..1, or `{ r, g, b }` table
+---@param g? number Green channel in 0..1 (or pixel size when `r` is a table)
+---@param b? number Blue channel in 0..1
+---@param size? number Optional swatch size in pixels
+function dt_ui_draw.color_swatch(label, r, g, b, size) end
+
+---Draw a compact RGB color editor (live swatch preview, quick color presets, and R/G/B draggable tracks).
+---@param label string
+---@param r number Red channel in 0..1
+---@param g number Green channel in 0..1
+---@param b number Blue channel in 0..1
+---@return number r
+---@return number g
+---@return number b
+---@return boolean changed
+function dt_ui_draw.color_picker(label, r, g, b) end
+
+---Draw a native filled progress bar (fraction clamped to 0.0..1.0) with optional label and fill color.
 ---@param fraction number
 ---@param label? string
-function dt_ui_draw.progress(fraction, label) end
+---@param color? DtUiColor
+function dt_ui_draw.progress(fraction, label, color) end
 
 ---Draw a horizontal divider line.
 function dt_ui_draw.separator() end
@@ -350,6 +463,11 @@ function dt_ui.toolbar_button(id, label, callback, options) end
 ---@param id_or_handle string|integer Button ID string or numeric handle
 ---@return boolean removed
 function dt_ui.remove_toolbar_button(id_or_handle) end
+
+---Return the latest primary game viewport width and height in pixels (`0, 0` before the first rendered frame).
+---@return number width
+---@return number height
+function dt_ui.screen_size() end
 
 ---@class DtStorageApi
 local dt_storage = {}
@@ -849,7 +967,7 @@ function dt_paint.set_model_part(model, part, r, g, b, save_in_profile) end
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_top_speed"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"economy_api"|"paint_shop_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"ui_widgets"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_top_speed"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"economy_api"|"paint_shop_api"|string
 ---@return boolean
 function dt.has(capability) end
 
