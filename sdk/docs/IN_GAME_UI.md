@@ -111,7 +111,21 @@ The `ui` table passed to `draw_fn(ui)` is strictly scoped to that draw pass (cal
 | `ui.slider_int(label, val, min, max [, step, unit])` | `new_int, changed` | Integer-snapped draggable slider (`v0.8.12+`) |
 | `ui.stepper(label, val, min, max [, step, unit])` | `new_val, changed` | Compact key-value row with `-` and `+` buttons (`v0.8.12+`) |
 | `ui.tabs(items, active_index [, per_row])` | `index, changed` | Horizontal tab bar with active highlight and bottom separator (`v0.8.12+`) |
-| `ui.combo(label, items, selected_index)` | `index, changed` | Compact `<` / expandable dropdown / `>` option selector (`v0.8.12+`) |
+| `ui.combo(label, items, selected_index [, max_height])` | `index, changed` | Compact `<` / expandable auto-scrolling dropdown (`>5` items) / `>` option selector (`v0.8.12+`) |
+| `ui.selectable(label [, selected, right_text, right_color])` | `boolean` | Full-width clickable list row with paper-ink hover/active styling and optional right text (`v0.8.12+`) |
+| `ui.listbox(label?, items, selected [, height])` | `index, changed` | Scrollable single-select ListBox (`0..256` strings or `{ label, right?, color? }`) (`v0.8.12+`) |
+| `ui.multi_select(label?, items, selected_map [, height])` | `changed_key, changed` | Scrollable multi-selection ListBox toggling booleans in `selected_map` (`v0.8.12+`) |
+| `ui.segmented(label?, items, selected)` | `index, changed` | Single-row horizontal segmented pill selector (`1..8` options) (`v0.8.12+`) |
+| `ui.drag_number(label, val [, speed, min, max, unit])` | `new_val, changed` | Compact single-line mouse-draggable numeric field (`Shift` 0.25×, `Ctrl` 4×, `<`/`>` step) (`v0.8.12+`) |
+| `ui.input_text(label, value [, max_len])` | `text, changed, submitted` | Click-to-focus keyboard text box (`Enter` submits, `Esc` cancels, `Backspace` deletes) (`v0.8.12+`) |
+| `ui.keybind(label, combo)` | `combo, changed` | Click-to-capture hotkey picker (`Ctrl`/`Alt`/`Shift` + key; `Esc`/`Backspace` clears) (`v0.8.12+`) |
+| `ui.table(headers, rows [, opts])` | `clicked_row?` | Native multi-column table (`1..8` cols, `0..256` rows, zebra shading, optional scrollable `height`, `widths`, `selected`) (`v0.8.12+`) |
+| `ui.begin_card(title [, subtitle, kind])` / `ui.end_card()` | — | Styled visual grouping card with colored accent bar (auto-unwound on error) (`v0.8.12+`) |
+| `ui.begin_columns(count)` / `ui.next_column()` / `ui.end_columns()` | — | Multi-column layout (`1..4` equal-width columns, auto-unwound on error) (`v0.8.12+`) |
+| `ui.plot_lines(label?, values [, opts])` | — | Dynamic real-time line chart (`opts = { min, max, height, color, overlay }`) with hover crosshair (`v0.8.12+`) |
+| `ui.plot_bars(label?, values [, opts])` | — | Dynamic vertical bar chart / histogram with hover readout (`v0.8.12+`) |
+| `ui.canvas(id, w, h, commands)` | `clicked, rx, ry, hovered` | Interactive 2D vector canvas (`rect`, `border`, `line`, `dot`, `text` commands, up to 256) (`v0.8.12+`) |
+| `ui.pixel_image(label?, w, h, pixels [, scale])` | — | Procedural dynamic pixel grid / heatmap / heightmap preview (`1..64 × 1..64`, RLE-batched) (`v0.8.12+`) |
 | `ui.presets(label?, items, current?)` | `selected, changed` | Row of quick preset buttons (strings or `{ label, value }` tables) (`v0.8.12+`) |
 | `ui.row(label, value [, color])` | — | Two-column key-value readout row (`v0.8.12+`) |
 | `ui.badge(text [, kind])` | — | Compact rounded pill badge (`"live"`, `"restart"`, `"ok"`, `"info"`, `"warn"`, `"error"`, `"muted"`, or `{r,g,b}`) (`v0.8.12+`) |
@@ -121,6 +135,8 @@ The `ui` table passed to `draw_fn(ui)` is strictly scoped to that draw pass (cal
 | `ui.color_swatch(label, r, g, b [, size])` | — | Bordered rounded RGB color preview box (`r,g,b` in `0..1`, or `{r,g,b}` table) (`v0.8.12+`) |
 | `ui.color_picker(label, r, g, b)` | `r, g, b, changed` | Live color swatch, 6 quick presets, and draggable R/G/B tracks (`v0.8.12+`) |
 | `ui.progress(fraction [, label, color])` | — | Native filled bar (`0.0..1.0`) with optional label and fill color |
+| `ui.is_hovered()` | `boolean` | Returns `true` when the cursor hovers over the previous widget (`v0.8.12+`) |
+| `ui.tooltip(text)` | `boolean` | Draws a floating tooltip bubble if the previous widget is hovered (`v0.8.12+`) |
 | `ui.separator()` | — | Horizontal divider line |
 | `ui.same_line([spacing])` | — | Place the next widget on the same row |
 | `ui.spacer([height])` | — | Vertical empty spacing (default `6` px) |

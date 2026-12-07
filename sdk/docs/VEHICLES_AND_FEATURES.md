@@ -24,6 +24,7 @@ end
 | `dt.vehicle.active()` | `DtVehicleSnapshot` for the vehicle the player is currently seated in / driving, or `nil` on foot or in menus. |
 | `dt.vehicle.get(id)` | `DtVehicleSnapshot` for a specific session `id`, or `nil` if despawned / not found. |
 | `dt.vehicle.count()` | Number of live vehicles (`0` outside gameplay). |
+| `dt.vehicle.teleport(id, dest [, yaw])` | Relocates a live non-walker vehicle (and seated player / connected attachments) during a gameplay tick (`vehicle_teleport` capability). |
 
 Each `DtVehicleSnapshot` contains:
 - `id` (`integer`), `slot` (`integer`), `name` (`string`), `active` (`boolean`)

@@ -46,15 +46,16 @@ Copy [`../templates/mod.toml`](../templates/mod.toml) and [`../templates/init.lu
 
 ### Metadata & Capabilities
 
-- `dt.api_version` (`string`) — ModLoader script API version (e.g. `"0.8.9"`).
+- `dt.api_version` (`string`) — ModLoader script API version (e.g. `"0.8.12"`).
 - `dt.overlay_mode` (`"DYNAMIC" | "ARCHIVE"`) — Active launch mode.
 - `dt.mod` (`{ id: string, name: string }`) — Metadata of the currently executing mod.
 - `dt.has(capability) -> boolean` — Probe optional SDK capabilities before calling them.
-  - In `v0.8.9`, the core capabilities are `"logging"`, `"resource_patch"`, `"toml_patch"`, `"toml_doc"`, and `"storage"`. Runtime capabilities are gated independently by build and hook availability: `"frame_events"`, `"in_game_ui"`, `"hud_api"`, `"tick_events"`, `"input_api"`, `"world_api"`, `"camera_api"`, `"map_api"`, and `"native_hud_api"`.
-  - Full Steam build `27140130` also supports `"vehicle_api"`, `"vehicle_tuning"`, `"vehicle_physics"`, `"vehicle_lifecycle"`, `"vehicle_placement"`, `"entity_api"`, `"game_features"`, `"weather_control"`, and `"env_control"` when their corresponding runtime hooks resolve. Check each capability before using its API; a listed capability is not guaranteed on another game build.
-  - There is no `"net_api"` capability in `v0.8.9`.
-  - `v0.8.10-dev1` adds `"player_api"` and `"economy_api"` for the supported full Steam build. See [Player and Economy](PLAYER_AND_ECONOMY.md).
-  - `v0.8.10-dev2` adds `"native_hud_windows"` to query drawn native windows in the supported full Steam build. See [World, Map & HUD](WORLD_MAP_HUD.md#native-game-hud).
+  - Core capabilities: `"logging"`, `"resource_patch"`, `"toml_patch"`, `"toml_doc"`, and `"storage"`.
+  - Shared runtime capabilities (gated independently by build and hook verification): `"frame_events"`, `"in_game_ui"`, `"hud_api"`, `"ui_widgets"`, `"tick_events"`, `"input_api"`, `"world_api"`, `"camera_api"`, `"map_api"`, `"native_hud_api"`, and `"native_hud_windows"`.
+  - Full Steam builds (`27140130` and `27184849`) additionally support `"vehicle_api"`, `"vehicle_tuning"`, `"vehicle_physics"`, `"vehicle_traction"`, `"vehicle_teleport"`, `"vehicle_lifecycle"`, `"vehicle_placement"`, `"vehicle_spawn_catalog"`, `"vehicle_model_paint"`, `"vehicle_model_paint_profile"`, `"entity_api"`, `"game_features"`, `"game_session"`, `"weather_control"`, `"env_control"`, `"player_api"`, `"player_teleport"`, `"economy_api"`, and `"paint_shop_api"` when their corresponding runtime hooks resolve.
+  - Full Steam build `27184849` also supports `"vehicle_top_speed"` (live 50–150% per-vehicle top-speed limit tuning) and `"player_fly"` (on-foot Fly / No Clip with Jolt body toggle).
+  - See [SDK 0.8.12 Guide](SDK_0_8_12.md) for the complete capability and editable-fields matrix. Always check `dt.has(...)` before calling optional APIs.
+  - There is no `"net_api"` capability in `v0.8.12` (deferred to `v0.9.x`).
 
 ### Logging
 
@@ -96,11 +97,11 @@ end
 
 ### Experimental paint shop swatches
 
-[Workshop Teal](../examples/lua_workshop_teal/) uses `dt.paint.add(id, r, g, b)` during script initialization. The ID is scoped to the calling mod. Use 1–32 ASCII letters, digits, dots, underscores or hyphens, and RGB components from `0.0` to `1.0`. The native grid on build `27140130` has room for a shared row of two extra swatches. Registrations use script load order. A successful call returns `true`. Failure returns `false` and a reason (`unsupported`, `initialization_only`, `invalid_id`, `invalid_color`, `duplicate_id`, or `palette_full`). Gate scripts on `dt.has("paint_shop_api")`. Extra swatches are drawn only in local gameplay. The shop's 24 stock entries are compiled into the game, and overriding `paints.toml` has no effect on them.
+[Workshop Teal](../examples/lua_workshop_teal/) uses `dt.paint.add(id, r, g, b)` during script initialization. The ID is scoped to the calling mod. Use 1–32 ASCII letters, digits, dots, underscores or hyphens, and RGB components from `0.0` to `1.0`. The native grid on verified Steam builds (`27140130` and `27184849`) has room for a shared row of two extra swatches. Registrations use script load order. A successful call returns `true`. Failure returns `false` and a reason (`unsupported`, `initialization_only`, `invalid_id`, `invalid_color`, `duplicate_id`, or `palette_full`). Gate scripts on `dt.has("paint_shop_api")`. Extra swatches are drawn only in local gameplay. The shop's 24 stock entries are compiled into the game, and overriding `paints.toml` has no effect on them.
 
 ### Experimental live model palette
 
-On Steam build `27140130`, check `dt.has("vehicle_model_paint")`. From ModLoader `0.8.11-dev8`, `dt.paint.model_parts()` returns an array of entries shaped like `{model = "truck", parts = {"cab", "hood", ...}}`. It covers 43 stock paint areas across the pick-up, compactor, dozer, excavator, hauler and large loader, and returns an empty list when the capability is unavailable. The dev7 API supports only `truck` / `hood` and does not have `model_parts()`. Guard the function as well as the capability when supporting both versions.
+On verified Steam builds (`27140130` and `27184849`), check `dt.has("vehicle_model_paint")`. `dt.paint.model_parts()` returns an array of entries shaped like `{model = "truck", parts = {"cab", "hood", ...}}`. It covers 43 stock paint areas across the pick-up, compactor, dozer, excavator, hauler and large loader, and returns an empty list when the capability is unavailable. Guard the function as well as the capability when supporting older ModLoader versions.
 
 Call `dt.paint.set_model_part(model, part, r, g, b[, save_in_profile])` from `dt.events.on_tick` in local gameplay. RGB components must be finite numbers from `0` to `1`. Matching vehicles share the color through the local player's active model palette. The model and part keys come from `model_parts()`, including `excavator` / `bucket` and `large_loader` / `bucket`. The loader handles their native palette keys.
 

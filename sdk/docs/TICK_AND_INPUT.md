@@ -40,7 +40,7 @@ end)
 
 All `dt.input.*` functions query Dirt Town's live binding table (`bindings.toml`, `key_layouts.toml`, and `pad_layouts.toml`), automatically respecting custom player rebinds and controller layouts across keyboard, mouse, gamepad, and sticks.
 
-ModLoader 0.8.9 uses the native action table for full Steam build `27140130`. The table contains 102 actions, including `player.use` for context-sensitive interactions. The full-build sampler reads held inputs and the native gameplay action-event matches so brief trigger presses can reach Lua between input polls. Game updates can change action names and binary layouts. Mods should check `dt.has("input_api")` at startup.
+ModLoader uses the native action table for verified full Steam builds: `27140130` (102 actions) and `27184849` (105 actions), including `player.use` for context-sensitive interactions. The full-build sampler reads held inputs and the native gameplay action-event matches so brief trigger presses can reach Lua between input polls. Game updates can change action names and binary layouts. Mods should check `dt.has("input_api")` at startup.
 
 | Function | Return | Description |
 | :--- | :--- | :--- |

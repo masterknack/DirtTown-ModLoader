@@ -1,16 +1,19 @@
 # Player and Economy
 
-The following APIs expose local player and credit data on Dirt Town Steam build 27140130. Relocation and session classification were added during the 0.8.11 development cycle. Check the matching capability before using each API.
+The following APIs expose local player, flight, vehicle relocation, and credit data on verified Dirt Town Steam builds (`27140130` and `27184849`). Check the matching capability before using each API.
 
 | Capability | Function | Result |
 | --- | --- | --- |
-| player_api | dt.player.current() | A copied machine snapshot with a mode of on_foot or seated, or nil when the local player context is unavailable. The ID and transform refer to the walker or the occupied machine. Query dt.map.current() for the map ID. |
-| player_teleport | dt.player.teleport({x, z}) | Relocates the on-foot local player on a valid gameplay tick. Returns true or false and a reason. |
-| game_session | dt.game.session() | A copied session mode, local mutation indicator, and optional multiplayer role, or nil outside a classified gameplay session. |
-| economy_api | dt.economy.balance() | Native credits as a number, or nil without a local gameplay snapshot. |
-| economy_api | dt.economy.add(amount) | Adds positive credits and returns the balance. |
-| economy_api | dt.economy.spend(amount) | Deducts positive credits and returns the balance. Spending more than the balance fails. |
-| economy_api | dt.economy.set_balance(amount) | Sets a nonnegative balance and returns it. Zero is valid. |
+| `player_api` | `dt.player.current()` | A copied machine snapshot with a `mode` of `"on_foot"` or `"seated"`, or `nil` when the local player context is unavailable. The ID and transform refer to the walker or the occupied machine. Query `dt.map.current()` for the map ID. |
+| `player_teleport` | `dt.player.teleport(dest [, opts])` | Relocates the local player on a valid gameplay tick (on foot, or together with the occupied vehicle when `with_vehicle` is not `false` and `vehicle_teleport` is active). Accepts `{x, z, yaw?, with_vehicle?}` or `(x, z [, opts])`. Returns `true` or `false, reason [, detail]`. |
+| `vehicle_teleport` | `dt.vehicle.teleport(id, dest [, yaw])` | Relocates any live non-walker machine (plus connected trailers/implements and any seated player) using native footprint and clearance checks. Returns `true` or `false, reason [, detail]`. |
+| `player_fly` | `dt.player.fly()` / `dt.player.set_fly(enabled [, opts])` | On build `27184849`: read or toggle on-foot Fly / No Clip (`opts = { noclip = bool, speed = 2..120 }`). Moves with `W/A/S/D`, `Space`, `Ctrl`/`C`, and `Shift` 2.5× boost; automatically restores Jolt physics and snaps above terrain on exit, vehicle entry, map unload, or mod unload. |
+| `game_session` | `dt.game.session()` | A copied session mode, local mutation indicator, and optional multiplayer role, or `nil` outside a classified gameplay session. |
+| `economy_api` | `dt.economy.balance()` | Native credits as a number, or `nil` without a local gameplay snapshot. |
+| `economy_api` | `dt.economy.stats()` | Read-only site economy counters (`balance`, `starting_balance`, `total_sales`, `recovery_paid`, `net_change`), or `nil` outside local gameplay (`v0.8.12+`). |
+| `economy_api` | `dt.economy.add(amount)` | Adds positive credits and returns the balance. |
+| `economy_api` | `dt.economy.spend(amount)` | Deducts positive credits and returns the balance. Spending more than the balance fails. |
+| `economy_api` | `dt.economy.set_balance(amount)` | Sets a nonnegative balance and returns it. Zero is valid. |
 
 Use the write functions inside a dt.events.on_tick callback. A successful write updates the native balance and its Lua snapshot in the same tick. The game can save changes through its usual save flow. Write functions accept finite numbers and support resulting balances up to one billion credits. Local gameplay is required.
 
@@ -78,13 +81,15 @@ A successful request confirms the tick accepted the relocation. A later player s
 
 ## Player and vehicle field audit
 
-This table describes fields exposed by the current SDK on build 27140130. Snapshots are copied from the simulation. Editing a returned table has no game effect.
+This table describes fields exposed by the current SDK on verified Steam builds (`27140130` and `27184849`). Snapshots are copied from the simulation. Editing a returned table has no game effect.
 
 | Surface | Fields and units | Access and lifetime |
 | --- | --- | --- |
 | Local player | `mode`, `id`, `slot`, `name`, `active` | Read-only via `player_api`. The ID refers to the walker or occupied machine in the loaded map. |
-| Player and vehicle movement | `pos` in metres, `dir` unit vector, `yaw` in radians, `vel` and `speed` in m/s, `speed_kmh` in km/h | Read-only snapshots. `player_teleport` separately supports local on-foot relocation through the native engine. |
+| Player and vehicle movement | `pos` in metres, `dir` unit vector, `yaw` in radians, `vel` and `speed` in m/s, `speed_kmh` in km/h | Read-only snapshots. `player_teleport` / `vehicle_teleport` support native clearance-checked relocation on foot or in a vehicle; `player_fly` (`27184849`) supports on-foot Fly / No Clip with automatic rollback. |
 | Map identity | `id`, `name` from `dt.map.current()` | Read-only via `map_api`. Available while a map is loaded. |
+| Active drive limits | `top_speed` (`m/s`), `stock_top_speed` (`m/s`), `range`, `range_count` | `range` writable via `vehicle_tuning`; `top_speed` writable (`50–150%` of `stock_top_speed`) on `27184849` via `vehicle_top_speed` (session-scoped, auto-reverted on seat exit / unload). |
+| Economy counters | `balance`, `starting_balance`, `total_sales`, `recovery_paid`, `net_change` | `balance` writable via `dt.economy.add/spend/set_balance`; `dt.economy.stats()` is strictly read-only. |
 | Active vehicle | `rpm`, `rpm_max` in RPM, configured `top_speed` in m/s, `range`, `range_count` | Optional snapshot fields. The drive range has a session-only setter where supported. |
 | Active wheel-drive physics | Stock and effective torque, stock and effective RPM limits, idle RPM, gear ratio multiplier and optional drive force | See [Vehicles and Features](VEHICLES_AND_FEATURES.md) for setter bounds and release conditions. Stock values, idle RPM and sampled drive force are read-only. |
 | Active traction drive | Stock and effective tractive force in newtons and power in watts | Session-only overrides via `vehicle_traction` on vehicles with a sampled native force limiter. |

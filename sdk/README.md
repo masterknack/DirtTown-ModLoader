@@ -1,8 +1,11 @@
 # DirtTown ModLoader SDK
 
-Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.12-dev3` supports the full Windows x64 game (App ID `5275590`) on verified builds `27140130` and `27184849` through Dynamic Overlay. Build `27184849` adds live per-vehicle top-speed tuning (`vehicle_top_speed`), and `0.8.12-dev3` adds the expanded native UI widget suite (`ui_widgets`); in-game acceptance testing on `27184849` is pending. Check optional capabilities with `dt.has(...)` before using them.
+Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.12-dev6` supports the full Windows x64 game (App ID `5275590`) on verified builds `27140130` and `27184849` through Dynamic Overlay. Build `27184849` adds live per-vehicle top-speed tuning (`vehicle_top_speed`) and on-foot Fly / No Clip (`player_fly`), while `0.8.12` adds vehicle-aware teleport (`vehicle_teleport`), read-only `dt.economy.stats()`, and the complete native `ui_widgets` suite (including `ui.listbox`, `ui.multi_select`, `ui.table`, `ui.input_text`, `ui.keybind`, `ui.plot_lines`/`plot_bars`, `ui.canvas`, and `ui.pixel_image`). See [`docs/SDK_0_8_12.md`](docs/SDK_0_8_12.md) for the full capability matrix and `v0.9.0` API-freeze preparation. Check optional capabilities with `dt.has(...)` before using them.
 
 ## Start Here
+
+- **What's new in `0.8.12` & complete capability matrix:**
+  Read [`docs/SDK_0_8_12.md`](docs/SDK_0_8_12.md).
 
 - **New to Dirt Town modding? (Resource overrides — `.toml`, `.mesh`, `.png`, `.wav`):**
   Read [`docs/RESOURCE_MODS.md`](docs/RESOURCE_MODS.md).
