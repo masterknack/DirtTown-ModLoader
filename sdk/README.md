@@ -1,6 +1,6 @@
 # DirtTown ModLoader SDK
 
-Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.12-dev8` supports the full Windows x64 game (App ID `5275590`) on verified builds `27140130` and `27184849` through Dynamic Overlay (plus `--diagnose-build` / `scripts/port_game_build.py` and fail-closed external `modloader/compat/<sha256>.json` profiles for new updates). Build `27184849` adds live per-vehicle top-speed tuning (`vehicle_top_speed`) and on-foot Fly / No Clip (`player_fly`), while `0.8.12` adds vehicle-aware teleport (`vehicle_teleport`), read-only `dt.economy.stats()`, declarative Mod Config (`mod_config`, `dt.config.*` with native gear button in MODS & ESC pause menu), optional `mod.toml` `[compatibility]` manifest validation, and the complete native `ui_widgets` suite (`ui.begin_tab_view`, searchable `ui.combobox`, multiline `ui.text_box`, retained C++ dynamic surfaces `dt.ui.create_image` + `:blit_heightmap` + `ui.image`, `ui.listbox`, `ui.multi_select`, `ui.table`, `ui.keybind`, `ui.plot_lines`/`plot_bars`, `ui.canvas`, and `ui.pixel_image`). See [`docs/SDK_0_8_12.md`](docs/SDK_0_8_12.md) for the full capability matrix and `v0.9.0` API-freeze preparation. Check optional capabilities with `dt.has(...)` before using them.
+Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.12` supports the full Windows x64 game (App ID `5275590`) on verified builds `27140130` and `27184849` through Dynamic Overlay (plus `--diagnose-build` / `scripts/port_game_build.py` and fail-closed external `modloader/compat/<sha256>.json` profiles for new updates). Build `27184849` adds live per-vehicle top-speed tuning (`vehicle_top_speed`) and on-foot Fly / No Clip (`player_fly`), while `0.8.12` adds vehicle-aware teleport (`vehicle_teleport`), read-only `dt.economy.stats()`, declarative Mod Config (`mod_config`, `dt.config.*` with native gear button in MODS & ESC pause menu), optional `mod.toml` `[compatibility]` manifest validation, and the complete native `ui_widgets` suite (`ui.begin_tab_view`, searchable `ui.combobox`, multiline `ui.text_box`, retained C++ dynamic surfaces `dt.ui.create_image` + `:blit_heightmap` + `ui.image`, `ui.listbox`, `ui.multi_select`, `ui.table`, `ui.keybind`, `ui.plot_lines`/`plot_bars`, `ui.canvas`, and `ui.pixel_image`). See [`docs/SDK_0_8_12.md`](docs/SDK_0_8_12.md) for the full capability matrix and `v0.9.0` API-freeze preparation. Check optional capabilities with `dt.has(...)` before using them.
 
 ## Start Here
 
@@ -33,19 +33,15 @@ Stable releases ship two SDK archives:
 - **`DirtTown-ModLoader-SDK-vX.Y.Z.zip`** — guides (`sdk/docs/`), architecture spec (`DESIGN.md`), LuaLS stubs (`sdk/lua/`), and starter templates (`sdk/templates/`), without example mod folders.
 - **`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`** — full SDK including runnable example mods under `sdk/examples/`.
 
-## What's new in 0.8.12-dev3
+## What's new in 0.8.12
 
-- **Expanded Native UI Widget API (`ui_widgets`)**: adds draggable/clickable slider tracks (`ui.slider` with unit suffix, `ui.slider_int`), `ui.small_button`, `ui.toggle`, `ui.stepper`, `ui.tabs`, expandable `ui.combo`, `ui.presets`, `ui.row`, `ui.badge`, `ui.banner`, collapsible `ui.section`, scrollable `ui.begin_scroll`/`ui.end_scroll`, `ui.color_swatch`, `ui.color_picker`, colored `ui.progress`, and `dt.ui.screen_size()`. See [In-Game UI Guide](docs/IN_GAME_UI.md).
+- **Steam build `27184849` & Game-Build Compatibility Layer**: verified AOB signatures, 105-entry action table, UI/HUD/paint/world/vehicle hook profiles for build `27184849` alongside `27140130`, plus `--diagnose-build`, `scripts/port_game_build.py`, external `modloader/compat/<sha256>.json` profiles, and automatic clean `data.pack` baseline refresh.
+- **Declarative Mod Config (`mod_config`) & ESC Pause Menu MODS**: `dt.config.register`/`define`/`get`/`set`/`all`/`reset`/`on_change` with a native gear **`⚙ CONFIG`** button in **MODS** (accessible from both the Main Menu and the in-game **ESC** pause menu).
+- **Complete Native UI Widget Library (`ui_widgets`, 33+ widgets)**: framed `ui.begin_tab_view` (with badges), searchable `ui.combobox`, multiline `ui.text_box`, retained C++ dynamic images (`dt.ui.create_image` + `:blit_heightmap` + clickable `ui.image`), `ui.listbox`, `ui.multi_select`, `ui.table`, `ui.keybind`, `ui.plot_lines`/`plot_bars`, `ui.canvas`, `ui.pixel_image`, `ui.color_picker`, `ui.tooltip`, and more. See [In-Game UI Guide](docs/IN_GAME_UI.md).
+- **New Gameplay APIs**: live vehicle top speed (`vehicle_top_speed`, 50–150%), vehicle & seated teleport (`vehicle_teleport`), on-foot Fly / No Clip (`player_fly`), read-only `dt.economy.stats()`, and optional `mod.toml` `[compatibility]` validation.
+- **[Dirt Town Trainer `1.0.0`](examples/lua_trainer/)**: rebuilt around the new UI and Mod Config APIs with an interactive click-to-teleport dynamic terrain heightmap, Fly/No Clip keybind, seated vehicle teleport & Bring Vehicle, live speed & economy charts, Bandvagn paint, compact HUD, and gear-icon settings. See the [0.8.12 SDK guide](docs/SDK_0_8_12.md).
 
-- **Full Steam build `27184849` port**: adds verified AOB signatures, input action table (`105` actions), UI/HUD/paint/world/vehicle hook profiles, and pre-launch PE probing for Steam public build `27184849` alongside `27140130` (runtime in-game testing pending).
-- **Live vehicle top-speed API (`vehicle_top_speed`)**: `dt.vehicle.set(id, "top_speed", value)` (50–150% of `stock_top_speed`, m/s) for supported wheel and traction drives on build `27184849`, using an instance-local shadow copy with automatic rollback on seat exit, map unload, or mod unload.
-- **[Trainer 0.7.0](examples/lua_trainer/)**: adds live top-speed tuning, read-only session stats (elapsed simulation time, distance traveled, credit delta), one-step teleport undo, coordinates and persistent site waypoint slots, a configurable undo shortcut, an optional compact HUD, separate live and restart tuning views, and restart-applied Bandvagn colors.
-
-## What's new in 0.8.11
-
-The [0.8.11 SDK guide](docs/SDK_0_8_11.md) covers the development milestones, new API contracts, compatibility checks, examples, persistence and outstanding Trainer work.
-
-## What is Available in `v0.8.11`
+## What is Available in `v0.8.12`
 
 - **Dirt Town Trainer** demonstrates local gameplay controls for the player, credits, weather, the sun, vehicle tuning and setup, delivery, model paint, and the native HUD. [Dirt Town Trainer](examples/lua_trainer/)
 - **Player and credits**: classify the game session and read the multiplayer role where available, inspect the local walker or occupied vehicle, relocate the local walker on foot, and use the native credit balance during gameplay. See [Player and Economy](docs/PLAYER_AND_ECONOMY.md) and the [Credit Manager](examples/lua_credit_manager/) example.

@@ -5,32 +5,33 @@
 
 Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** manager, and Steam session launcher for **Dirt Town** on Windows.
 
-- **Version documented** `v0.8.11`. [GitHub Releases](https://github.com/masterknack/DirtTown-ModLoader/releases)
+- **Version documented** `v0.8.12`. [GitHub Releases](https://github.com/masterknack/DirtTown-ModLoader/releases)
 - **Release packages:**
-  - **Players (Windows x64):** `DirtTown-ModLoader-v0.8.11-win64.zip`
-  - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.11.zip`
-  - **Mod creators (SDK, with examples):** `DirtTown-ModLoader-SDK-Examples-v0.8.11.zip`
-- **Verified Steam release** Dirt Town for Windows x64, App ID `5275590`, build `27140130`. On later builds, Dynamic Overlay requires matching resource signatures and optional engine APIs activate only when their checks pass. Default launch falls back to Archive Mode if the resource hook is unavailable.
-- **Documentation:** [Changelog](CHANGELOG.md) | [Security Policy](SECURITY.md) | [Hook details](src/hook/README.md) | [Modding SDK](sdk/README.md) | [SDK Design](sdk/DESIGN.md) | [Release process](RELEASING.md) | [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap)
+  - **Players (Windows x64):** `DirtTown-ModLoader-v0.8.12-win64.zip`
+  - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.12.zip`
+  - **Mod creators (SDK, with examples):** `DirtTown-ModLoader-SDK-Examples-v0.8.12.zip`
+- **Verified Steam releases:** Dirt Town for Windows x64, App ID `5275590`, builds **`27184849`** and **`27140130`**. On later builds, `--diagnose-build` and fail-closed external compatibility profiles (`modloader/compat/<sha256>.json`) streamline updates, Dynamic Overlay requires matching resource signatures, and optional engine APIs activate only when their checks pass. Default launch falls back to Archive Mode if the resource hook is unavailable.
+- **Documentation:** [Changelog](CHANGELOG.md) | [Security Policy](SECURITY.md) | [Hook details](src/hook/README.md) | [Modding SDK](sdk/README.md) | [0.8.12 SDK Guide](sdk/docs/SDK_0_8_12.md) | [SDK Design](sdk/DESIGN.md) | [Release process](RELEASING.md) | [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap)
 
-Version `0.8.9` brings Dynamic Overlay, ZIP and Lua mods, and the in-game MODS panel to the full Steam release. Lua mods can read speed and RPM, tune the engine and transmission on supported vehicles, spawn vehicles ahead of the player or at map coordinates, and return vehicles they spawned. The SDK also covers game actions, active map identity, minimap markers, native HUD visibility, weather, and sky control. [Modding SDK](sdk/README.md)
+## What's new in 0.8.12
 
-Version `0.8.10` adds player and credit APIs, expanded native HUD controls, a paint shop extension, issue reporting from MODS, and opt-in ModLoader updates.
-
-## Development preview
-
-The local `0.8.12-dev6` preview ports Dynamic Overlay, native MODS, and all verified SDK hooks to Steam public build `27184849` (alongside `27140130`), completes the native in-game UI widget suite (`ui_widgets`: draggable sliders, tabs, auto-scrolling combo dropdowns, `ui.listbox`, `ui.multi_select`, `ui.selectable`, `ui.segmented`, `ui.drag_number`, `ui.input_text`, `ui.keybind`, interactive `ui.table`, visual cards & multi-column layouts, `ui.plot_lines`/`plot_bars`, interactive 2D `ui.canvas`, procedural `ui.pixel_image`, and `ui.tooltip`), adds live per-vehicle top-speed tuning (`vehicle_top_speed`, 50–150%), vehicle and seated player-with-vehicle teleport (`vehicle_teleport`), on-foot Fly / No Clip (`player_fly`), and read-only `dt.economy.stats()`, and upgrades Dirt Town Trainer to `0.9.0` with an interactive click-to-teleport Site Radar, terrain heightmap preview, Fly/No Clip + keybind picker, live telemetry charts, searchable paint ListBox, and customizable compact HUD. [0.8.12 SDK guide & capability matrix](sdk/docs/SDK_0_8_12.md) | [SDK overview](sdk/README.md)
-
-## What's new in 0.8.11
-
-- **Trainer 0.6.0** combines local teleportation, supported delivery and tuning, weather, part paint and native HUD controls. Install the Trainer from SDK Examples. [Trainer guide](sdk/examples/lua_trainer/)
-- **Paint and weather** include 43 live stock paint areas, optional player-profile colors, and separate rain and snow intensity controls. A site's own colors can override the remembered profile color when it loads.
-- **SDK** adds the native delivery catalogue, local on-foot teleportation, tractive force and power control for supported vehicles, and read-only session roles. [0.8.11 SDK and API guide](sdk/docs/SDK_0_8_11.md)
-- **Compatibility** skips mods with missing replacement targets for the current launch and keeps their saved configuration. `--check-mods` still reports missing targets as errors.
+- **Steam build `27184849` & Game-Build Compatibility Layer:** Full Dynamic Overlay, native **MODS** menu, and all 37 SDK capabilities verified on build `27184849` (preserving `27140130`), plus `--diagnose-build`, `scripts/port_game_build.py`, external `modloader/compat/<sha256>.json` profiles, and automatic clean `data.pack` baseline refresh after Steam game updates (eliminating stale *"data.pack differs"* warnings).
+- **ESC Pause Menu MODS, Gear-Icon Per-Mod Settings & Pre-Launch Auto-Update:** Open **MODS** directly from the in-game **ESC** pause menu during gameplay, click the native gear **`⚙ CONFIG`** button on compatible mods to edit typed settings (`dt.config.*`) without touching files, and toggle **Auto-Update** live inside **MODS** (checks and applies verified ModLoader updates before launching the game).
+- **Complete Native UI Widget Library (`ui_widgets`, 33+ widgets):** Framed `ui.begin_tab_view` (with live badges), searchable `ui.combobox`, multiline `ui.text_box`, scrollable `ui.listbox` / `ui.multi_select`, interactive `ui.table`, cards & multi-column layouts, `ui.plot_lines`/`plot_bars` charts, 2D `ui.canvas`, `ui.color_picker`, `ui.keybind`, `ui.tooltip`, and retained C++ RGBA32 dynamic images (`dt.ui.create_image` + hillshaded `:blit_heightmap` + clickable `ui.image`).
+- **New Gameplay SDK APIs & Rebuilt Dirt Town Trainer `1.0.0`:** Adds on-foot **Fly / No Clip** (`player_fly`), **vehicle & seated teleport** (`vehicle_teleport`), live per-vehicle **top-speed tuning** (`vehicle_top_speed`, `50–150%`), read-only `dt.economy.stats()`, optional `mod.toml` `[compatibility]` validation, and a rebuilt **[Dirt Town Trainer 1.0.0](sdk/examples/lua_trainer/)** featuring an interactive click-to-teleport dynamic heightmap, Fly/No Clip keybind, live telemetry charts, Bandvagn paint, customizable compact HUD, and gear-icon settings. [0.8.12 SDK guide & capability matrix](sdk/docs/SDK_0_8_12.md)
 
 ## Screenshots
 
-### In-game MODS panel
+### In-game ESC pause menu → MODS (with Auto-Update, Gear Config & Compact HUD)
+![In-game ESC pause menu and MODS panel](assets/images/mods_esc_menu.png)
+
+### Dirt Town Trainer 1.0.0 — Player tab (TabView, Telemetry, Fly/No Clip & Fleet)
+![Dirt Town Trainer 1.0.0 Player tab](assets/images/trainer_player.png)
+
+### Dirt Town Trainer 1.0.0 — Vehicle tab (Live Speed Chart, Drivetrain Tuning & Painted Dozer)
+![Dirt Town Trainer 1.0.0 Vehicle tab](assets/images/trainer_vehicle.png)
+
+### Main menu MODS panel
 ![In-game MODS panel](assets/images/game_mod.png)
 
 ### Modded vehicle in Dirt Town
@@ -43,7 +44,7 @@ The local `0.8.12-dev6` preview ports Dynamic Overlay, native MODS, and all veri
 
 No Python installation is required to use the packaged executable.
 
-1. Download **`DirtTown-ModLoader-v0.8.11-win64.zip`** and verify it against the accompanying `.sha256` file. [GitHub Releases](https://github.com/masterknack/DirtTown-ModLoader/releases)
+1. Download **`DirtTown-ModLoader-v0.8.12-win64.zip`** and verify it against the accompanying `.sha256` file. [GitHub Releases](https://github.com/masterknack/DirtTown-ModLoader/releases)
 2. Extract **`modloader_dt.exe`** and the **`modloader/`** folder (which includes `modloader/dt_hook.dll`) into your Dirt Town Steam installation folder, next to `dirttown.exe` and `data.pack`.
    - *Upgrading from `v0.8.2`?* Remove the old `modloader/dirt_town_mod_overlay.dll`. Existing `modloader/load-order.toml` and `modloader/game-archive.json` files are migrated automatically to `modloader/config.toml` and hidden `modloader/.state.json`.
 3. Close the game if it is running (Steam itself can stay open).
@@ -59,7 +60,7 @@ No Python installation is required to use the packaged executable.
    ```powershell
    .\modloader_dt.exe --check-mods
    ```
-5. Double-click **`modloader_dt.exe`** (or run `.\modloader_dt.exe`) to start the game through Steam. On the supported `dirttown.exe` build with the hook DLL present, click **MODS** beside **Quit** (or press `Ctrl+F10` on the main menu) to open the in-game panel.
+5. Double-click **`modloader_dt.exe`** (or run `.\modloader_dt.exe`) to start the game through Steam. On a supported `dirttown.exe` build with the hook DLL present, click **MODS** beside **Quit** on the main menu (or click **MODS** inside the in-game **ESC** pause menu, or press `Ctrl+F10`) to manage mods, click **`⚙ CONFIG`** on compatible mods, or toggle Auto-Update and Telemetry.
 
 ## Dynamic Overlay vs. Archive Mode
 
@@ -138,7 +139,7 @@ See [sdk/README.md](sdk/README.md), [sdk/lua/dt.lua](sdk/lua/dt.lua), and [sdk/e
 
 When two active mods override the same `data.pack` path, the higher-priority mod wins. Lua resource hooks chain deterministically from lowest priority to highest priority so `#1` has final say.
 
-- **In-game panel:** Open **MODS** (`Ctrl+F10` in the main menu). By default it opens in a clean **Player Mode** (warm-paper theme matching Dirt Town's Settings UI) where you can toggle mods on/off, switch profiles, toggle `telemetry: on / off`, inspect any flagged issues, and click **Apply & Restart**. Enable **`[x] Expert`** in the header to unlock the **Diagnostics** tab, priority reordering (`#1` / **Up** / **Down** — top wins conflicts), expandable mod files & Lua scripts, conflict details, overlay/debug mode switches, and **Save** / **Reset**. If relaunch validation fails after **Apply & Restart**, ModLoader restores the previous configuration automatically.
+- **In-game panel:** Open **MODS** from the main menu, the in-game **ESC** pause menu, or `Ctrl+F10`. By default it opens in a clean **Player Mode** (warm-paper theme matching Dirt Town's Settings UI) where you can toggle mods on/off, open per-mod settings via the gear **`⚙ CONFIG`** button on compatible mods, switch profiles, toggle `telemetry: on / off` and `auto-update: on / off`, inspect any flagged issues, and click **Apply & Restart** (or **Save for restart** during gameplay). Enable **`[x] Expert`** in the header to unlock the **Diagnostics** tab, priority reordering (`#1` / **Up** / **Down** — top wins conflicts), expandable mod files & Lua scripts, conflict details, overlay/debug/update-channel switches, and **Save** / **Reset**. If relaunch validation fails after **Apply & Restart**, ModLoader restores the previous configuration automatically.
 - **Command line:**
   ```powershell
   .\modloader_dt.exe --set-order BetterTruck BetterDozer
@@ -176,7 +177,10 @@ Profile files are stored under `modloader/profiles/<Name>.toml`. Selecting a pro
 # Launch with persistent rotated logs and automatic final report saving
 .\modloader_dt.exe --debug
 
-# Accept a validated data.pack after an official game update
+# Diagnose dirttown.exe hook compatibility on a new Steam build
+.\modloader_dt.exe --diagnose-build
+
+# Manually accept a validated data.pack baseline (clean Steam updates now auto-refresh automatically)
 .\modloader_dt.exe --accept-game-update
 ```
 
@@ -203,7 +207,7 @@ Run the installed `modloader_dt.exe` from the Dirt Town folder. The updater chec
 .\modloader_dt.exe --update-channel stable
 ```
 
-Automatic checks run after a clean game exit. A verified update replaces the launcher and hook DLL after the launcher closes. Check the launcher output on its next start for the result. If installation is interrupted, the launcher uses the staged backup to restore the previous pair on its next normal run.
+Automatic checks run before launching the game (applying verified updates and relaunching cleanly) and can also be toggled live via **`AUTO-UPDATE: ON / OFF`** in the in-game **MODS** panel. If installation is interrupted, the launcher uses the staged backup to restore the previous pair on its next normal run.
 
 ### Recover after an interrupted Archive Mode session
 
@@ -244,7 +248,7 @@ Run `.\modloader_dt.exe --help` for the full list of CLI flags.
 - **Multiplayer:** Full multiplayer compatibility for Lua mods is not currently supported. Network-related capabilities are under development and will be introduced gradually as safe integration points are verified.
 - **Vehicle lifecycle:** Vehicle spawning and removal are currently designed for local gameplay sessions. Vehicle persistence depends on the native game's save mechanisms; session-scoped vehicle IDs do not persist across map reloads.
 - **Vehicle persistence:** 0.8.11 corrects native ownership for newly placed vehicles in solo play. The multiplayer reload report remains open. See [Issue #2](https://github.com/masterknack/DirtTown-ModLoader/issues/2).
-- **Trainer scope in 0.8.11:** Bandvagn painting was unavailable in the Paint tab during testing and moved to the development preview. Physical wind, repair, refuelling, in-place recovery of overturned vehicles, Fly/No Clip and multiplayer mod actions remain unfinished. See the [0.8.11 SDK guide](sdk/docs/SDK_0_8_11.md).
+- **Trainer & SDK scope in 0.8.12:** On-foot Fly/No Clip, seated vehicle teleport, live top-speed tuning (50–150%), interactive heightmap teleport, Bandvagn paint, and gear-icon settings (`dt.config`) are verified on Steam build `27184849`. Physical wind, vehicle repair/refuelling/upright, disk PNG/JPG GPU textures, and multiplayer mod actions remain deferred. See the [0.8.12 SDK guide](sdk/docs/SDK_0_8_12.md).
 
 For current bug reports and feature requests, see [GitHub Issues](https://github.com/masterknack/DirtTown-ModLoader/issues). Follow planned improvements and development progress on the [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap).
 
@@ -272,9 +276,9 @@ Follow the [DirtTown-ModLoader Public Roadmap](https://trello.com/b/QNx3hvY7/dir
 
 | Milestone | Status | Scope |
 | :--- | :--- | :--- |
-| **`v0.8.11`** | This version | Local Trainer, selected native player and vehicle APIs, part paint, precipitation controls and incompatible mod handling. Mod networking remains deferred. |
-| **`v0.8.12`** | Planned | SDK stabilization, capability/stub/doc reconciliation, unload/rollback verification, and API freeze preparation. |
-| **`v0.9.0`** | Planned | First full Modding SDK release (`DirtTown-ModLoader-SDK-v0.9.0.zip`), freezing only implemented and verified API contracts, with beginner quick-start and multi-mod examples. |
+| **`v0.8.11`** | Released | Local Trainer `0.6.0`, selected native player and vehicle APIs, part paint, precipitation controls, and incompatible mod handling. |
+| **`v0.8.12`** | This version | Steam build `27184849` port & game-build compatibility layer, ESC pause menu **MODS**, gear-icon per-mod settings (`dt.config`), pre-launch Auto-Update, complete 33+ `ui_widgets` library + dynamic heightmap images, Fly/No Clip, vehicle teleport, live top speed, `[compatibility]` manifest validation, and rebuilt **Dirt Town Trainer `1.0.0`**. |
+| **`v0.9.0`** | Planned | First full Modding SDK release (`DirtTown-ModLoader-SDK-v0.9.0.zip`), freezing verified API contracts, full in-panel compatibility checks, beginner quick-start, and multi-mod examples. |
 
 See [CHANGELOG.md](CHANGELOG.md) for released changes and [sdk/DESIGN.md](sdk/DESIGN.md) for the detailed capability table and safety contracts. Planned scope may change based on technical findings.
 
@@ -291,9 +295,9 @@ python -m unittest discover -s tests/python -v
 .\scripts\build.ps1 -Profile dev -InstallToGame
 
 # Package Windows x64 + SDK (without examples) + SDK (with examples)
-.\scripts\build.ps1 -Profile release-win64 -Package -Tag v0.8.10
-.\scripts\build.ps1 -Profile sdk -Package -Tag v0.8.10
-.\scripts\build.ps1 -Profile sdk-examples -Package -Tag v0.8.10
+.\scripts\build.ps1 -Profile release-win64 -Package -Tag v0.8.12
+.\scripts\build.ps1 -Profile sdk -Package -Tag v0.8.12
+.\scripts\build.ps1 -Profile sdk-examples -Package -Tag v0.8.12
 ```
 
 For hook internals, build/packaging profiles, and release procedures, see [src/hook/README.md](src/hook/README.md), [RELEASING.md](RELEASING.md), and [sdk/README.md](sdk/README.md).

@@ -5,7 +5,7 @@
 - **Dynamic resource overlay**: intercepts the game's DIGP resource-open call and replaces manifest-listed paths with verified files from `mods/` (including staged `.zip` mod entries under `modloader/.runtime/zip-mods/`).
 - **Sandboxed Lua 5.4 runtime**: executes `scripts/*.lua` for conflict-free resource/TOML patching (`dt.on_resource`, `dt.toml.*`), per-frame callbacks (`dt.events.on_frame`), fixed-timestep simulation ticks (`dt.events.on_tick`), native game-action queries and standalone hotkeys (`dt.input.*`), lifecycle events/timers/custom Event Bus (`dt.events.*`, `dt.time.*`), sandboxed per-mod JSON persistence (`dt.storage.*`), and world, camera, map, and native HUD APIs (`dt.world.*`, `dt.camera.*`, `dt.map.*`, `dt.hud.*`).
 - **Native in-game UI & HUD bridge**: renders native-styled Dear ImGui Lua panels and resolution-anchored HUDs (`dt.ui.panel`), warm-paper toast notifications (`dt.notify`), an opt-in bottom-center Mod Toolbar, global UI visibility (`Ctrl+F11`), and in-game cursor mode (`Ctrl+F12` / `auto_cursor = true`).
-- **Native in-game MODS panel & Welcome modal**: renders the warm-paper **MODS** panel inside the game's main menu (**Default Player Mode** + **`[x] Expert`** toggle unlocking **Diagnostics** and priority controls; toggle via the **MODS** button or `Ctrl+F10`), plus the native Welcome / What's New & opt-in telemetry dialog.
+- **Native in-game MODS panel, ESC pause menu integration & Gear Config UI**: renders the warm-paper **MODS** panel from both the main menu and the in-game **ESC** pause menu (**Default Player Mode** + **`[x] Expert`** toggle, live `AUTO-UPDATE` and `TELEMETRY` toggles, native gear **`⚙ CONFIG`** button for `dt.config.*` mods, and `Ctrl+F10`), plus the native Welcome / What's New & opt-in telemetry dialog.
 - **Vehicle and entity APIs** give Lua live speed/RPM, local wheel-drive tuning, native delivery and placement, and shared machine snapshots.
 - **Runtime & parser diagnostics**: tracks per-resource read status (`NOT_ACCESSED`, `READ_OK`, `READ_ERROR`, `READ_OK_WITH_ERRORS`), dynamic override/fallback events, Lua errors, and `fatal:` UCRT messages referencing tracked resource paths.
 
@@ -25,17 +25,13 @@
 - `third_party/minhook/` — vendored MinHook 1.3.4 sources (BSD 2-Clause). The local trampoline patch skips decoding the first instruction after the copied prologue, which the CPU executes at its original address.
 - `third_party/lua/` — vendored Lua 5.4.7 core sources (MIT, without `io`/`os`/`package`/`debug`).
 
-## Supported executable
+## Supported executables
 
-Dirt Town Steam build `27140130` (App ID `5275590`, Windows x64) was verified for ModLoader `v0.8.9`.
+Dirt Town Steam builds **`27184849`** and **`27140130`** (App ID `5275590`, Windows x64) are verified for ModLoader `v0.8.12`:
 
-- Executable SHA-256 `2c00bcf74f0c00ba3afa26fb5290cf8ffe9e77e64d12885ad0e3b2d5cff731ee`.
-- Resource open resolves at RVA `0x012D0480` with the allocator resolved through the PE64 import table.
-- ImGui frame callbacks use `ImGui::Render` at RVA `0x017A1FB0`. The simulation hook uses `Sim::step` at RVA `0x010EA520`.
-- The build exposes 102 native game actions. The action sampler combines held bindings with native keyboard and button events, so brief trigger presses reach Lua frame and tick callbacks.
-- The wheel-drive solver consumes per-step copies of the active vehicle's drive settings before submitting forces to Jolt. Placement and return use native machine lifecycle paths on the simulation thread.
-
-On a different executable, compatible resource hooks resolve through unique PE64 `.text` signatures and IAT checks. Optional engine hooks validate their own build and call sites before enabling Lua capabilities. Unverified hooks stay disabled.
+- **Build `27184849`** — SHA-256 `7de2c8575898322ab337147cba25dfff372b83295862123b93fe945a0c8ca140`, 105 native game actions, full 37 SDK capabilities including `vehicle_top_speed` and `player_fly`.
+- **Build `27140130`** — SHA-256 `2c00bcf74f0c00ba3afa26fb5290cf8ffe9e77e64d12885ad0e3b2d5cff731ee`, 102 native game actions, resource open at RVA `0x012D0480`, `ImGui::Render` at `0x017A1FB0`, `Sim::step` at `0x010EA520`.
+- **Future builds:** Compatible resource hooks resolve through unique PE64 `.text` signatures and IAT checks, and fail-closed external compatibility profiles (`modloader/compat/<sha256>.json`, diagnosed via `--diagnose-build`) allow rapid build porting. Optional engine hooks validate their own build and call sites before enabling Lua capabilities; unverified hooks stay disabled.
 
 ## Runtime IPC & Storage
 

@@ -5,9 +5,9 @@ from .config import VERSION, read_config
 
 RELEASE_HIGHLIGHTS = {
     '0.8.12': [
-        'Full Steam build 27184849 support: Dynamic Overlay, native MODS, and gameplay/vehicle/paint/HUD hooks now support both builds 27140130 and 27184849.',
-        'Richer native in-game UI API (ui_widgets): draggable sliders, tabs, dropdown combos, presets, color picker, badges, banners, and scrollable lists.',
-        'Live vehicle top-speed tuning (50-150%) and upgraded Dirt Town Trainer with new UI controls, session stats, teleport undo, waypoints, compact HUD, and Bandvagn colors.',
+        'Full Steam build 27184849 support (alongside 27140130), build compatibility layer (--diagnose-build), and automatic clean data.pack baseline refresh.',
+        'MODS button in the in-game ESC pause menu, gear-icon per-mod settings (dt.config), and pre-launch Auto-Update with a live toggle inside MODS.',
+        'Complete 33+ native UI widgets (TabView, ComboBox, TextBox, charts, dynamic heightmaps) plus rebuilt Dirt Town Trainer 1.0.0 with Fly/No Clip and vehicle teleport.',
     ],
     '0.8.11': [
         'The SDK Examples include Dirt Town Trainer, with local player, credit, weather, vehicle and HUD controls.',
