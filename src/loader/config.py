@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 LOG = logging.getLogger('modloader')
-VERSION = '0.8.12-dev7'
+VERSION = '0.8.12-dev8'
 MOD_DIR = 'modloader'
 RUNTIME_DIR = '.runtime'
 CONFIG_FILE = 'config.toml'
@@ -389,8 +389,17 @@ def warn_archive_baseline(root, initialize=False, current=None):
     if status == 'initialized':
         LOG.info('Recorded data.pack baseline (%s)', current['sha256'][:12])
     elif status == 'changed':
-        LOG.warning('data.pack differs from accepted baseline (SHA-256 %s -> %s); run --accept-game-update after reviewing game updates.',
-                    expected['sha256'][:12], current['sha256'][:12])
+        if initialize and not has_recovery_artifacts(root):
+            save_archive_baseline(root, current)
+            LOG.info('Detected updated game archive (data.pack %s -> %s); baseline refreshed.',
+                     expected['sha256'][:12], current['sha256'][:12])
+            return 'updated'
+        if has_recovery_artifacts(root):
+            LOG.warning('data.pack differs from accepted baseline (SHA-256 %s -> %s) with recovery artifacts present; run --recover first.',
+                        expected['sha256'][:12], current['sha256'][:12])
+        else:
+            LOG.info('data.pack updated since recorded baseline (SHA-256 %s -> %s).',
+                     expected['sha256'][:12], current['sha256'][:12])
     return status
 
 

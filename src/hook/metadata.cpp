@@ -1337,4 +1337,53 @@ bool write_onboarding_choice_file(bool telemetry_enabled, bool acknowledge_only)
     return true;
 }
 
+bool read_auto_update_settings(bool& automatic_out, std::string& channel_out) {
+    automatic_out = false;
+    channel_out = "stable";
+    if (g_module_directory.empty()) return false;
+    const std::wstring path = g_module_directory + L"\\.updates\\settings.json";
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return true; // default settings
+    std::string raw(1024, '\0');
+    DWORD got = 0;
+    const BOOL ok = ReadFile(file, raw.data(), static_cast<DWORD>(raw.size()), &got, nullptr);
+    CloseHandle(file);
+    if (!ok || got == 0) return false;
+    raw.resize(got);
+    if (raw.find("\"automatic\": true") != std::string::npos ||
+        raw.find("\"automatic\":true") != std::string::npos) {
+        automatic_out = true;
+    }
+    if (raw.find("\"channel\": \"dev\"") != std::string::npos ||
+        raw.find("\"channel\":\"dev\"") != std::string::npos) {
+        channel_out = "dev";
+    }
+    return true;
+}
+
+bool write_auto_update_settings(bool automatic, const std::string& channel) {
+    if (g_module_directory.empty()) return false;
+    const std::string ch = (channel == "dev") ? "dev" : "stable";
+    const std::wstring dir = g_module_directory + L"\\.updates";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const std::wstring destination = dir + L"\\settings.json";
+    const std::wstring temporary = destination + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    const std::string payload = std::string("{\"automatic\": ") + (automatic ? "true" : "false") +
+        ", \"channel\": \"" + ch + "\"}";
+    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const BOOL ok = WriteFile(file, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr) &&
+        written == payload.size() && FlushFileBuffers(file);
+    CloseHandle(file);
+    if (!ok || !MoveFileExW(temporary.c_str(), destination.c_str(),
+                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temporary.c_str());
+        return false;
+    }
+    return true;
+}
+
 } // namespace dt_hook

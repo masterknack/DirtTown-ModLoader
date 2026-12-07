@@ -802,6 +802,61 @@ function dt_storage.clear() end
 ---@return boolean ok
 function dt_storage.save() end
 
+---@class DtConfigField
+---@field key string Unique setting key (1..64 chars)
+---@field label? string Display label in the MODS config panel
+---@field type "bool"|"int"|"float"|"string"|"choice"|"color"|"keybind" Field widget type
+---@field default any Default value matching `type`
+---@field min? number Minimum value for `"int"` / `"float"`
+---@field max? number Maximum value for `"int"` / `"float"`
+---@field step? number Step increment for `"int"` / `"float"`
+---@field unit? string Optional unit suffix (e.g. `"m/s"`, `"%"`)
+---@field options? string[] Allowed string choices for `"choice"`
+---@field description? string Optional hover tooltip description
+---@field section? string Optional visual section header grouping consecutive fields
+
+---@class DtConfigApi
+local dt_config = {}
+
+---Register a declarative mod configuration schema (`v0.8.12+`).
+---Mods that register a schema automatically get a gear **config** button in the in-game MODS panel
+---(accessible from both the Main Menu and the ESC Pause Menu).
+---Values persist automatically in `modloader/mod-data/<mod_id>.json`.
+---@param schema DtConfigField[] Up to 64 typed configuration fields
+---@param on_change? fun(key: string, value: any) Optional live callback invoked whenever a setting changes
+---@return table<string, any> values Resolved current values keyed by field `key`
+function dt_config.register(schema, on_change) end
+
+---Alias for `dt.config.register`.
+---@param schema DtConfigField[]
+---@param on_change? fun(key: string, value: any)
+---@return table<string, any>
+function dt_config.define(schema, on_change) end
+
+---Get the current value of a registered config key, or `nil` if unknown.
+---@param key string
+---@return any
+function dt_config.get(key) end
+
+---Validate, persist, and update a registered config key, firing `on_change`.
+---@param key string
+---@param value any
+---@return boolean ok
+function dt_config.set(key, value) end
+
+---Return a shallow copy of all registered config values `{ [key] = value }`.
+---@return table<string, any>
+function dt_config.all() end
+
+---Reset one key (or all registered keys if `key` is omitted) back to defaults.
+---@param key? string
+---@return boolean ok
+function dt_config.reset(key) end
+
+---Set or replace the live `on_change(key, value)` callback for this mod's config.
+---@param callback fun(key: string, value: any)
+function dt_config.on_change(callback) end
+
 ---@class DtVec3
 ---@field x number
 ---@field y number
@@ -1296,6 +1351,7 @@ function dt_paint.set_model_part(model, part, r, g, b, save_in_profile) end
 ---@field mod DtModInfo Metadata for the currently executing mod
 ---@field toml DtTomlApi Comment-preserving TOML patching helpers
 ---@field storage DtStorageApi Sandboxed per-mod persistent JSON storage
+---@field config DtConfigApi Declarative Mod Config schema API + native MODS gear UI (`mod_config`)
 ---@field events DtEventsApi Frame, simulation tick, lifecycle/custom event bus, and timer hooks
 ---@field time DtTimeApi Session and simulation elapsed clocks
 ---@field input DtInputApi Safe gameplay action/axis queries and standalone hotkeys
@@ -1313,7 +1369,7 @@ function dt_paint.set_model_part(model, part, r, g, b, save_in_profile) end
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"ui_widgets"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_top_speed"|"vehicle_teleport"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"player_fly"|"economy_api"|"paint_shop_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"mod_config"|"in_game_ui"|"hud_api"|"ui_widgets"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_top_speed"|"vehicle_teleport"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"player_fly"|"economy_api"|"paint_shop_api"|string
 ---@return boolean
 function dt.has(capability) end
 

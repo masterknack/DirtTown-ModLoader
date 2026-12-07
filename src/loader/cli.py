@@ -16,6 +16,7 @@ from .archive import (
     unpack,
     validate_data,
 )
+from .compat import diagnose_game_build, format_diagnose_report
 from .config import (
     VERSION,
     _resolve_crash_reporting,
@@ -182,9 +183,12 @@ def main(argv=None):
     g.add_argument('--check-mods', action='store_true', help='Preview mods, load order, overrides, and conflicts')
     g.add_argument('--check-update', action='store_true', help='Check GitHub for a newer ModLoader release')
     g.add_argument('--update', action='store_true', help='Install a verified ModLoader update after exiting')
-    g.add_argument('--auto-update', choices=('on', 'off'), help='Change automatic updates after exiting the game')
+    g.add_argument('--auto-update', choices=('on', 'off'),
+                   help='Toggle automatic ModLoader updates before launching the game')
     g.add_argument('--update-channel', choices=('stable', 'dev'), help='Choose the ModLoader release channel')
     g.add_argument('--apply-staged-update', metavar='ID', help=argparse.SUPPRESS)
+    g.add_argument('--diagnose-build', nargs='?', const='', metavar='EXPORT_JSON',
+                   help='Scan dirttown.exe compatibility across all hook domains (optional profile export path)')
     g.add_argument('--recover', action='store_true', help='Restore data.pack from backup after an interrupted archive session')
     g.add_argument('--status', action='store_true', help='Show game, archive, and recovery status')
     g.add_argument('--runtime-status', action='store_true', help='Query live resource status from the running game')
@@ -222,7 +226,8 @@ def main(argv=None):
     a = p.parse_args(argv)
 
     update_command = a.check_update or a.update or a.auto_update or a.update_channel
-    maintenance = (update_command or a.status or a.runtime_status or a.mod_report is not None or a.recover or a.accept_game_update or
+    maintenance = (update_command or a.status or a.runtime_status or a.mod_report is not None or
+                   a.diagnose_build is not None or a.recover or a.accept_game_update or
                    a.list_profiles or a.enable_mod is not None or a.disable_mod is not None or
                    a.set_order is not None or a.install_mod is not None or
                    a.create_profile is not None or a.create_mod is not None or a.unpack or a.pack or a.valid)
@@ -319,6 +324,11 @@ def main(argv=None):
                 updates.queue_update(root)
             elif a.status:
                 show_status(root)
+            elif a.diagnose_build is not None:
+                export_to = a.diagnose_build if a.diagnose_build else None
+                diag = diagnose_game_build(root, export_path=export_to)
+                for line in format_diagnose_report(diag).splitlines():
+                    LOG.info('%s', line)
             elif a.recover:
                 recover(root)
             elif a.accept_game_update:
@@ -366,6 +376,9 @@ def main(argv=None):
                 build(root, mod_dir(root) / 'data.modded.pack',
                       profile=_resolve_default_profile(root, a.profile))
             else:
+                launch_argv = list(sys.argv[1:] if argv is None else argv)
+                if updates.run_prelaunch_auto_update(root, relaunch_args=launch_argv):
+                    return 0
                 explicit_mode = 'DYNAMIC' if a.dynamic_overlay else ('ARCHIVE' if a.archive_mode else None)
                 selected_mode = _resolve_default_overlay_mode(root, explicit_mode)
                 effective_profile = _resolve_default_profile(root, a.profile)

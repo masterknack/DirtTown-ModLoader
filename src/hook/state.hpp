@@ -33,7 +33,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.12-dev7"
+#define MODLOADER_VERSION "0.8.12-dev8"
 #endif
 
 namespace dt_hook {
@@ -227,6 +227,8 @@ extern std::string g_onboarding_mode;
 extern std::string g_onboarding_version;
 extern std::vector<std::string> g_onboarding_bullets;
 bool write_onboarding_choice_file(bool telemetry_enabled, bool acknowledge_only = false);
+bool read_auto_update_settings(bool& automatic_out, std::string& channel_out);
+bool write_auto_update_settings(bool automatic, const std::string& channel);
 extern std::vector<ActiveMod> g_mods;
 extern std::vector<ActiveResource> g_resources;
 extern std::vector<ActiveScript> g_scripts;

@@ -428,5 +428,66 @@ class TestNativeOnboardingAndConsent(unittest.TestCase):
             self.assertTrue(read_config(root)['crash_reporting'])
 
 
+class TestCompatAndAutoBaseline(unittest.TestCase):
+    def test_clean_data_pack_update_refreshes_baseline_without_warning(self):
+        from loader.config import archive_baseline_status, warn_archive_baseline
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_fake_game(root)
+            self.assertEqual(warn_archive_baseline(root, initialize=True), 'initialized')
+            (root / 'data.pack').write_bytes((root / 'data.pack').read_bytes() + b'\x00')
+            with self.assertLogs('modloader', level='INFO') as logs:
+                st = warn_archive_baseline(root, initialize=True)
+            self.assertEqual(st, 'updated')
+            self.assertEqual(archive_baseline_status(root)[0], 'match')
+            self.assertFalse(any('WARNING' in line for line in logs.output))
+
+    def test_external_compat_profile_validation(self):
+        import json
+        from loader.compat import load_external_compat_profile, validate_external_compat_profile
+        sha = 'a' * 64
+        valid = {
+            'schema': 1,
+            'sha256': sha,
+            'label': 'test-build',
+            'ui': {
+                'menu_button': {'rva': '0x01308B90', 'bytes': '41 57 41 56 41 55 41 54'},
+                'esc_menu_branch': {'rva': '0x0125CAC4', 'bytes': 'E8 C7 C0 0A 00 84 C0 74 AA'},
+            },
+        }
+        errs, norm = validate_external_compat_profile(valid, expected_sha256=sha)
+        self.assertEqual(errs, [])
+        self.assertEqual(norm['ui']['menu_button']['rva'], '0x01308B90')
+
+        bad_errs, bad_norm = validate_external_compat_profile({**valid, 'sha256': 'b' * 64}, expected_sha256=sha)
+        self.assertIsNone(bad_norm)
+        self.assertTrue(any('mismatch' in e for e in bad_errs))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cdir = root / 'modloader' / 'compat'
+            cdir.mkdir(parents=True)
+            (cdir / f'{sha}.json').write_text(json.dumps(valid), encoding='utf-8')
+            loaded, load_errs = load_external_compat_profile(root, sha)
+            self.assertEqual(load_errs, [])
+            self.assertIsNotNone(loaded)
+
+    def test_prelaunch_auto_update_respects_flag_and_loop_guard(self):
+        from loader import updates
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertFalse(updates.run_prelaunch_auto_update(root, []))
+            updates.save_settings(root, automatic=True, channel='stable')
+            old_env = os.environ.get('DT_MODLOADER_UPDATED')
+            try:
+                os.environ['DT_MODLOADER_UPDATED'] = '1'
+                self.assertFalse(updates.run_prelaunch_auto_update(root, []))
+            finally:
+                if old_env is None:
+                    os.environ.pop('DT_MODLOADER_UPDATED', None)
+                else:
+                    os.environ['DT_MODLOADER_UPDATED'] = old_env
+
+
 if __name__ == '__main__':
     unittest.main()

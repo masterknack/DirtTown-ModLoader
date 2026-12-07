@@ -362,6 +362,8 @@ bool script_host_render_hud_replacement(int slot, const UiDrawBridge& bridge,
                                         float default_width);
 std::vector<MapMarkerEntry> script_host_list_map_markers();
 unsigned int script_host_map_marker_count();
+bool script_host_mod_has_config(const std::wstring& mod_id);
+void script_host_render_mod_config(const std::wstring& mod_id, const UiDrawBridge& bridge);
 ScriptHostSummary script_host_summary();
 
 } // namespace dt_hook

@@ -2141,3 +2141,57 @@ end, {open = true, auto_cursor = true, hotkey = "Ctrl+Shift+J", toolbar = "Train
 dt.ui.panel(compact_hud_id, "TRAINER", draw_compact_hud, {
     open = compact_hud_enabled, hud = true, anchor = "top_right", width = 230, show_in = "gameplay",
 })
+
+if dt.has("mod_config") and type(dt.config) == "table" and type(dt.config.register) == "function" then
+    local cfg = dt.config.register({
+        {key = "open_on_start", label = "Open panel on gameplay start", type = "bool", default = true,
+            section = "General", description = "Automatically open Dirt Town Trainer when entering a site."},
+        {key = "default_credit_step", label = "Default credit step", type = "choice",
+            options = {"0.01", "1", "100", "1000"}, default = "100",
+            section = "General", description = "Initial step size on the Credits tab."},
+        {key = "fly_speed", label = "Default flight speed", type = "float",
+            default = 18, min = 2, max = 120, step = 2, unit = "m/s",
+            section = "Flight", description = "Default movement speed when toggling Fly / No Clip."},
+        {key = "fly_noclip", label = "Enable No Clip in Fly mode", type = "bool", default = true,
+            section = "Flight", description = "When OFF, Fly stays clamped above terrain ground."},
+        {key = "compact_hud", label = "Show compact telemetry HUD", type = "bool", default = compact_hud_enabled,
+            section = "HUD", description = "Keep floating speed, position, and heading HUD visible when Trainer is closed."},
+    }, function(key, val)
+        if key == "open_on_start" and type(val) == "boolean" then
+            dt.ui.set_open("trainer", val)
+        elseif key == "default_credit_step" then
+            local n = tonumber(val)
+            if n then amount_step = n end
+        elseif key == "fly_speed" and type(val) == "number" then
+            fly_speed = val
+            if has_fly and type(dt.player.fly) == "function" then
+                local st = dt.player.fly()
+                if st and st.active then dt.player.set_fly(true, {noclip = fly_noclip, speed = fly_speed}) end
+            end
+        elseif key == "fly_noclip" and type(val) == "boolean" then
+            fly_noclip = val
+            if has_fly and type(dt.player.fly) == "function" then
+                local st = dt.player.fly()
+                if st and st.active then dt.player.set_fly(true, {noclip = fly_noclip, speed = fly_speed}) end
+            end
+        elseif key == "compact_hud" and type(val) == "boolean" then
+            compact_hud_enabled = val
+            dt.ui.set_open(compact_hud_id, val)
+            if dt.has("storage") then
+                dt.storage.set(compact_hud_key, val)
+                dt.storage.save()
+            end
+        end
+    end)
+    if type(cfg) == "table" then
+        if cfg.open_on_start == false then dt.ui.set_open("trainer", false) end
+        local step_num = tonumber(cfg.default_credit_step)
+        if step_num then amount_step = step_num end
+        if type(cfg.fly_speed) == "number" then fly_speed = cfg.fly_speed end
+        if type(cfg.fly_noclip) == "boolean" then fly_noclip = cfg.fly_noclip end
+        if type(cfg.compact_hud) == "boolean" and cfg.compact_hud ~= compact_hud_enabled then
+            compact_hud_enabled = cfg.compact_hud
+            dt.ui.set_open(compact_hud_id, compact_hud_enabled)
+        end
+    end
+end

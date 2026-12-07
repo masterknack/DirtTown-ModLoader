@@ -103,8 +103,8 @@ def show_status(root):
             if baseline == 'match':
                 LOG.info('data.pack fingerprint: matches accepted baseline (%s)', current['sha256'][:12])
             elif baseline == 'changed':
-                LOG.warning('data.pack fingerprint changed: accepted %s, current %s; mods may need updates',
-                            expected['sha256'][:12], current['sha256'][:12])
+                LOG.info('data.pack fingerprint: game archive updated (%s -> %s); baseline refreshes automatically on next clean launch',
+                         expected['sha256'][:12], current['sha256'][:12])
             else:
                 LOG.info('data.pack fingerprint: no baseline recorded yet')
         except Exception as e:

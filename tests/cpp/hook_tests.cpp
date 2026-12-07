@@ -2147,6 +2147,39 @@ int main() {
             assert(dt.events.emit("rich_check") == 1)
         )LUA";
         if (!script_host_load_source(L"rich-ui-verify", L"RichUiVerify", L"RichUiVerify/scripts/init.lua", check_lua, lua_err)) return 206;
+
+        // Verify dt.config registration, get/set/all/reset, on_change callback, and MODS gear config rendering.
+        const std::string cfg_lua = R"LUA(
+            assert(dt.has("mod_config"))
+            local seen_key, seen_val = nil, nil
+            local cur = dt.config.register({
+                {key = "enabled", label = "Enabled", type = "bool", default = true, section = "Main"},
+                {key = "speed", label = "Speed", type = "float", default = 20, min = 5, max = 100, step = 5, unit = "m/s"},
+                {key = "mode", label = "Mode", type = "choice", options = {"Safe", "Fast"}, default = "Safe"},
+                {key = "tag", label = "Tag", type = "string", default = "abc"},
+            }, function(k, v) seen_key, seen_val = k, v end)
+            assert(cur.enabled == true and cur.speed == 20 and cur.mode == "Safe" and cur.tag == "abc")
+            assert(dt.config.set("speed", 45) == true and dt.config.get("speed") == 45)
+            assert(seen_key == "speed" and seen_val == 45)
+            assert(dt.config.reset("speed") == true and dt.config.get("speed") == 20)
+            local all = dt.config.all()
+            assert(all.mode == "Safe" and all.tag == "abc")
+        )LUA";
+        if (!script_host_load_source(L"cfg-mod", L"CfgMod", L"CfgMod/scripts/init.lua", cfg_lua, lua_err)) return 207;
+        if (!script_host_mod_has_config(L"cfg-mod") || !script_host_mod_has_config(L"CFG-MOD") ||
+            script_host_mod_has_config(L"no-such-mod")) return 208;
+        int cfg_sliders = 0, cfg_combos = 0, cfg_boxes = 0;
+        UiDrawBridge cfg_bridge{};
+        struct CfgBridgeState { int* s; int* c; int* b; } cbs{&cfg_sliders, &cfg_combos, &cfg_boxes};
+        cfg_bridge.user = &cbs;
+        cfg_bridge.header = [](void*, const char*) {};
+        cfg_bridge.separator = [](void*) {};
+        cfg_bridge.button = [](void*, const char*, bool) { return false; };
+        cfg_bridge.slider_track = [](void* u, const char*, float*, const char*, const char*) { ++(*static_cast<CfgBridgeState*>(u)->s); return false; };
+        cfg_bridge.combobox = [](void* u, const char*, const char*, const char* const*, const char* const*, int, int, float, bool, const char*) { ++(*static_cast<CfgBridgeState*>(u)->c); return -1; };
+        cfg_bridge.text_box = [](void* u, const char*, const char*, std::string&, size_t, float, bool, bool, const char*) { ++(*static_cast<CfgBridgeState*>(u)->b); return 0; };
+        script_host_render_mod_config(L"cfg-mod", cfg_bridge);
+        if (cfg_sliders != 1 || cfg_combos != 1 || cfg_boxes != 1) return 209;
     }
     script_host_shutdown();
 

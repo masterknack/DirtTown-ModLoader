@@ -174,3 +174,21 @@ Fields on `frame`:
 - **Keep `draw_fn` lightweight:** avoid allocating large strings or tables every frame; compute heavy values lazily or at a lower cadence.
 
 See [`../examples/lua_ui_panel/`](../examples/lua_ui_panel/) for a complete runnable mod combining a live FPS HUD with an interactive settings panel.
+
+## 6. Declarative Mod Config UI (`dt.config`, Gear Button in MODS)
+
+Any Lua mod can register a typed configuration schema via `dt.config.register(schema [, on_change])` (capability `mod_config`). Compatible mods automatically display a native gear **config** button on their card inside the **MODS** panel (both in the Main Menu and in the in-game **ESC** pause menu):
+
+```lua
+if dt.has("mod_config") then
+    local cfg = dt.config.register({
+        { key = "enabled", label = "Enable helper", type = "bool", default = true, section = "General" },
+        { key = "speed",   label = "Move speed",    type = "float", default = 18, min = 2, max = 120, step = 2, unit = "m/s" },
+        { key = "mode",    label = "Mode",          type = "choice", options = {"Safe", "Fast"}, default = "Safe" },
+    }, function(key, val)
+        dt.log("Config changed live: " .. key .. " = " .. tostring(val))
+    end)
+end
+```
+
+Supported types: `"bool"`, `"int"`, `"float"`, `"string"`, `"choice"`, `"color"`, and `"keybind"`. Values persist automatically in `modloader/mod-data/<mod_id>.json` and apply live without restarting Dirt Town.

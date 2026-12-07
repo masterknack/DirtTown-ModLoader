@@ -257,6 +257,50 @@ constexpr const char* kUiImageMetatable = "DtUiImage";
 constexpr size_t kMaxDynamicUiImagesPerMod = 16;
 constexpr int kMaxDynamicUiImageDim = 128;
 
+enum class ModConfigFieldType : uint8_t {
+    Bool = 0,
+    Int = 1,
+    Float = 2,
+    String = 3,
+    Choice = 4,
+    Color = 5,
+    Keybind = 6,
+};
+
+struct ModConfigField {
+    std::string key;
+    std::string label;
+    std::string description;
+    std::string section;
+    std::string unit;
+    ModConfigFieldType type = ModConfigFieldType::Bool;
+    bool def_bool = false;
+    bool val_bool = false;
+    double def_num = 0.0;
+    double val_num = 0.0;
+    double min_num = 0.0;
+    double max_num = 100.0;
+    double step_num = 1.0;
+    std::string def_str;
+    std::string val_str;
+    std::vector<std::string> options;
+    int def_choice = 0;
+    int val_choice = 0;
+    float def_rgb[3]{1.0f, 1.0f, 1.0f};
+    float val_rgb[3]{1.0f, 1.0f, 1.0f};
+};
+
+struct RegisteredModConfig {
+    std::wstring mod_id;
+    std::wstring mod_name;
+    std::string mod_id_utf8;
+    std::string mod_name_utf8;
+    std::vector<ModConfigField> fields;
+    int on_change_ref = LUA_NOREF;
+};
+
+constexpr size_t kMaxModConfigFields = 64;
+
 struct RegisteredMapMarker {
     std::wstring mod_id;
     std::string key;    // mod_id_utf8 + ":" + id
@@ -318,6 +362,7 @@ struct ScriptHostState {
     std::unordered_map<uint64_t, DynamicUiImage> dynamic_images;
     std::unordered_map<std::string, uint64_t> dynamic_image_keys;
     std::unordered_map<std::wstring, size_t> dynamic_images_per_mod;
+    std::unordered_map<std::wstring, RegisteredModConfig> mod_configs;
     std::vector<RegisteredMapMarker> map_markers;
     std::unordered_map<std::wstring, size_t> map_markers_per_mod;
     std::vector<RegisteredHudHide> hud_hidden;
@@ -763,7 +808,8 @@ int lua_dt_has(lua_State* L) {
         std::strcmp(cap, "resource_patch") == 0 ||
         std::strcmp(cap, "toml_patch") == 0 ||
         std::strcmp(cap, "toml_doc") == 0 ||
-        std::strcmp(cap, "storage") == 0;
+        std::strcmp(cap, "storage") == 0 ||
+        std::strcmp(cap, "mod_config") == 0;
     if (!supported && (std::strcmp(cap, "in_game_ui") == 0 ||
                        std::strcmp(cap, "hud_api") == 0 ||
                        std::strcmp(cap, "ui_widgets") == 0)) {
@@ -3385,6 +3431,414 @@ int lua_dt_storage_save(lua_State* L) {
     return 1;
 }
 
+// --- dt.config (Declarative Mod Config API + Gear UI in MODS panel) ---
+
+std::wstring lowercase_mod_key(const std::wstring& mod_id) {
+    std::wstring out = mod_id;
+    for (wchar_t& ch : out) {
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+    return out;
+}
+
+std::string config_storage_key(const std::string& field_key) {
+    return "__cfg." + field_key;
+}
+
+void push_config_field_value(lua_State* L, const ModConfigField& f) {
+    switch (f.type) {
+    case ModConfigFieldType::Bool:
+        lua_pushboolean(L, f.val_bool ? 1 : 0);
+        break;
+    case ModConfigFieldType::Int:
+        lua_pushinteger(L, static_cast<lua_Integer>(std::llround(f.val_num)));
+        break;
+    case ModConfigFieldType::Float:
+        lua_pushnumber(L, f.val_num);
+        break;
+    case ModConfigFieldType::String:
+    case ModConfigFieldType::Keybind:
+        lua_pushlstring(L, f.val_str.data(), f.val_str.size());
+        break;
+    case ModConfigFieldType::Choice:
+        if (f.val_choice >= 0 && f.val_choice < static_cast<int>(f.options.size())) {
+            const std::string& opt = f.options[static_cast<size_t>(f.val_choice)];
+            lua_pushlstring(L, opt.data(), opt.size());
+        } else {
+            lua_pushstring(L, "");
+        }
+        break;
+    case ModConfigFieldType::Color:
+        lua_createtable(L, 3, 0);
+        lua_pushnumber(L, f.val_rgb[0]); lua_rawseti(L, -2, 1);
+        lua_pushnumber(L, f.val_rgb[1]); lua_rawseti(L, -2, 2);
+        lua_pushnumber(L, f.val_rgb[2]); lua_rawseti(L, -2, 3);
+        break;
+    }
+}
+
+void save_config_field_to_storage(const std::wstring& mod_id, const ModConfigField& f) {
+    JsonValue jv = JsonValue::make_null();
+    switch (f.type) {
+    case ModConfigFieldType::Bool:
+        jv = JsonValue::make_bool(f.val_bool);
+        break;
+    case ModConfigFieldType::Int:
+        jv = JsonValue::make_number(std::round(f.val_num));
+        break;
+    case ModConfigFieldType::Float:
+        jv = JsonValue::make_number(f.val_num);
+        break;
+    case ModConfigFieldType::String:
+    case ModConfigFieldType::Keybind:
+        jv = JsonValue::make_string(f.val_str);
+        break;
+    case ModConfigFieldType::Choice:
+        if (f.val_choice >= 0 && f.val_choice < static_cast<int>(f.options.size())) {
+            jv = JsonValue::make_string(f.options[static_cast<size_t>(f.val_choice)]);
+        } else {
+            jv = JsonValue::make_string("");
+        }
+        break;
+    case ModConfigFieldType::Color: {
+        jv = JsonValue::make_array();
+        jv.arr_val.push_back(JsonValue::make_number(f.val_rgb[0]));
+        jv.arr_val.push_back(JsonValue::make_number(f.val_rgb[1]));
+        jv.arr_val.push_back(JsonValue::make_number(f.val_rgb[2]));
+        break;
+    }
+    }
+    std::string err;
+    mod_storage_set(mod_id, config_storage_key(f.key), jv, err);
+    mod_storage_save(mod_id, err);
+}
+
+void load_config_field_from_storage(const std::wstring& mod_id, ModConfigField& f) {
+    JsonValue jv;
+    if (!mod_storage_get(mod_id, config_storage_key(f.key), jv)) return;
+    switch (f.type) {
+    case ModConfigFieldType::Bool:
+        if (jv.type == JsonValue::Type::Bool) f.val_bool = jv.bool_val;
+        break;
+    case ModConfigFieldType::Int:
+        if (jv.type == JsonValue::Type::Number && std::isfinite(jv.num_val)) {
+            f.val_num = std::round(std::clamp(jv.num_val, f.min_num, f.max_num));
+        }
+        break;
+    case ModConfigFieldType::Float:
+        if (jv.type == JsonValue::Type::Number && std::isfinite(jv.num_val)) {
+            f.val_num = std::clamp(jv.num_val, f.min_num, f.max_num);
+        }
+        break;
+    case ModConfigFieldType::String:
+    case ModConfigFieldType::Keybind:
+        if (jv.type == JsonValue::Type::String) {
+            f.val_str = jv.str_val.substr(0, 256);
+        }
+        break;
+    case ModConfigFieldType::Choice:
+        if (jv.type == JsonValue::Type::String) {
+            for (size_t i = 0; i < f.options.size(); ++i) {
+                if (f.options[i] == jv.str_val) { f.val_choice = static_cast<int>(i); break; }
+            }
+        }
+        break;
+    case ModConfigFieldType::Color:
+        if (jv.type == JsonValue::Type::Array && jv.arr_val.size() >= 3 &&
+            jv.arr_val[0].type == JsonValue::Type::Number &&
+            jv.arr_val[1].type == JsonValue::Type::Number &&
+            jv.arr_val[2].type == JsonValue::Type::Number) {
+            for (int c = 0; c < 3; ++c) {
+                f.val_rgb[c] = std::clamp(static_cast<float>(jv.arr_val[c].num_val), 0.0f, 1.0f);
+            }
+        }
+        break;
+    }
+}
+
+void notify_config_change_locked(lua_State* L, const RegisteredModConfig& cfg, const ModConfigField& f) {
+    if (!L || cfg.on_change_ref == LUA_NOREF) return;
+    const std::wstring prev_id = g_host.current_mod_id;
+    const std::wstring prev_name = g_host.current_mod_name;
+    const std::string prev_id_u8 = g_host.active_lua_mod_id_utf8;
+    const std::string prev_name_u8 = g_host.active_lua_mod_name_utf8;
+    set_current_mod_utf8_locked(L, cfg.mod_id, cfg.mod_name, cfg.mod_id_utf8, cfg.mod_name_utf8);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, cfg.on_change_ref);
+    lua_pushlstring(L, f.key.data(), f.key.size());
+    push_config_field_value(L, f);
+    lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, kMaxLuaInstructionsPerFrame);
+    const int st = lua_pcall(L, 2, 0, 0);
+    lua_sethook(L, nullptr, 0, 0);
+    if (st != LUA_OK) {
+        const char* err = lua_tostring(L, -1);
+        emit_lua_log("ERROR", cfg.mod_id_utf8, std::string("dt.config on_change failed: ") + (err ? err : "error"));
+        lua_pop(L, 1);
+    }
+    set_current_mod_utf8_locked(L, prev_id, prev_name, prev_id_u8, prev_name_u8);
+}
+
+bool assign_config_field_from_lua(lua_State* L, int idx, ModConfigField& f) {
+    switch (f.type) {
+    case ModConfigFieldType::Bool:
+        if (!lua_isboolean(L, idx)) return false;
+        f.val_bool = (lua_toboolean(L, idx) != 0);
+        return true;
+    case ModConfigFieldType::Int: {
+        if (!lua_isnumber(L, idx)) return false;
+        const double v = lua_tonumber(L, idx);
+        if (!std::isfinite(v)) return false;
+        f.val_num = std::round(std::clamp(v, f.min_num, f.max_num));
+        return true;
+    }
+    case ModConfigFieldType::Float: {
+        if (!lua_isnumber(L, idx)) return false;
+        const double v = lua_tonumber(L, idx);
+        if (!std::isfinite(v)) return false;
+        f.val_num = std::clamp(v, f.min_num, f.max_num);
+        return true;
+    }
+    case ModConfigFieldType::String:
+    case ModConfigFieldType::Keybind: {
+        if (!lua_isstring(L, idx)) return false;
+        size_t len = 0;
+        const char* s = lua_tolstring(L, idx, &len);
+        f.val_str.assign(s, std::min<size_t>(len, 256));
+        return true;
+    }
+    case ModConfigFieldType::Choice: {
+        if (lua_isstring(L, idx)) {
+            const char* s = lua_tostring(L, idx);
+            for (size_t i = 0; i < f.options.size(); ++i) {
+                if (f.options[i] == s) { f.val_choice = static_cast<int>(i); return true; }
+            }
+            return false;
+        }
+        if (lua_isinteger(L, idx)) {
+            const int i1 = static_cast<int>(lua_tointeger(L, idx));
+            if (i1 >= 1 && i1 <= static_cast<int>(f.options.size())) {
+                f.val_choice = i1 - 1;
+                return true;
+            }
+        }
+        return false;
+    }
+    case ModConfigFieldType::Color: {
+        if (!lua_istable(L, idx)) return false;
+        float rgb[3]{0.0f, 0.0f, 0.0f};
+        for (int c = 0; c < 3; ++c) {
+            lua_rawgeti(L, idx, c + 1);
+            const bool ok = lua_isnumber(L, -1);
+            const double v = ok ? lua_tonumber(L, -1) : 0.0;
+            lua_pop(L, 1);
+            if (!ok || !std::isfinite(v)) return false;
+            rgb[c] = std::clamp(static_cast<float>(v), 0.0f, 1.0f);
+        }
+        for (int c = 0; c < 3; ++c) f.val_rgb[c] = rgb[c];
+        return true;
+    }
+    }
+    return false;
+}
+
+int lua_dt_config_register(lua_State* L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    if (!lua_isnoneornil(L, 2)) luaL_checktype(L, 2, LUA_TFUNCTION);
+
+    const std::wstring mod_key = lowercase_mod_key(g_host.current_mod_id);
+    if (mod_key.empty()) return luaL_error(L, "dt.config.register requires an active mod context");
+
+    auto old_it = g_host.mod_configs.find(mod_key);
+    if (old_it != g_host.mod_configs.end() && old_it->second.on_change_ref != LUA_NOREF) {
+        luaL_unref(L, LUA_REGISTRYINDEX, old_it->second.on_change_ref);
+    }
+
+    RegisteredModConfig cfg{};
+    cfg.mod_id = g_host.current_mod_id;
+    cfg.mod_name = g_host.current_mod_name;
+    cfg.mod_id_utf8 = g_host.active_lua_mod_id_utf8;
+    cfg.mod_name_utf8 = g_host.active_lua_mod_name_utf8;
+    if (lua_isfunction(L, 2)) {
+        lua_pushvalue(L, 2);
+        cfg.on_change_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+
+    const int n = static_cast<int>(std::min<lua_Integer>(lua_rawlen(L, 1), static_cast<lua_Integer>(kMaxModConfigFields)));
+    std::unordered_map<std::string, bool> seen_keys;
+    for (int i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 1, i);
+        if (!lua_istable(L, -1)) { lua_pop(L, 1); continue; }
+        ModConfigField f{};
+        lua_getfield(L, -1, "key");
+        if (lua_isstring(L, -1)) f.key = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        if (f.key.empty() || f.key.size() > 64 || seen_keys.count(f.key)) {
+            lua_pop(L, 1);
+            continue;
+        }
+        seen_keys[f.key] = true;
+
+        lua_getfield(L, -1, "label");
+        f.label = lua_isstring(L, -1) ? lua_tostring(L, -1) : f.key;
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "description");
+        if (lua_isstring(L, -1)) f.description = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "section");
+        if (lua_isstring(L, -1)) f.section = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "unit");
+        if (lua_isstring(L, -1)) f.unit = lua_tostring(L, -1);
+        lua_pop(L, 1);
+
+        std::string type_s = "bool";
+        lua_getfield(L, -1, "type");
+        if (lua_isstring(L, -1)) type_s = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        if (type_s == "int" || type_s == "integer") f.type = ModConfigFieldType::Int;
+        else if (type_s == "float" || type_s == "number") f.type = ModConfigFieldType::Float;
+        else if (type_s == "string" || type_s == "text") f.type = ModConfigFieldType::String;
+        else if (type_s == "choice" || type_s == "enum") f.type = ModConfigFieldType::Choice;
+        else if (type_s == "color") f.type = ModConfigFieldType::Color;
+        else if (type_s == "keybind") f.type = ModConfigFieldType::Keybind;
+        else f.type = ModConfigFieldType::Bool;
+
+        lua_getfield(L, -1, "min");
+        if (lua_isnumber(L, -1)) f.min_num = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "max");
+        if (lua_isnumber(L, -1)) f.max_num = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+        if (f.max_num < f.min_num) std::swap(f.min_num, f.max_num);
+        lua_getfield(L, -1, "step");
+        if (lua_isnumber(L, -1) && lua_tonumber(L, -1) > 0.0) f.step_num = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+
+        if (f.type == ModConfigFieldType::Choice) {
+            lua_getfield(L, -1, "options");
+            if (lua_istable(L, -1)) {
+                const int on = static_cast<int>(std::min<lua_Integer>(lua_rawlen(L, -1), 64));
+                for (int oi = 1; oi <= on; ++oi) {
+                    lua_rawgeti(L, -1, oi);
+                    if (lua_isstring(L, -1)) f.options.emplace_back(lua_tostring(L, -1));
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
+            if (f.options.empty()) { lua_pop(L, 1); continue; }
+        }
+
+        lua_getfield(L, -1, "default");
+        if (!lua_isnil(L, -1)) {
+            assign_config_field_from_lua(L, -1, f);
+        }
+        lua_pop(L, 1);
+        f.def_bool = f.val_bool;
+        f.def_num = f.val_num;
+        f.def_str = f.val_str;
+        f.def_choice = f.val_choice;
+        for (int c = 0; c < 3; ++c) f.def_rgb[c] = f.val_rgb[c];
+
+        load_config_field_from_storage(cfg.mod_id, f);
+        cfg.fields.push_back(std::move(f));
+        lua_pop(L, 1);
+    }
+
+    lua_createtable(L, 0, static_cast<int>(cfg.fields.size()));
+    for (const auto& f : cfg.fields) {
+        push_config_field_value(L, f);
+        lua_setfield(L, -2, f.key.c_str());
+    }
+    g_host.mod_configs[mod_key] = std::move(cfg);
+    return 1;
+}
+
+int lua_dt_config_get(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    auto it = g_host.mod_configs.find(lowercase_mod_key(g_host.current_mod_id));
+    if (it != g_host.mod_configs.end()) {
+        for (const auto& f : it->second.fields) {
+            if (f.key == key) {
+                push_config_field_value(L, f);
+                return 1;
+            }
+        }
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+int lua_dt_config_set(lua_State* L) {
+    const char* key = luaL_checkstring(L, 1);
+    auto it = g_host.mod_configs.find(lowercase_mod_key(g_host.current_mod_id));
+    if (it == g_host.mod_configs.end()) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    for (auto& f : it->second.fields) {
+        if (f.key == key) {
+            if (!assign_config_field_from_lua(L, 2, f)) {
+                lua_pushboolean(L, 0);
+                return 1;
+            }
+            save_config_field_to_storage(it->second.mod_id, f);
+            notify_config_change_locked(L, it->second, f);
+            lua_pushboolean(L, 1);
+            return 1;
+        }
+    }
+    lua_pushboolean(L, 0);
+    return 1;
+}
+
+int lua_dt_config_all(lua_State* L) {
+    lua_newtable(L);
+    auto it = g_host.mod_configs.find(lowercase_mod_key(g_host.current_mod_id));
+    if (it != g_host.mod_configs.end()) {
+        for (const auto& f : it->second.fields) {
+            push_config_field_value(L, f);
+            lua_setfield(L, -2, f.key.c_str());
+        }
+    }
+    return 1;
+}
+
+int lua_dt_config_reset(lua_State* L) {
+    const char* target_key = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
+    auto it = g_host.mod_configs.find(lowercase_mod_key(g_host.current_mod_id));
+    if (it == g_host.mod_configs.end()) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    bool any = false;
+    for (auto& f : it->second.fields) {
+        if (target_key && f.key != target_key) continue;
+        f.val_bool = f.def_bool;
+        f.val_num = f.def_num;
+        f.val_str = f.def_str;
+        f.val_choice = f.def_choice;
+        for (int c = 0; c < 3; ++c) f.val_rgb[c] = f.def_rgb[c];
+        save_config_field_to_storage(it->second.mod_id, f);
+        notify_config_change_locked(L, it->second, f);
+        any = true;
+    }
+    lua_pushboolean(L, any ? 1 : 0);
+    return 1;
+}
+
+int lua_dt_config_on_change(lua_State* L) {
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    auto it = g_host.mod_configs.find(lowercase_mod_key(g_host.current_mod_id));
+    if (it == g_host.mod_configs.end()) {
+        return luaL_error(L, "Call dt.config.register before dt.config.on_change");
+    }
+    if (it->second.on_change_ref != LUA_NOREF) {
+        luaL_unref(L, LUA_REGISTRYINDEX, it->second.on_change_ref);
+    }
+    lua_pushvalue(L, 1);
+    it->second.on_change_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    return 0;
+}
+
 int lua_dt_notify(lua_State* L) {
     const char* raw_msg = luaL_checkstring(L, 1);
     std::string msg = trim_ws(raw_msg ? raw_msg : "");
@@ -5916,6 +6370,24 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "save");
     lua_setfield(L, -2, "storage");
 
+    // Create `dt.config` subtable (Mod Config Schema API + MODS gear UI).
+    lua_newtable(L);
+    lua_pushcfunction(L, &lua_dt_config_register);
+    lua_setfield(L, -2, "register");
+    lua_pushcfunction(L, &lua_dt_config_register);
+    lua_setfield(L, -2, "define");
+    lua_pushcfunction(L, &lua_dt_config_get);
+    lua_setfield(L, -2, "get");
+    lua_pushcfunction(L, &lua_dt_config_set);
+    lua_setfield(L, -2, "set");
+    lua_pushcfunction(L, &lua_dt_config_all);
+    lua_setfield(L, -2, "all");
+    lua_pushcfunction(L, &lua_dt_config_reset);
+    lua_setfield(L, -2, "reset");
+    lua_pushcfunction(L, &lua_dt_config_on_change);
+    lua_setfield(L, -2, "on_change");
+    lua_setfield(L, -2, "config");
+
     // Create `dt.toml` subtable.
     lua_newtable(L);
     lua_pushcfunction(L, &lua_dt_toml_get);
@@ -7436,6 +7908,155 @@ std::string script_host_game_state() {
         ? g_host.game_state
         : (g_last_frame_in_menu.load(std::memory_order_acquire) ? GameState::Menu : GameState::Gameplay);
     return game_state_name(st);
+}
+
+bool script_host_mod_has_config(const std::wstring& mod_id) {
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    auto it = g_host.mod_configs.find(lowercase_mod_key(mod_id));
+    return it != g_host.mod_configs.end() && !it->second.fields.empty();
+}
+
+void script_host_render_mod_config(const std::wstring& mod_id, const UiDrawBridge& bridge) {
+    std::lock_guard<std::mutex> guard(g_script_mutex);
+    auto it = g_host.mod_configs.find(lowercase_mod_key(mod_id));
+    if (it == g_host.mod_configs.end() || it->second.fields.empty()) {
+        if (bridge.text) bridge.text(bridge.user, "This mod has no configurable options.", rgba_col32(96, 84, 72));
+        return;
+    }
+    RegisteredModConfig& cfg = it->second;
+    std::string last_section;
+    for (size_t idx = 0; idx < cfg.fields.size(); ++idx) {
+        ModConfigField& f = cfg.fields[idx];
+        if (!f.section.empty() && f.section != last_section) {
+            if (!last_section.empty() && bridge.separator) bridge.separator(bridge.user);
+            if (bridge.header) bridge.header(bridge.user, f.section.c_str());
+            last_section = f.section;
+        }
+        const std::string wid = "modcfg." + cfg.mod_id_utf8 + "." + f.key;
+        bool changed = false;
+        switch (f.type) {
+        case ModConfigFieldType::Bool: {
+            if (bridge.small_button || bridge.button) {
+                const std::string lbl = (f.val_bool ? "[x] " : "[ ] ") + f.label + "##" + wid;
+                const bool clicked = bridge.button
+                    ? bridge.button(bridge.user, lbl.c_str(), f.val_bool)
+                    : bridge.small_button(bridge.user, lbl.c_str(), f.val_bool);
+                if (clicked) {
+                    f.val_bool = !f.val_bool;
+                    changed = true;
+                }
+            }
+            break;
+        }
+        case ModConfigFieldType::Int:
+        case ModConfigFieldType::Float: {
+            const bool is_int = (f.type == ModConfigFieldType::Int);
+            const double span = std::max(1e-6, f.max_num - f.min_num);
+            float frac = static_cast<float>(std::clamp((f.val_num - f.min_num) / span, 0.0, 1.0));
+            char val_buf[64]{};
+            if (is_int) {
+                std::snprintf(val_buf, sizeof(val_buf), "%lld%s%s",
+                              static_cast<long long>(std::llround(f.val_num)),
+                              f.unit.empty() ? "" : " ", f.unit.c_str());
+            } else {
+                std::snprintf(val_buf, sizeof(val_buf), "%.2f%s%s",
+                              f.val_num, f.unit.empty() ? "" : " ", f.unit.c_str());
+            }
+            if (bridge.slider_track && bridge.slider_track(bridge.user, wid.c_str(), &frac, f.label.c_str(), val_buf)) {
+                double nv = f.min_num + static_cast<double>(std::clamp(frac, 0.0f, 1.0f)) * span;
+                if (f.step_num > 0.0) {
+                    nv = f.min_num + std::round((nv - f.min_num) / f.step_num) * f.step_num;
+                }
+                nv = std::clamp(nv, f.min_num, f.max_num);
+                if (is_int) nv = std::round(nv);
+                if (std::abs(nv - f.val_num) > 1e-6) {
+                    f.val_num = nv;
+                    changed = true;
+                }
+            }
+            break;
+        }
+        case ModConfigFieldType::String: {
+            if (bridge.text_box) {
+                std::string buf = f.val_str;
+                const int fl = bridge.text_box(bridge.user, wid.c_str(), f.label.c_str(), buf, 256, 0.0f, false, false, nullptr);
+                if ((fl & 1) != 0) {
+                    f.val_str = buf;
+                    changed = true;
+                }
+            }
+            break;
+        }
+        case ModConfigFieldType::Keybind: {
+            if (bridge.keybind) {
+                std::string buf = f.val_str;
+                if (bridge.keybind(bridge.user, wid.c_str(), f.label.c_str(), buf)) {
+                    f.val_str = buf;
+                    changed = true;
+                }
+            }
+            break;
+        }
+        case ModConfigFieldType::Choice: {
+            if (bridge.combobox && !f.options.empty()) {
+                std::vector<const char*> ptrs;
+                std::vector<const char*> rights(f.options.size(), nullptr);
+                ptrs.reserve(f.options.size());
+                for (const auto& opt : f.options) ptrs.push_back(opt.c_str());
+                const int picked = bridge.combobox(bridge.user, wid.c_str(), f.label.c_str(),
+                                                   ptrs.data(), rights.data(),
+                                                   static_cast<int>(ptrs.size()), f.val_choice,
+                                                   150.0f, ptrs.size() > 6, nullptr);
+                if (picked >= 0 && picked < static_cast<int>(f.options.size()) && picked != f.val_choice) {
+                    f.val_choice = picked;
+                    changed = true;
+                }
+            }
+            break;
+        }
+        case ModConfigFieldType::Color: {
+            if (bridge.color_swatch) {
+                const uint32_t col = rgba_col32(
+                    static_cast<uint8_t>(std::clamp(f.val_rgb[0] * 255.0f, 0.0f, 255.0f)),
+                    static_cast<uint8_t>(std::clamp(f.val_rgb[1] * 255.0f, 0.0f, 255.0f)),
+                    static_cast<uint8_t>(std::clamp(f.val_rgb[2] * 255.0f, 0.0f, 255.0f)));
+                bridge.color_swatch(bridge.user, f.label.c_str(), col, 18.0f);
+            }
+            static const char* const kChanNames[3] = {"Red", "Green", "Blue"};
+            for (int c = 0; c < 3; ++c) {
+                float frac = std::clamp(f.val_rgb[c], 0.0f, 1.0f);
+                char vb[24]{};
+                std::snprintf(vb, sizeof(vb), "%d", static_cast<int>(std::lround(frac * 255.0f)));
+                const std::string ckey = wid + ".c" + std::to_string(c);
+                if (bridge.slider_track && bridge.slider_track(bridge.user, ckey.c_str(), &frac, kChanNames[c], vb)) {
+                    f.val_rgb[c] = std::clamp(frac, 0.0f, 1.0f);
+                    changed = true;
+                }
+            }
+            break;
+        }
+        }
+        if (!f.description.empty() && bridge.tooltip) {
+            bridge.tooltip(bridge.user, f.description.c_str());
+        }
+        if (changed) {
+            save_config_field_to_storage(cfg.mod_id, f);
+            notify_config_change_locked(g_host.L, cfg, f);
+        }
+    }
+
+    if (bridge.separator) bridge.separator(bridge.user);
+    if (bridge.button && bridge.button(bridge.user, "Reset all to defaults##modcfg.reset_all", false)) {
+        for (auto& f : cfg.fields) {
+            f.val_bool = f.def_bool;
+            f.val_num = f.def_num;
+            f.val_str = f.def_str;
+            f.val_choice = f.def_choice;
+            for (int c = 0; c < 3; ++c) f.val_rgb[c] = f.def_rgb[c];
+            save_config_field_to_storage(cfg.mod_id, f);
+            notify_config_change_locked(g_host.L, cfg, f);
+        }
+    }
 }
 
 ScriptHostSummary script_host_summary() {

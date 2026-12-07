@@ -219,30 +219,33 @@ def recover_pending_update(root):
     journal.unlink()
 
 
-def queue_update(root, *, automatic=False):
+def queue_update(root, *, automatic=False, relaunch_args=None):
     settings = read_settings(root)
     if automatic and not settings['automatic']:
-        return
+        return None
     if not getattr(sys, 'frozen', False) or Path(sys.executable).resolve() != root / 'modloader_dt.exe':
         if not automatic:
             raise ValueError('Run the installed modloader_dt.exe to apply an update')
-        return
+        return None
     targets = _target_paths(root)
     found = check_release(settings['channel'])
     if found is None:
         LOG.info('No newer ModLoader release on the %s channel', settings['channel'])
-        return
+        return None
     work = _update_dir(root)
     work.mkdir(exist_ok=True)
     stage = work / uuid.uuid4().hex
     stage.mkdir()
     try:
         tag = _stage_assets(stage, found)
-        _write_json(stage / 'release.json', {
+        payload = {
             'tag': tag, 'channel': settings['channel'], 'automatic': automatic,
             'files': [_sha(stage / f'new-{i}') for i in range(len(FILES))],
             'previous': [_sha(path) for path in targets],
-        })
+        }
+        if relaunch_args is not None:
+            payload['relaunch_args'] = [str(arg) for arg in relaunch_args]
+        _write_json(stage / 'release.json', payload)
         helper = stage / 'update-worker.exe'
         shutil.copyfile(sys.executable, helper)
         env = os.environ.copy()
@@ -252,7 +255,32 @@ def queue_update(root, *, automatic=False):
     except Exception:
         shutil.rmtree(stage)
         raise
-    LOG.info('Verified ModLoader %s. Installation starts after this launcher closes.', tag)
+    if relaunch_args is not None:
+        LOG.info('Verified ModLoader %s. Applying update and launching Dirt Town...', tag)
+    else:
+        LOG.info('Verified ModLoader %s. Installation starts after this launcher closes.', tag)
+    return tag
+
+
+def run_prelaunch_auto_update(root, relaunch_args=None):
+    """Check and stage an automatic ModLoader update before starting the game.
+
+    Returns True when an update was staged and the launcher should exit so the
+    worker can swap binaries and relaunch automatically.
+    """
+    if os.environ.get('DT_MODLOADER_UPDATED') == '1':
+        return False
+    if has_recovery_artifacts(root):
+        return False
+    try:
+        settings = read_settings(root)
+        if not settings['automatic']:
+            return False
+        args = [] if relaunch_args is None else list(relaunch_args)
+        return queue_update(root, automatic=True, relaunch_args=args) is not None
+    except (OSError, ValueError, KeyError) as exc:
+        LOG.warning('Pre-launch automatic update check skipped: %s', exc)
+        return False
 
 
 def _install_stage(root, stage):
@@ -297,8 +325,17 @@ def run_worker(root, token):
             if any(matching_process_state(root / 'dirttown.exe')) or has_recovery_artifacts(root):
                 raise ValueError('Dirt Town is still running or an archive session needs recovery')
             recover_pending_update(root)
+            manifest = json.loads((stage / 'release.json').read_text(encoding='utf-8'))
             tag = _install_stage(root, stage)
         _write_json(work / 'result.json', {'state': 'installed', 'version': tag, 'stage': token})
+        relaunch_args = manifest.get('relaunch_args')
+        if isinstance(relaunch_args, list) and all(isinstance(x, str) for x in relaunch_args):
+            launcher_exe = root / 'modloader_dt.exe'
+            if launcher_exe.is_file() and not launcher_exe.is_symlink():
+                env = os.environ.copy()
+                env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+                env['DT_MODLOADER_UPDATED'] = '1'
+                subprocess.Popen([str(launcher_exe), *relaunch_args], cwd=root, env=env)
         return 0
     except (OSError, ValueError, KeyError) as exc:
         _write_json(work / 'result.json', {'state': 'error', 'message': str(exc), 'stage': token})
