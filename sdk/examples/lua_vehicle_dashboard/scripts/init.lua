@@ -150,12 +150,16 @@ local function choose_rpm_scale(v)
 end
 
 local function render_dashboard(ui)
-    if not cfg.enabled or not cached_vehicle then
+    if not cfg.enabled then
         return
     end
 
-    local v = cached_vehicle
-    local st = active_stat_key and ensure_stat_entry(active_stat_key) or { odo_km = 0.0, engine_hours = 0.0, fuel_pct = 100.0 }
+    local v = cached_vehicle or dt.vehicle.active()
+    if not v or v.name == "walker" then
+        return
+    end
+    local stat_k = active_stat_key or make_stat_key(v)
+    local st = ensure_stat_entry(stat_k)
     local is_imperial = (cfg.units == "Imperial (mph, mi, gal)")
     local op = cfg.opacity
 
@@ -449,7 +453,7 @@ if dt.has("map_api") then
     end
 end
 
-dt.events.on("frame", function(frame)
+dt.events.on_frame(function(frame)
     local fdt = math.max(0.0, math.min(0.1, tonumber(frame.dt) or 0.016))
     local v = (frame.state == "gameplay") and dt.vehicle.active() or nil
     if v and v.name == "walker" then
