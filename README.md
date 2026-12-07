@@ -25,21 +25,6 @@ Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** m
 ### In-game ESC pause menu → MODS (with Auto-Update, Gear Config & Compact HUD)
 ![In-game ESC pause menu and MODS panel](assets/images/mods_esc_menu.png)
 
-### Dirt Town Trainer 1.0.0 — Player tab (TabView, Telemetry, Fly/No Clip & Fleet)
-![Dirt Town Trainer 1.0.0 Player tab](assets/images/trainer_player.png)
-
-### Dirt Town Trainer 1.0.0 — Vehicle tab (Live Speed Chart, Drivetrain Tuning & Painted Dozer)
-![Dirt Town Trainer 1.0.0 Vehicle tab](assets/images/trainer_vehicle.png)
-
-### Main menu MODS panel
-![In-game MODS panel](assets/images/game_mod.png)
-
-### Modded vehicle in Dirt Town
-![Modded vehicle in Dirt Town](assets/images/ingame_mod.png)
-
-### CLI launcher output
-![DirtTown ModLoader console](assets/images/console.png)
-
 ### MODS list and per-mod configuration
 
 | MODS list | Per-mod configuration |
