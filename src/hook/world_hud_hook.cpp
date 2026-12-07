@@ -154,6 +154,9 @@ struct FullWorldBuildProfile {
     uintptr_t exit_seat_rva;
     uint32_t machine_meta_begin_off;
     std::array<std::pair<uintptr_t, uintptr_t>, 5> seat_calls;
+    uint32_t cam_reset_off;
+    uintptr_t cam_reset_sim_check_rva;
+    uintptr_t cam_reset_ctrl_check_rva;
 };
 
 // The full builds store the player's selected range outside the drive config.
@@ -288,6 +291,9 @@ constexpr FullWorldBuildProfile kFullWorld27140130{
     .exit_seat_rva = 0,
     .machine_meta_begin_off = 0,
     .seat_calls = {{{0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}}},
+    .cam_reset_off = 0,
+    .cam_reset_sim_check_rva = 0,
+    .cam_reset_ctrl_check_rva = 0,
 };
 
 constexpr FullWorldBuildProfile kFullWorld27184849{
@@ -431,6 +437,9 @@ constexpr FullWorldBuildProfile kFullWorld27184849{
         {0x00EE4EF9, 0x00D21980},
         {0x00EE5798, 0x00CBD8F0},
     }},
+    .cam_reset_off = 0x345E5,
+    .cam_reset_sim_check_rva = 0x007C8830,
+    .cam_reset_ctrl_check_rva = 0x007A1207,
 };
 
 const FullWorldBuildProfile* g_full_profile = nullptr;
@@ -850,6 +859,7 @@ thread_local bool tl_player_teleport_attempted = false;
 std::atomic<bool> g_player_teleport_active{false};
 std::atomic<bool> g_player_fly_active{false};
 std::atomic<bool> g_vehicle_seat_active{false};
+std::atomic<bool> g_cam_reset_active{false};
 
 using FullCanEnterMachineFn = bool(__fastcall*)(const void* sim, size_t slot);
 using FullEnterMachineFn = void(__fastcall*)(void* sim, size_t slot);
@@ -863,6 +873,7 @@ struct PendingSeatCommand {
     Kind kind = Kind::None;
     uint32_t vehicle_id = 0;
     int32_t seat_index = 0;
+    bool instant_camera = true;
 };
 PendingSeatCommand g_pending_seat_cmd{};
 
@@ -2400,6 +2411,29 @@ bool install_world_camera_hooks() {
                     if (seat_verified) {
                         g_vehicle_seat_active.store(true, std::memory_order_release);
                         log_line("INFO", "vehicle_seat active (full build, verified native seat enter/exit)");
+                        const uint32_t cam_rel_off = profile.cam_reset_off > profile.cam_mode_off
+                            ? profile.cam_reset_off - profile.cam_mode_off
+                            : 0;
+                        const bool cam_reset_verified =
+                            profile.cam_reset_off != 0 &&
+                            cam_rel_off > 0 && cam_rel_off <= 0x7F &&
+                            profile.cam_reset_sim_check_rva != 0 &&
+                            profile.cam_reset_sim_check_rva + 7 <= image_size &&
+                            base[profile.cam_reset_sim_check_rva] == 0x80 &&
+                            base[profile.cam_reset_sim_check_rva + 1] == 0xBB &&
+                            read_u32_le(base + profile.cam_reset_sim_check_rva + 2) == profile.cam_reset_off &&
+                            base[profile.cam_reset_sim_check_rva + 6] == 0x00 &&
+                            profile.cam_reset_ctrl_check_rva != 0 &&
+                            profile.cam_reset_ctrl_check_rva + 4 <= image_size &&
+                            base[profile.cam_reset_ctrl_check_rva] == 0x80 &&
+                            base[profile.cam_reset_ctrl_check_rva + 1] == 0x7B &&
+                            base[profile.cam_reset_ctrl_check_rva + 2] == static_cast<uint8_t>(cam_rel_off) &&
+                            base[profile.cam_reset_ctrl_check_rva + 3] == 0x00;
+                        if (cam_reset_verified) {
+                            g_cam_reset_active.store(true, std::memory_order_release);
+                            log_line("INFO", "vehicle_seat instant camera snap active (cam_reset_off=0x%X)",
+                                     profile.cam_reset_off);
+                        }
                     }
                 }
                 g_game_features_active.store(true, std::memory_order_release);
@@ -3560,7 +3594,7 @@ bool world_hud_vehicle_seat_available() {
     return g_layout.full_build && g_vehicle_seat_active.load(std::memory_order_acquire);
 }
 
-const char* world_hud_enter_vehicle(uint32_t id, int32_t seat_index) {
+const char* world_hud_enter_vehicle(uint32_t id, int32_t seat_index, bool instant_camera) {
     if (!world_hud_vehicle_seat_available()) return "unsupported_build";
     if (id == 0) return "vehicle_not_found";
     {
@@ -3572,13 +3606,14 @@ const char* world_hud_enter_vehicle(uint32_t id, int32_t seat_index) {
         if (snapshot->name == "walker") return "invalid_vehicle";
         if (snapshot->seat_count == 0) return "not_drivable";
         if (!tl_live_sim_ptr) {
-            g_pending_seat_cmd = {PendingSeatCommand::Kind::Enter, id, std::clamp(seat_index, 0, 15)};
+            g_pending_seat_cmd = {
+                PendingSeatCommand::Kind::Enter, id, std::clamp(seat_index, 0, 15), instant_camera};
             return nullptr;
         }
     }
     return execute_seat_command_on_sim(
         const_cast<void*>(tl_live_sim_ptr),
-        {PendingSeatCommand::Kind::Enter, id, std::clamp(seat_index, 0, 15)});
+        {PendingSeatCommand::Kind::Enter, id, std::clamp(seat_index, 0, 15), instant_camera});
 }
 
 const char* world_hud_exit_vehicle() {
@@ -3764,6 +3799,13 @@ const char* execute_seat_command_on_sim(void* sim, const PendingSeatCommand& cmd
     } else {
         reinterpret_cast<FullEnterSeatFn>(g_layout.module_base + profile.enter_seat_rva)(
             sim, target_slot, std::clamp(cmd.seat_index - 1, 0, 15));
+    }
+    if (cmd.instant_camera && g_cam_reset_active.load(std::memory_order_acquire) &&
+        profile.cam_reset_off != 0) {
+        auto* sim_bytes = static_cast<uint8_t*>(sim);
+        if (memory_writable(sim_bytes + profile.cam_reset_off, 1)) {
+            sim_bytes[profile.cam_reset_off] = 1;
+        }
     }
     return nullptr;
 }

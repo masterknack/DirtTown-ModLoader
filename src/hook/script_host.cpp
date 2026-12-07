@@ -5833,6 +5833,7 @@ int lua_dt_vehicle_enter(lua_State* L) {
             return 2;
         }
     }
+    const bool instant_camera = lua_isnoneornil(L, 3) ? true : (lua_toboolean(L, 3) != 0);
     const char* reason = nullptr;
     if (raw_id <= 0) {
         reason = "vehicle_not_found";
@@ -5841,7 +5842,7 @@ int lua_dt_vehicle_enter(lua_State* L) {
     } else if (g_host.game_state != GameState::Gameplay) {
         reason = "local_gameplay_required";
     } else {
-        reason = world_hud_enter_vehicle(static_cast<uint32_t>(raw_id), seat_idx);
+        reason = world_hud_enter_vehicle(static_cast<uint32_t>(raw_id), seat_idx, instant_camera);
     }
     lua_pushboolean(L, reason == nullptr);
     if (!reason) return 1;

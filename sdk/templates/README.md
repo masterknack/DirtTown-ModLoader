@@ -1,7 +1,7 @@
 # DirtTown ModLoader Starter Templates
 
 <!-- sdk-meta-start -->
-- **SDK / ModLoader Version:** `0.8.13-dev7`
+- **SDK / ModLoader Version:** `0.8.13-dev8`
 - **Verified Steam Builds (App ID `5275590`):** `27140130`, `27184849`
 <!-- sdk-meta-end -->
 

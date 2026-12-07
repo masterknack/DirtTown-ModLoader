@@ -33,7 +33,7 @@
 #ifdef MODLOADER_VERSION_RAW
 #define MODLOADER_VERSION ML_STRINGIFY(MODLOADER_VERSION_RAW)
 #elif !defined(MODLOADER_VERSION)
-#define MODLOADER_VERSION "0.8.13-dev7"
+#define MODLOADER_VERSION "0.8.13-dev8"
 #endif
 
 namespace dt_hook {
@@ -432,7 +432,7 @@ const char* world_hud_teleport_local_player(float x, float z, bool has_yaw, floa
 const char* world_hud_teleport_vehicle(uint32_t id, float x, float z, bool has_yaw, float yaw,
                                        const char*& detail);
 bool world_hud_vehicle_seat_available();
-const char* world_hud_enter_vehicle(uint32_t id, int32_t seat_index);
+const char* world_hud_enter_vehicle(uint32_t id, int32_t seat_index, bool instant_camera = true);
 const char* world_hud_exit_vehicle();
 bool world_hud_player_fly_available();
 struct PlayerFlySnapshot {

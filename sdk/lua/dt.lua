@@ -1,5 +1,5 @@
 ---@meta
---- DirtTown ModLoader SDK 0.8.13-dev7 — Lua 5.4 type definitions (LuaLS / EmmyLua).
+--- DirtTown ModLoader SDK 0.8.13-dev8 — Lua 5.4 type definitions (LuaLS / EmmyLua).
 --- Add this folder to your workspace library settings for IDE autocomplete.
 
 ---@class DtModInfo
@@ -1220,9 +1220,10 @@ function dt_vehicle.teleport(id, destination, z, yaw) end
 ---Requires capability `"vehicle_seat"`. Safe to invoke from hotkey, UI, or tick callbacks.
 ---@param id integer Live vehicle snapshot ID
 ---@param seat? integer 0-based seat index (default `0`, clamped to `0..15`)
+---@param instant? boolean Snap camera instantly without glide transition (default `true`)
 ---@return boolean entered
 ---@return string? reason
-function dt_vehicle.enter(id, seat) end
+function dt_vehicle.enter(id, seat, instant) end
 
 ---Exit the currently seated vehicle back on foot during local gameplay.
 ---Requires capability `"vehicle_seat"`. Safe to invoke from hotkey, UI, or tick callbacks.
