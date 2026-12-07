@@ -3416,6 +3416,78 @@ bool draw_textured_circle_fan(void* dl, float cx, float cy, float radius,
     return true;
 }
 
+void draw_ring_annulus(void* dl, float cx, float cy, float r_inner, float r_outer, uint32_t rgba) {
+    if (!dl || r_outer <= r_inner + 0.1f || ((rgba >> 24) & 0xFFu) == 0u) return;
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    if (g_ui.draw_list_prim_reserve && g_ui.add_rect_filled) {
+        auto* const dl_bytes = static_cast<uint8_t*>(dl);
+        uint32_t vtx_before = 0;
+        std::memcpy(&vtx_before, dl_bytes + 0x34, sizeof(vtx_before));
+        const ImVec2 probe{cx, cy};
+        // Probe TexUvWhitePixel via a zero-area rect (alpha=1 so AddRectFilled emits vertices cleanly).
+        g_ui.add_rect_filled(dl, &probe, &probe, 0x01000000u, 0.0f, 0);
+        uint32_t vtx_after = 0;
+        ImDrawVertRaw* probe_vtx = nullptr;
+        std::memcpy(&vtx_after, dl_bytes + 0x34, sizeof(vtx_after));
+        std::memcpy(&probe_vtx, dl_bytes + 0x40, sizeof(probe_vtx));
+        constexpr int kSegs = 64;
+        constexpr int kVtxCount = kSegs * 2;
+        constexpr int kIdxCount = kSegs * 6;
+        if (vtx_after > vtx_before && probe_vtx != nullptr &&
+            vtx_after + static_cast<uint32_t>(kVtxCount) <= 0xFFFFu) {
+            const float white_u = probe_vtx[-1].u;
+            const float white_v = probe_vtx[-1].v;
+            g_ui.draw_list_prim_reserve(dl, kIdxCount, kVtxCount);
+            uint32_t vtx_base = 0;
+            ImDrawVertRaw* vtx_ptr = nullptr;
+            uint16_t* idx_ptr = nullptr;
+            std::memcpy(&vtx_base, dl_bytes + 0x34, sizeof(vtx_base));
+            std::memcpy(&vtx_ptr, dl_bytes + 0x40, sizeof(vtx_ptr));
+            std::memcpy(&idx_ptr, dl_bytes + 0x48, sizeof(idx_ptr));
+            if (vtx_ptr && idx_ptr) {
+                for (int i = 0; i < kSegs; ++i) {
+                    const float a = kTwoPi * static_cast<float>(i) / static_cast<float>(kSegs);
+                    const float c = std::cos(a);
+                    const float s = std::sin(a);
+                    vtx_ptr[i * 2 + 0] = {cx + c * r_inner, cy + s * r_inner, white_u, white_v, rgba};
+                    vtx_ptr[i * 2 + 1] = {cx + c * r_outer, cy + s * r_outer, white_u, white_v, rgba};
+                }
+                for (int i = 0; i < kSegs; ++i) {
+                    const int next = (i + 1) % kSegs;
+                    const uint16_t i0 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(i * 2));
+                    const uint16_t o0 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(i * 2 + 1));
+                    const uint16_t i1 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(next * 2));
+                    const uint16_t o1 = static_cast<uint16_t>(vtx_base + static_cast<uint32_t>(next * 2 + 1));
+                    idx_ptr[i * 6 + 0] = i0;
+                    idx_ptr[i * 6 + 1] = o0;
+                    idx_ptr[i * 6 + 2] = o1;
+                    idx_ptr[i * 6 + 3] = i0;
+                    idx_ptr[i * 6 + 4] = o1;
+                    idx_ptr[i * 6 + 5] = i1;
+                }
+                const uint32_t next_vtx_base = vtx_base + static_cast<uint32_t>(kVtxCount);
+                ImDrawVertRaw* const next_vtx_ptr = vtx_ptr + kVtxCount;
+                uint16_t* const next_idx_ptr = idx_ptr + kIdxCount;
+                std::memcpy(dl_bytes + 0x34, &next_vtx_base, sizeof(next_vtx_base));
+                std::memcpy(dl_bytes + 0x40, &next_vtx_ptr, sizeof(next_vtx_ptr));
+                std::memcpy(dl_bytes + 0x48, &next_idx_ptr, sizeof(next_idx_ptr));
+                return;
+            }
+        }
+    }
+    if (g_ui.add_rect_filled) {
+        constexpr int kFallbackSegs = 48;
+        const float r_mid = 0.5f * (r_inner + r_outer);
+        const float thick = std::clamp(r_outer - r_inner, 1.0f, 10.0f);
+        for (int i = 0; i < kFallbackSegs; ++i) {
+            const float a0 = kTwoPi * static_cast<float>(i) / static_cast<float>(kFallbackSegs);
+            const float a1 = kTwoPi * static_cast<float>(i + 1) / static_cast<float>(kFallbackSegs);
+            draw_stepped_line(dl, cx + std::cos(a0) * r_mid, cy + std::sin(a0) * r_mid,
+                              cx + std::cos(a1) * r_mid, cy + std::sin(a1) * r_mid, rgba, thick);
+        }
+    }
+}
+
 bool lua_ui_map_circle(void* user, const char* id_key, const UiMapCircleOpts& opts,
                        const MapMarkerEntry* markers, size_t marker_count,
                        const char** source_used_out, float* rel_x_out, float* rel_y_out,
@@ -3444,21 +3516,14 @@ bool lua_ui_map_circle(void* user, const char* id_key, const UiMapCircleOpts& op
     const uint32_t border_col = apply_ui_opacity(
         opts.border_rgba ? opts.border_rgba : im_col32(236, 210, 148, 240), opacity);
 
-    if (draw_bg || opts.show_compass) {
+    if (draw_bg) {
         const float sh_r = opts.show_compass ? (r + 14.0f) : (r + 2.0f);
         const ImVec2 sh0{cx - sh_r, cy - sh_r + 2.0f}, sh1{cx + sh_r, cy + sh_r + 4.0f};
         g_ui.add_rect_filled(dl, &sh0, &sh1, im_col32(6, 9, 14, static_cast<uint8_t>(110.0f * opacity)), sh_r, 0);
+    } else if (opts.show_compass) {
+        draw_ring_annulus(dl, cx, cy + 2.0f, r - 0.5f, r + 14.5f,
+                          im_col32(6, 9, 14, static_cast<uint8_t>(95.0f * opacity)));
     }
-
-    if (opts.show_compass) {
-        const ImVec2 ob0{cx - r - 13.5f, cy - r - 13.5f}, ob1{cx + r + 13.5f, cy + r + 13.5f};
-        g_ui.add_rect_filled(dl, &ob0, &ob1, border_col, r + 13.5f, 0);
-        const ImVec2 bez0{cx - r - 12.0f, cy - r - 12.0f}, bez1{cx + r + 12.0f, cy + r + 12.0f};
-        g_ui.add_rect_filled(dl, &bez0, &bez1, apply_ui_opacity(im_col32(18, 22, 29, 236), opacity), r + 12.0f, 0);
-    }
-
-    const ImVec2 br0{cx - r - 2.2f, cy - r - 2.2f}, br1{cx + r + 2.2f, cy + r + 2.2f};
-    g_ui.add_rect_filled(dl, &br0, &br1, border_col, r + 2.2f, 0);
 
     if (draw_bg) {
         const ImVec2 disc0{cx - r, cy - r}, disc1{cx + r, cy + r};
@@ -3501,7 +3566,7 @@ bool lua_ui_map_circle(void* user, const char* id_key, const UiMapCircleOpts& op
     if (map_loaded && chosen_tex && world_hud_validate_live_map_texture(*chosen_tex) &&
         have_bounds && g_map_circle_textured_active.load(std::memory_order_acquire)) {
         const uint32_t tex_tint = im_col32(255, 255, 255, static_cast<uint8_t>(255.0f * opacity));
-        textured = draw_textured_circle_fan(dl, cx, cy, std::max(12.0f, r - 1.5f),
+        textured = draw_textured_circle_fan(dl, cx, cy, std::max(12.0f, r - 0.5f),
                                             center_x, center_z, px_per_meter, map_rot,
                                             bounds, *chosen_tex, tex_tint);
     }
@@ -3518,6 +3583,13 @@ bool lua_ui_map_circle(void* user, const char* id_key, const UiMapCircleOpts& op
         g_ui.add_rect_filled(dl, &hx0, &hx1, grid_col, 0.0f, 0);
         g_ui.add_rect_filled(dl, &hy0, &hy1, grid_col, 0.0f, 0);
     }
+
+    if (opts.show_compass) {
+        draw_ring_annulus(dl, cx, cy, r + 1.5f, r + 12.2f,
+                          apply_ui_opacity(im_col32(18, 22, 29, 236), opacity));
+        draw_ring_annulus(dl, cx, cy, r + 12.0f, r + 13.7f, border_col);
+    }
+    draw_ring_annulus(dl, cx, cy, r - 1.0f, r + 1.8f, border_col);
 
     const float cos_r = std::cos(map_rot);
     const float sin_r = std::sin(map_rot);

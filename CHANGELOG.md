@@ -14,6 +14,8 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ### Fixed
 
+- Fixed frame-1 auto-built `site_map` rendering black terrain by converting `theme_buf + 0x0c` (`ImU32`) to normalized float RGB `[r, g, b]` in `theme_buf + 0x00..0x08` before calling the native `site_map` rasterizer, matching the ESC callsite.
+- Replaced solid filled backing discs in `ui.map_circle` with hollow triangle-strip annulus rings so `Transparent` and `Dark Translucent` out-of-bounds edges no longer bleed warm gold inside the minimap circle.
 - Fixed D3D12 `DXGI_ERROR_DEVICE_HUNG` (`0x887A0006`) GPU crash after clicking **Leave site** by invalidating captured map textures inside `minimap_tex_destroy`, `site_map_tex_destroy`, and `SDL_ReleaseGPUTexture` hooks and verifying active map state + live GPU handle slots before `ui.map_circle` submits draw commands.
 - **New `Circle Minimap` Mod (`sdk/examples/lua_circle_minimap/`):** Standalone player-ready mod replacing the rectangular minimap with a configurable circular minimap HUD overlay (`MODS` & `ESC -> MODS` gear icon settings with 6 anchors + manual `X/Y` offsets, compass ring, live game clock, and transparent/dark map edges).
 

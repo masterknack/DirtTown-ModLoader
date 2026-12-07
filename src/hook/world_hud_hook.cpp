@@ -2202,6 +2202,14 @@ void __fastcall look_sync_detour(void* ctx, void* look_ptr, void* sim_ptr) {
                                 const int h_px = std::clamp(static_cast<int>(std::lround(hf * scale_f)), 128, 1024);
                                 alignas(16) uint8_t theme_buf[64]{};
                                 fn_theme(theme_buf, 0);
+                                uint32_t paper_u32 = 0;
+                                std::memcpy(&paper_u32, theme_buf + 0x0c, sizeof(paper_u32));
+                                const float paper_rgb[3] = {
+                                    static_cast<float>(paper_u32 & 0xFFu) / 255.0f,
+                                    static_cast<float>((paper_u32 >> 8) & 0xFFu) / 255.0f,
+                                    static_cast<float>((paper_u32 >> 16) & 0xFFu) / 255.0f,
+                                };
+                                std::memcpy(theme_buf, paper_rgb, sizeof(paper_rgb));
                                 fn_build(site_map_obj, gpu_ctx, sim_ptr, look_ptr, theme_buf, w_px, h_px, scale_f);
                                 if (memory_writable(caller_rsp + 0x0a4d, 1)) {
                                     caller_rsp[0x0a4d] = 0;

@@ -1,7 +1,7 @@
 # Capabilities, Editable Fields & Compatibility
 
 <!-- sdk-meta-start -->
-- **SDK / ModLoader Version:** `0.8.13-dev3`
+- **SDK / ModLoader Version:** `0.8.13-dev4`
 - **Verified Steam Builds (App ID `5275590`):** `27140130`, `27184849`
 <!-- sdk-meta-end -->
 
