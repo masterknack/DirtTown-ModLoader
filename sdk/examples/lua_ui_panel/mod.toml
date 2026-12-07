@@ -2,7 +2,13 @@
 id = "example-lua-ui"
 name = "Example Lua UI Panel"
 version = "1.0.0"
-author = "John Doe"
-description = "Demonstrates dt.events.on_frame and native dt.ui.panel widgets in menus and gameplay."
+author = "MasterKnack"
+description = "Demonstrates native dt.ui.panel widgets, frame telemetry, and live gear-icon settings (dt.config)."
 enabled = true
 priority = 0
+
+[compatibility]
+min_loader_version = "0.8.12"
+max_loader_version = "0.9.99"
+required_capabilities = ["in_game_ui", "frame_events"]
+tested_game_builds = ["27140130", "27184849"]

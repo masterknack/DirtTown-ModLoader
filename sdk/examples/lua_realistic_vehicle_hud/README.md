@@ -1,18 +1,18 @@
 # Realistic Vehicle HUD
 
-A speedometer and tachometer HUD for Dirt Town. When the panel is open and the player is driving, it temporarily hides the native HUD and displays live vehicle speed with a scale based on the configured maximum speed. The native HUD returns when the player leaves the vehicle, closes the panel, hides Lua UI with `Ctrl+F11`, leaves the map, or unloads the mod.
+Compact, native-styled vehicle instrument cluster showing live speed (KM/H or MPH) and engine RPM while seated.
 
-## Controls
+## What It Demonstrates
 
-- `Ctrl+Shift+V` or the **VHUD** Mod Toolbar button toggles the instrument panel.
-- **RESTORE ORIGINAL HUD** closes the panel and restores the game's HUD.
-- `Ctrl+F11` hides or restores all Lua UI; the native HUD is restored while Lua UI is hidden.
-- The **KM/H** and **MPH** buttons select the speed unit. The setting is saved when `dt.storage` is available.
+- `dt.vehicle.active()` live snapshots (speed, RPM, drive range, configured top speed).
+- Anchored HUD overlay (`dt.ui.panel` with `anchor` and unit toggle persisted via `dt.storage`).
 
-## Telemetry
+## Requirements
 
-The panel displays vehicle speed and live engine RPM. Use the **KM/H** and **MPH** buttons to change units. The scale uses the vehicle's configured maximum speed when available. Live RPM and the optional gauge scale are available from ModLoader v0.8.9-dev5 on supported builds.
+- **Dynamic Overlay** mode (`in_game_ui`, `vehicle_api`; optional `hud_api`, `storage`).
 
-The mod requires a ModLoader build that exposes `in_game_ui`, `frame_events`, and `vehicle_api`. Native HUD hiding uses `game_features` when available and falls back to the reversible per-slot `native_hud_api`. On unsupported builds, it leaves the original HUD alone and reports unavailable APIs in the panel.
+## Install & Run
 
-Copy the example folder into the game's `mods/` folder, or package its `mod.toml` and `scripts/` into `RealisticVehicleHUD.zip` and place that ZIP in `mods/`. Start the game through ModLoader in Dynamic Overlay mode.
+1. Copy this folder (or zip it) into `Dirt Town/mods/`.
+2. Launch via `modloader_dt.exe` and enable **Realistic Vehicle HUD** in **MODS**.
+3. Enter any supported vehicle in gameplay to view the live speedometer and tachometer.

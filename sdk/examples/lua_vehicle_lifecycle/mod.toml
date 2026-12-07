@@ -1,8 +1,14 @@
 [mod]
 id = "lua-vehicle-lifecycle"
 name = "Vehicle Delivery"
-version = "1.0.1"
+version = "1.0.0"
 author = "MasterKnack"
-description = "Spawn and return a dirt bike, pick-up, or loader using native placement."
+description = "Spawn and return vehicles using the native delivery catalogue and terrain placement checks."
 enabled = true
 priority = 0
+
+[compatibility]
+min_loader_version = "0.8.11"
+max_loader_version = "0.9.99"
+required_capabilities = ["in_game_ui", "vehicle_lifecycle", "vehicle_placement"]
+tested_game_builds = ["27140130", "27184849"]

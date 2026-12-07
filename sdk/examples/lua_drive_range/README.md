@@ -1,7 +1,20 @@
 # Drive Range
 
-Install the example as a mod folder or ZIP. On Dirt Town Steam build `27140130`, enter a vehicle and select **Range** in the Mod Toolbar. The numbered buttons select the local drive range. **Use game setting** returns control to the game's range selector.
+Reversible live drivetrain tuning panel for supported vehicles during local gameplay.
 
-When a supported vehicle exposes `dt.vehicle.active().physics`, the panel also offers **Torque +20%**, **RPM limit +10%**, and **Gear ratios +10%**. The values shown come from the most recent simulation step. **Reset physics** restores the vehicle's configured values. Close the panel before driving if it captures input.
+## What It Demonstrates
 
-The loader discards overrides when you leave the vehicle, change maps, or unload the Lua host.
+- Reading live vehicle snapshots via `dt.vehicle.active()`.
+- Session-only drivetrain overrides (`range`, `engine_torque`, `engine_max_rpm`, `gear_ratio_scale`) via `dt.vehicle.set(...)` and one-click reset.
+- Automatic rollback on seat exit, map unload, or mod disable.
+
+## Requirements
+
+- **Dynamic Overlay** mode (`in_game_ui`, `vehicle_api`, `vehicle_tuning`; optional `vehicle_physics`).
+- Local singleplayer sessions only. See [`../../docs/VEHICLE_TUNING_MATRIX.md`](../../docs/VEHICLE_TUNING_MATRIX.md).
+
+## Install & Run
+
+1. Copy this folder (or zip it) into `Dirt Town/mods/`.
+2. Launch via `modloader_dt.exe` and enable **Drive Range** in **MODS**.
+3. Sit in a supported vehicle in local gameplay to adjust and reset live drivetrain settings.

@@ -102,6 +102,10 @@ PAINT_EXAMPLE_ENTRIES = {
 }
 
 SDK_0_8_11_GUIDE = "sdk/docs/SDK_0_8_11.md"
+UNIFIED_SDK_ENTRIES = {
+    "sdk/docs/CAPABILITIES_AND_COMPATIBILITY.md",
+    "sdk/templates/README.md",
+}
 
 TRAINER_EXAMPLE_ENTRIES = {
     "sdk/examples/lua_trainer/mod.toml",
@@ -211,8 +215,18 @@ def verify_release_bundle(
         early_0_8_11 = version_number == (0, 8, 11) and version[4] in {
             "dev1", "dev2", "dev3", "dev4", "dev5", "dev6", "dev7",
         }
-        if profile in {"sdk", "sdk-examples"} and version_number >= (0, 8, 11) and not early_0_8_11:
+        if profile in {"sdk", "sdk-examples"} and version_number == (0, 8, 11) and not early_0_8_11:
             required = required | {SDK_0_8_11_GUIDE}
+        if profile in {"sdk", "sdk-examples"} and version_number >= (0, 8, 13):
+            required = required | UNIFIED_SDK_ENTRIES
+            versioned_sprawl = sorted(
+                name for name in names if re.fullmatch(r"sdk/docs/SDK_\d+_\d+_\d+\.md", name)
+            )
+            if versioned_sprawl:
+                raise ValueError(
+                    f"Release ZIP ({profile}) contains deprecated per-version SDK docs: "
+                    f"{', '.join(versioned_sprawl)}"
+                )
     missing = sorted(required - set(names))
     if missing:
         raise ValueError(f"Release ZIP ({profile}) is missing required entries: {', '.join(missing)}")

@@ -1,8 +1,14 @@
 [mod]
 id = "realistic-vehicle-hud"
 name = "Realistic Vehicle HUD"
-version = "0.2.0"
+version = "1.0.0"
 author = "MasterKnack"
 description = "Vehicle instruments with live speed in KM/H or MPH and live engine RPM."
 enabled = true
 priority = 0
+
+[compatibility]
+min_loader_version = "0.8.9"
+max_loader_version = "0.9.99"
+required_capabilities = ["in_game_ui", "vehicle_api"]
+tested_game_builds = ["27140130", "27184849"]

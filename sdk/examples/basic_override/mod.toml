@@ -2,7 +2,13 @@
 id = "example-override"
 name = "Example Override"
 version = "1.0.0"
-author = "John Doe"
+author = "MasterKnack"
 description = "Minimal template for a Dirt Town resource-override mod."
 enabled = true
 priority = 0
+
+[compatibility]
+min_loader_version = "0.8.4"
+max_loader_version = "0.9.99"
+required_capabilities = []
+tested_game_builds = ["27140130", "27184849"]

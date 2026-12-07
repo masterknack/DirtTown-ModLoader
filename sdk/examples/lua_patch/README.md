@@ -1,20 +1,18 @@
-# Lua TOML Patch Example
+# Example Lua Patch
 
-This example shows how to patch a game resource dynamically using **Lua 5.4** without replacing the entire file from `data.pack`.
+Demonstrates conflict-free TOML patching with sandboxed Lua 5.4 so multiple mods can safely edit the same `data.pack` configuration file.
 
-## Why use a Lua patch?
+## What It Demonstrates
 
-When two mods both override `machines/truck.toml` as a full file, only the higher-priority mod wins. With `scripts/init.lua` and `dt.on_resource(...)`:
+- Capability checking with `dt.has("toml_patch")`.
+- Dynamic resource patching via `dt.on_resource` and comment-preserving `dt.toml.*` helpers (`mul`, `set`, `add`).
 
-- Multiple mods can patch different keys of the same TOML file without conflicts.
-- Patches apply from lowest priority to highest priority (`#1` runs last and has final say).
-- Works directly in Dynamic Overlay mode without modifying `data.pack`.
+## Requirements
 
-## Usage
+- **Dynamic Overlay** mode (`toml_patch` capability).
 
-1. Copy this folder into `<GameDir>/mods/ExampleLuaPatch/`.
-2. Preview scripts and overrides:
-   ```powershell
-   .\modloader_dt.exe --check-mods
-   ```
-3. Launch the game with `.\modloader_dt.exe`.
+## Install & Run
+
+1. Copy this folder (or zip it) into `Dirt Town/mods/`.
+2. Launch via `modloader_dt.exe` and confirm **Example Lua Patch** is enabled in **MODS**.
+3. Check the ModLoader console for `[lua:example-lua-patch]` patch messages.

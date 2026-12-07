@@ -1,8 +1,14 @@
 [mod]
 id = "example-lua-world-map-hud"
 name = "Example Lua World, Map & HUD"
-version = "0.8.11"
+version = "1.0.0"
 author = "MasterKnack"
-description = "View world data, try weather controls, place map markers, and adjust native HUD elements."
+description = "Inspect world data, override weather and sky, place map markers, and control native HUD elements."
 enabled = true
 priority = 0
+
+[compatibility]
+min_loader_version = "0.8.11"
+max_loader_version = "0.9.99"
+required_capabilities = ["in_game_ui", "world_api", "map_api"]
+tested_game_builds = ["27140130", "27184849"]

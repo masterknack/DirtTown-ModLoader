@@ -1,18 +1,63 @@
--- DirtTown ModLoader v0.8.5+ In-Game UI & Frame Events example.
--- Press Ctrl+F11 in-game to toggle all Lua UI panels on or off.
+-- DirtTown ModLoader In-Game UI, Frame Events & Gear-Icon Mod Config example.
+-- Press F10 to toggle this panel, Ctrl+F11 to toggle all Lua UI panels,
+-- or click the gear CONFIG button next to this mod in MODS (Main Menu or ESC pause menu).
 
 if not dt.has("in_game_ui") or not dt.has("frame_events") then
     dt.warn("in_game_ui or frame_events capability unavailable on this build")
     return
 end
 
+local has_config = dt.has("mod_config")
+local has_storage = dt.has("storage")
+local show_details = true
+local target_fps = 60
+
+if has_config then
+    dt.config.register({
+        {
+            key = "show_details",
+            label = "Show session details",
+            type = "bool",
+            default = true,
+            description = "Display session timer, frame counter, and active screen state.",
+        },
+        {
+            key = "target_fps",
+            label = "Target FPS",
+            type = "int",
+            default = 60,
+            min = 30,
+            max = 144,
+            step = 10,
+            description = "Reference FPS used for the telemetry progress bar and status color.",
+        },
+    })
+    show_details = dt.config.get("show_details", true)
+    target_fps = dt.config.get("target_fps", 60)
+    dt.config.on_change(function(key, value)
+        if key == "show_details" then
+            show_details = value and true or false
+        elseif key == "target_fps" then
+            target_fps = tonumber(value) or 60
+        end
+    end)
+elseif has_storage then
+    show_details = dt.storage.get("show_details", true)
+    target_fps = dt.storage.get("target_fps", 60)
+end
+
+local function save_setting(key, value)
+    if has_config then
+        dt.config.set(key, value)
+    elseif has_storage then
+        dt.storage.set(key, value)
+    end
+end
+
 local fps_smooth = 60.0
 local elapsed = 0.0
 local frame_count = 0
 local in_menu_now = true
-local has_storage = dt.has("storage")
-local show_details = has_storage and dt.storage.get("show_details", true) or true
-local target_fps = has_storage and dt.storage.get("target_fps", 60) or 60
 
 -- Refresh displayed telemetry text at 5 Hz (every 0.20s) so digits stay readable at 300+ FPS,
 -- while buttons, checkboxes, and sliders remain immediately responsive every frame.
@@ -50,8 +95,8 @@ dt.ui.panel("perf_panel", "LUA TELEMETRY", function(ui)
     ui.separator()
     local changed
     show_details, changed = ui.checkbox("Show session details", show_details)
-    if changed and has_storage then
-        dt.storage.set("show_details", show_details)
+    if changed then
+        save_setting("show_details", show_details)
     end
     if show_details then
         ui.text(string.format("Session: %.1fs | Frame #%d", display_elapsed, display_frames), "muted")
@@ -61,8 +106,8 @@ dt.ui.panel("perf_panel", "LUA TELEMETRY", function(ui)
     ui.spacer(4)
     local fps_changed
     target_fps, fps_changed = ui.slider("Target FPS", target_fps, 30, 144, 10)
-    if fps_changed and has_storage then
-        dt.storage.set("target_fps", target_fps)
+    if fps_changed then
+        save_setting("target_fps", math.floor(target_fps + 0.5))
     end
 
     ui.spacer(4)
@@ -76,4 +121,4 @@ dt.ui.panel("perf_panel", "LUA TELEMETRY", function(ui)
     end
 end, { anchor = "top_left", offset_x = 24, offset_y = 24, width = 280, open = true, hud = false, show_in = "gameplay", hotkey = "F10", auto_cursor = true, toolbar = "FPS" })
 
-dt.log("Example Lua UI panel registered (gameplay only; F10 or toolbar: toggle + auto-cursor, Ctrl+F11: toggle all UI)")
+dt.log("Example Lua UI panel registered (F10 or toolbar: toggle + auto-cursor, MODS gear icon: live settings)")

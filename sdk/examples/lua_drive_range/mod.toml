@@ -3,6 +3,12 @@ id = "lua-drive-range"
 name = "Drive Range"
 version = "1.0.0"
 author = "MasterKnack"
-description = "Temporarily tune the range, engine, and gear ratios of supported vehicles."
+description = "Temporarily tune the drive range, engine torque, RPM limit, and gear ratios of supported vehicles."
 enabled = true
 priority = 0
+
+[compatibility]
+min_loader_version = "0.8.9"
+max_loader_version = "0.9.99"
+required_capabilities = ["in_game_ui", "vehicle_api", "vehicle_tuning"]
+tested_game_builds = ["27140130", "27184849"]

@@ -122,6 +122,7 @@ New-Item -ItemType Directory -Path $versionRoot -Force | Out-Null
 
 try {
     if ($Profile -eq 'sdk' -or $Profile -eq 'sdk-examples') {
+        Invoke-Native $python @((Join-Path $repoRoot 'scripts\sync_sdk.py'), '--check')
         $includeExamples = ($Profile -eq 'sdk-examples')
         $packagePrefix = if ($includeExamples) { "DirtTown-ModLoader-SDK-Examples-v$version" } else { "DirtTown-ModLoader-SDK-v$version" }
         $sdkStage = Join-Path $buildRoot $packagePrefix

@@ -2,7 +2,13 @@
 id = "example-lua-patch"
 name = "Example Lua Patch"
 version = "1.0.0"
-author = "John Doe"
-description = "Demonstrates conflict-free TOML patching with Lua 5.4."
+author = "MasterKnack"
+description = "Demonstrates conflict-free TOML patching with sandboxed Lua 5.4."
 enabled = true
 priority = 0
+
+[compatibility]
+min_loader_version = "0.8.4"
+max_loader_version = "0.9.99"
+required_capabilities = ["toml_patch"]
+tested_game_builds = ["27140130", "27184849"]

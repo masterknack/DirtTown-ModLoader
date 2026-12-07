@@ -1,11 +1,19 @@
 # Example Lua Tick & Input HUD
 
-Demonstrates the **`v0.8.6`** simulation tick and input APIs:
+Demonstrates fixed-timestep 60 Hz simulation callbacks and live native action/axis input queries.
 
-- `dt.has("tick_events")` and `dt.events.on_tick(step_dt, tick)`
-- `dt.has("input_api")`, `dt.input.is_down(action)`, `dt.input.just_pressed(action)`, `dt.input.axis(action)`, and `dt.input.is_captured()`
-- Live native Dear ImGui HUD display (`dt.ui.panel`)
+## What It Demonstrates
 
-## Usage
+- `dt.events.on_tick(dt_seconds, tick)` running strictly during active gameplay simulation.
+- `dt.input.is_down`, `dt.input.just_pressed`, `dt.input.axis`, and `dt.input.is_captured`.
+- Compact in-game HUD panel displaying live tick counters and input states.
 
-Copy `lua_tick_input/` into your game's `mods/` folder (or install it as a ZIP via `modloader_dt.exe --install-mod`) and launch Dirt Town in Dynamic Overlay mode. Press `Ctrl+F11` to toggle Lua UI panels.
+## Requirements
+
+- **Dynamic Overlay** mode (`tick_events`, `input_api`, `in_game_ui`).
+
+## Install & Run
+
+1. Copy this folder (or zip it) into `Dirt Town/mods/`.
+2. Launch via `modloader_dt.exe` and enable **Example Lua Tick & Input HUD** in **MODS**.
+3. Enter any map to observe live simulation ticks and native action inputs.

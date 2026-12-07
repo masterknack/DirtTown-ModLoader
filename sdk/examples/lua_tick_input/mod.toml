@@ -1,8 +1,14 @@
 [mod]
 id = "example-lua-tick-input"
 name = "Example Lua Tick & Input HUD"
-version = "0.8.6"
+version = "1.0.0"
 author = "MasterKnack"
-description = "SDK example demonstrating dt.events.on_tick(dt) and dt.input.* live action & axis queries."
+description = "Demonstrates 60 Hz dt.events.on_tick simulation callbacks and live dt.input.* action & axis queries."
 enabled = true
 priority = 0
+
+[compatibility]
+min_loader_version = "0.8.6"
+max_loader_version = "0.9.99"
+required_capabilities = ["tick_events", "input_api", "in_game_ui"]
+tested_game_builds = ["27140130", "27184849"]

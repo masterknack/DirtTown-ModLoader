@@ -54,7 +54,7 @@ Copy [`../templates/mod.toml`](../templates/mod.toml) and [`../templates/init.lu
   - Shared runtime capabilities (gated independently by build and hook verification): `"frame_events"`, `"in_game_ui"`, `"hud_api"`, `"ui_widgets"`, `"tick_events"`, `"input_api"`, `"world_api"`, `"camera_api"`, `"map_api"`, `"native_hud_api"`, and `"native_hud_windows"`.
   - Full Steam builds (`27140130` and `27184849`) additionally support `"vehicle_api"`, `"vehicle_tuning"`, `"vehicle_physics"`, `"vehicle_traction"`, `"vehicle_teleport"`, `"vehicle_lifecycle"`, `"vehicle_placement"`, `"vehicle_spawn_catalog"`, `"vehicle_model_paint"`, `"vehicle_model_paint_profile"`, `"entity_api"`, `"game_features"`, `"game_session"`, `"weather_control"`, `"env_control"`, `"player_api"`, `"player_teleport"`, `"economy_api"`, and `"paint_shop_api"` when their corresponding runtime hooks resolve.
   - Full Steam build `27184849` also supports `"vehicle_top_speed"` (live 50–150% per-vehicle top-speed limit tuning) and `"player_fly"` (on-foot Fly / No Clip with Jolt body toggle).
-  - See [SDK 0.8.12 Guide](SDK_0_8_12.md) for the complete capability and editable-fields matrix. Always check `dt.has(...)` before calling optional APIs.
+  - See [Capabilities & Compatibility](CAPABILITIES_AND_COMPATIBILITY.md) for the complete capability and editable-fields matrix. Always check `dt.has(...)` before calling optional APIs.
   - There is no `"net_api"` capability in `v0.8.12` (deferred to `v0.9.x`).
 
 ### Logging

@@ -1,7 +1,19 @@
 # Credit Manager
 
-Install this folder or its ZIP in mods and launch ModLoader in Dynamic Overlay mode. Open a local save and select **Credits** on the mod toolbar or press **Ctrl+Shift+K**.
+Inspects the local player snapshot and adjusts the native credit balance during local gameplay ticks.
 
-The panel displays the native balance and the player's current mode when available. Choose an amount, then select **Add credits**, **Spend credits**, or **Set balance**. The next gameplay tick applies the operation and the panel shows the result or the reason for a rejection.
+## What It Demonstrates
 
-Use a separate save when experimenting. The game's normal save flow can keep credit changes. This example requires ModLoader v0.8.10-dev1 and full Steam build 27140130.
+- `dt.player.current()` (walker vs. occupied machine) and `dt.session()` local-mutation gating.
+- `dt.economy.balance()`, `dt.economy.add`, `dt.economy.spend`, and `dt.economy.set_balance` queued cleanly onto `dt.events.on_tick`.
+
+## Requirements
+
+- **Dynamic Overlay** mode (`in_game_ui`, `player_api`, `economy_api`, `tick_events`).
+- Local singleplayer sessions only.
+
+## Install & Run
+
+1. Copy this folder (or zip it) into `Dirt Town/mods/`.
+2. Launch via `modloader_dt.exe` and enable **Credit Manager** in **MODS**.
+3. Enter local gameplay to inspect player state and add, spend, or set credits.

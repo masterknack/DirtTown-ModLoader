@@ -1,10 +1,21 @@
 # DirtTown ModLoader mod manifest template
 # Copy to mods/<ModName>/mod.toml and customize.
+
 [mod]
 id = "my-mod-id"
 name = "My Mod"
 version = "1.0.0"
-author = "John Doe"
+author = "YourName"
 description = "Short description of what this mod changes."
 enabled = true
 priority = 0
+
+[compatibility]
+# <!-- sdk-min-loader -->
+min_loader_version = "0.8.12"
+max_loader_version = "0.9.99"
+# Capabilities matching dt.has(...) required by this mod
+required_capabilities = ["toml_doc"]
+# Informational only — never blocks loading when hooks resolve cleanly
+# <!-- sdk-tested-builds -->
+tested_game_builds = ["27140130", "27184849"]

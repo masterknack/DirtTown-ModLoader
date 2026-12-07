@@ -1,8 +1,14 @@
 [mod]
 id = "lua-workshop-teal"
 name = "Workshop Teal"
-version = "0.2.0"
+version = "1.0.0"
 author = "MasterKnack"
-description = "Adds a teal swatch below the stock colors in the forward station paint shop."
+description = "Adds a custom teal swatch below the stock colors in the forward-station paint shop."
 enabled = true
 priority = 0
+
+[compatibility]
+min_loader_version = "0.8.10"
+max_loader_version = "0.9.99"
+required_capabilities = ["paint_shop_api"]
+tested_game_builds = ["27140130", "27184849"]

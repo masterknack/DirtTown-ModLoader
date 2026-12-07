@@ -78,9 +78,10 @@ class ReleaseBundleTests(unittest.TestCase):
             )
             self.assertEqual(verify_release_bundle(archive_path, checksum_path, profile="sdk"), digest)
 
-    def test_requires_cycle_guide_for_current_sdk_packages(self):
+    def test_requires_cycle_guide_for_0_8_11_and_unified_docs_from_0_8_12(self):
         prefixes = {"sdk": "SDK", "sdk-examples": "SDK-Examples"}
-        guide = "sdk/docs/SDK_0_8_11.md"
+        guide_0811 = "sdk/docs/SDK_0_8_11.md"
+        unified = {"sdk/docs/CAPABILITIES_AND_COMPATIBILITY.md", "sdk/templates/README.md"}
         with tempfile.TemporaryDirectory() as directory:
             for profile, prefix in prefixes.items():
                 with self.subTest(profile=profile):
@@ -90,12 +91,23 @@ class ReleaseBundleTests(unittest.TestCase):
                     historical = f"DirtTown-ModLoader-{prefix}-v0.8.11-dev7.zip"
                     archive, checksum, digest = self.make_bundle(directory, entries, historical, profile)
                     self.assertEqual(verify_release_bundle(archive, checksum, profile), digest)
-                    name = f"DirtTown-ModLoader-{prefix}-v0.8.11-dev8.zip"
-                    archive, checksum, _ = self.make_bundle(directory, entries, name, profile)
-                    with self.assertRaisesRegex(ValueError, guide):
+                    name_0811 = f"DirtTown-ModLoader-{prefix}-v0.8.11-dev8.zip"
+                    archive, checksum, _ = self.make_bundle(directory, entries, name_0811, profile)
+                    with self.assertRaisesRegex(ValueError, guide_0811):
                         verify_release_bundle(archive, checksum, profile)
-                    archive, checksum, digest = self.make_bundle(directory, entries | {guide}, name, profile)
+                    archive, checksum, digest = self.make_bundle(directory, entries | {guide_0811}, name_0811, profile)
                     self.assertEqual(verify_release_bundle(archive, checksum, profile), digest)
+                    name_0813 = f"DirtTown-ModLoader-{prefix}-v0.8.13.zip"
+                    archive, checksum, _ = self.make_bundle(directory, entries, name_0813, profile)
+                    with self.assertRaisesRegex(ValueError, "CAPABILITIES_AND_COMPATIBILITY"):
+                        verify_release_bundle(archive, checksum, profile)
+                    archive, checksum, digest = self.make_bundle(directory, entries | unified, name_0813, profile)
+                    self.assertEqual(verify_release_bundle(archive, checksum, profile), digest)
+                    archive, checksum, _ = self.make_bundle(
+                        directory, entries | unified | {"sdk/docs/SDK_0_8_13.md"}, name_0813, profile
+                    )
+                    with self.assertRaisesRegex(ValueError, "deprecated per-version SDK docs"):
+                        verify_release_bundle(archive, checksum, profile)
 
     def test_rejects_local_client_cache_in_release_bundles(self):
         for profile in REQUIRED_ENTRIES_BY_PROFILE:

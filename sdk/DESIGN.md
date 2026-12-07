@@ -137,7 +137,7 @@ The product goal is to make the full game's meaningful systems observable and sa
 - Connect ZIP addon install, manifest/ID/dependency/conflict validation, registration, in-game discoverability/use, and safe disable/removal. Test rollback and save compatibility. This is a bounded vertical slice, not a promise of arbitrary new machines or assets.
 
 ### Phase 8 — v0.8.11: Trainer, SDK Audit & Conditional Network API
-See the [0.8.11 SDK guide](docs/SDK_0_8_11.md) for the complete development history and migration notes.
+See [Capabilities & Compatibility](docs/CAPABILITIES_AND_COMPATIBILITY.md) for the live capability matrix, editable-fields contract, and `[compatibility]` manifest rules.
 - `v0.8.11-dev1` adds the [Dirt Town Trainer](examples/lua_trainer/) example. It combines the existing player, map, economy, weather, vehicle, and HUD APIs in one local gameplay panel. Optional controls follow the current build capabilities. This milestone adds no new native API.
 - `v0.8.11-dev2` connects the existing vehicle lifecycle and native HUD feature APIs to the Trainer and documents the [current player and vehicle field contract](docs/PLAYER_AND_ECONOMY.md#player-and-vehicle-field-audit). In-game placement, return and HUD restoration require manual verification.
 - `v0.8.11-dev3` adds Trainer controls for sun time, all 12 classes accepted by the delivery API, and model-wide configuration for 16 machines and variants using the existing TOML and storage APIs. The setup applies on restart. Live adjustments continue to use the verified native drive range and wheel-drive interfaces. In-game verification is pending.
