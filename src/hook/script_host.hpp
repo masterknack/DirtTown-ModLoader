@@ -245,13 +245,16 @@ struct UiMapCircleOpts {
     bool prefer_site_map = true;
     bool fallback_to_minimap = true;
     bool show_north = true;
+    bool show_compass = true;
     bool show_player_arrow = true;
     bool show_markers = true;
     bool show_vehicles = true;
+    bool has_bg_rgba = false;
     uint32_t border_rgba = 0;
     uint32_t bg_rgba = 0;
     uint32_t player_rgba = 0;
     uint32_t vehicle_rgba = 0;
+    std::string top_label;
 };
 
 struct UiDrawBridge {

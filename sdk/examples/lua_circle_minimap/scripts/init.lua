@@ -10,9 +10,14 @@ local cfg = {
     source = "Auto (Site Map -> Minimap)",
     rotate_mode = "Heading (Camera)",
     corner = "Bottom Left",
+    offset_x = 0,
+    offset_y = 0,
     radius = 96,
     zoom_meters = 180,
     opacity = 0.94,
+    edge_bg = "Dark Translucent",
+    show_compass = true,
+    show_clock = true,
     show_north = true,
     show_vehicles = true,
     show_markers = true,
@@ -26,10 +31,18 @@ local SOURCE_MAP = {
 }
 
 local ANCHOR_MAP = {
-    ["Bottom Left"] = "bottom_left",
-    ["Top Right"] = "top_right",
-    ["Bottom Right"] = "bottom_right",
-    ["Top Left"] = "top_left",
+    ["Bottom Left"] = { anchor = "bottom_left", bx = 16, by = -16 },
+    ["Bottom Center"] = { anchor = "bottom_center", bx = 0, by = -16 },
+    ["Bottom Right"] = { anchor = "bottom_right", bx = -16, by = -16 },
+    ["Top Left"] = { anchor = "top_left", bx = 16, by = 16 },
+    ["Top Center"] = { anchor = "top_center", bx = 0, by = 16 },
+    ["Top Right"] = { anchor = "top_right", bx = -16, by = 16 },
+}
+
+local EDGE_BG_MAP = {
+    ["Dark Translucent"] = { 0.08, 0.10, 0.13, 0.72 },
+    ["Dark Solid"] = { 0.09, 0.11, 0.14, 1.00 },
+    ["Transparent"] = { 0.0, 0.0, 0.0, 0.0 },
 }
 
 local native_hidden = false
@@ -59,6 +72,20 @@ local function dir_yaw_rad(dir)
         return nil
     end
     return math.atan(dx, -dz)
+end
+
+local function format_game_clock()
+    if cfg.show_clock == false or not (dt.world and dt.world.env) then
+        return nil
+    end
+    local env = dt.world.env()
+    if type(env) ~= "table" or type(env.sun_hour) ~= "number" then
+        return nil
+    end
+    local total_mins = math.floor(((env.sun_hour % 24) * 60) + 0.5) % (24 * 60)
+    local h = math.floor(total_mins / 60)
+    local m = total_mins % 60
+    return string.format("%02d:%02d", h, m)
 end
 
 local function draw_minimap(ui)
@@ -91,10 +118,13 @@ local function draw_minimap(ui)
         rotate = rotate,
         opacity = tonumber(cfg.opacity) or 0.94,
         source = SOURCE_MAP[cfg.source] or "auto",
+        bg_color = EDGE_BG_MAP[cfg.edge_bg] or EDGE_BG_MAP["Dark Translucent"],
+        show_compass = cfg.show_compass ~= false,
         show_north = cfg.show_north ~= false,
         show_player = true,
         show_vehicles = cfg.show_vehicles ~= false,
         show_markers = cfg.show_markers ~= false,
+        top_label = format_game_clock(),
     }
     if actor and type(actor.pos) == "table" then
         opts.center_x = tonumber(actor.pos.x)
@@ -106,14 +136,29 @@ end
 
 local function register_overlay_panel()
     local r = math.max(64, math.min(160, math.floor(tonumber(cfg.radius) or 96)))
-    dt.ui.panel("circle_minimap", "Circle Minimap", draw_minimap, {
+    local bezel = (cfg.show_compass ~= false) and 15 or 4
+    local panel_w = (r + bezel) * 2 + 12
+    local ox = math.floor(tonumber(cfg.offset_x) or 0)
+    local oy = math.floor(tonumber(cfg.offset_y) or 0)
+
+    local panel_opts = {
         hud = true,
         frameless = true,
-        anchor = ANCHOR_MAP[cfg.corner] or "bottom_left",
-        width = r * 2 + 12,
+        width = panel_w,
         open = cfg.enabled == true,
         show_in = "gameplay",
-    })
+    }
+    if cfg.corner == "Custom (Manual X/Y)" then
+        panel_opts.x = math.max(0, ox)
+        panel_opts.y = math.max(0, oy)
+    else
+        local spec = ANCHOR_MAP[cfg.corner] or ANCHOR_MAP["Bottom Left"]
+        panel_opts.anchor = spec.anchor
+        panel_opts.offset_x = spec.bx + ox
+        panel_opts.offset_y = spec.by + oy
+    end
+
+    dt.ui.panel("circle_minimap", "Circle Minimap", draw_minimap, panel_opts)
 end
 
 if dt.has("mod_config") then
@@ -137,17 +182,37 @@ if dt.has("mod_config") then
             section = "Display",
         },
         {
-            key = "corner",
-            label = "Screen Corner",
+            key = "edge_bg",
+            label = "Out-of-Bounds Edge",
             type = "choice",
-            options = { "Bottom Left", "Top Right", "Bottom Right", "Top Left" },
+            options = { "Dark Translucent", "Dark Solid", "Transparent" },
+            default = "Dark Translucent",
+            section = "Display",
+        },
+        {
+            key = "corner",
+            label = "Screen Position",
+            type = "choice",
+            options = {
+                "Bottom Left",
+                "Bottom Center",
+                "Bottom Right",
+                "Top Left",
+                "Top Center",
+                "Top Right",
+                "Custom (Manual X/Y)",
+            },
             default = "Bottom Left",
             section = "Layout",
         },
+        { key = "offset_x", label = "Horizontal Offset / X", type = "int", default = 0, min = -960, max = 1920, step = 8, unit = "px", section = "Layout" },
+        { key = "offset_y", label = "Vertical Offset / Y", type = "int", default = 0, min = -540, max = 1080, step = 8, unit = "px", section = "Layout" },
         { key = "radius", label = "Circle Radius", type = "int", default = 96, min = 64, max = 160, step = 4, unit = "px", section = "Layout" },
         { key = "zoom_meters", label = "Zoom Span", type = "int", default = 180, min = 60, max = 420, step = 15, unit = "m", section = "Layout" },
         { key = "opacity", label = "Opacity", type = "float", default = 0.94, min = 0.40, max = 1.00, step = 0.04, section = "Layout" },
-        { key = "show_north", label = "Show North (N) Badge", type = "bool", default = true, section = "Overlays" },
+        { key = "show_compass", label = "Compass Ring (N/E/S/W)", type = "bool", default = true, section = "Overlays" },
+        { key = "show_clock", label = "In-Game Clock (Top)", type = "bool", default = true, section = "Overlays" },
+        { key = "show_north", label = "Show North Badge (No Compass)", type = "bool", default = true, section = "Overlays" },
         { key = "show_vehicles", label = "Show Vehicles", type = "bool", default = true, section = "Overlays" },
         { key = "show_markers", label = "Show Waypoints", type = "bool", default = true, section = "Overlays" },
     }, function(key, val)
@@ -155,7 +220,7 @@ if dt.has("mod_config") then
         if key == "enabled" or key == "hide_native" then
             sync_native_minimap()
         end
-        if key == "enabled" or key == "corner" or key == "radius" then
+        if key == "enabled" or key == "corner" or key == "offset_x" or key == "offset_y" or key == "radius" or key == "show_compass" then
             register_overlay_panel()
         end
     end)
@@ -170,6 +235,6 @@ end
 
 register_overlay_panel()
 sync_native_minimap()
-dt.events.on_map("map_loaded", function()
+dt.events.on("map_loaded", function()
     sync_native_minimap()
 end)

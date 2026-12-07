@@ -130,7 +130,7 @@ The `ui` table passed to `draw_fn(ui)` is strictly scoped to that draw pass (cal
 | `ui.canvas(id, w, h, commands)` | `clicked, rx, ry, hovered` | Interactive 2D vector canvas (`rect`, `border`, `line`, `dot`, `text` commands, up to 256) (`v0.8.12+`) |
 | `ui.pixel_image(label?, w, h, pixels [, scale])` | — | Procedural dynamic pixel grid / heatmap / heightmap preview (`1..64 × 1..64`, RLE-batched) (`v0.8.12+`) |
 | `ui.image(img [, opts])` | `clicked, rx, ry, hovered` | Retained dynamic RGBA32 surface (`1..128 × 1..128`) created via `dt.ui.create_image` with `:blit_heightmap` and vector `overlays` (`v0.8.12+`) |
-| `ui.map_circle(id [, opts])` | `clicked, info` | Circular topographic minimap (`site_minimap`) using rotated live `site_map` / `minimap` textures, North badge, player chevron, vehicles, and markers (`v0.8.13+`) |
+| `ui.map_circle(id [, opts])` | `clicked, info` | Circular topographic minimap (`site_minimap`) with exact map-bounds polygon clipping, rotated `site_map` / `minimap` textures, compass bezel (`N`/`E`/`S`/`W`), top clock pill, player chevron, vehicles, and markers (`v0.8.13+`) |
 | `ui.presets(label?, items, current?)` | `selected, changed` | Row of quick preset buttons (strings or `{ label, value }` tables) (`v0.8.12+`) |
 | `ui.row(label, value [, color])` | — | Two-column key-value readout row (`v0.8.12+`) |
 | `ui.badge(text [, kind])` | — | Compact rounded pill badge (`"live"`, `"restart"`, `"ok"`, `"info"`, `"warn"`, `"error"`, `"muted"`, or `{r,g,b}`) (`v0.8.12+`) |

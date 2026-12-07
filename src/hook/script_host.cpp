@@ -3049,6 +3049,18 @@ int lua_ui_map_circle(lua_State* L) {
         if (lua_isboolean(L, -1)) opts.show_north = lua_toboolean(L, -1) != 0;
         lua_pop(L, 1);
 
+        lua_getfield(L, 2, "show_compass");
+        if (lua_isboolean(L, -1)) opts.show_compass = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+
+        lua_getfield(L, 2, "top_label");
+        if (lua_isstring(L, -1)) {
+            const char* raw_lbl = lua_tostring(L, -1);
+            opts.top_label = trim_ws(raw_lbl ? raw_lbl : "");
+            if (opts.top_label.size() > 32) opts.top_label.resize(32);
+        }
+        lua_pop(L, 1);
+
         lua_getfield(L, 2, "show_player");
         if (lua_isboolean(L, -1)) {
             opts.show_player_arrow = lua_toboolean(L, -1) != 0;
@@ -3072,7 +3084,10 @@ int lua_ui_map_circle(lua_State* L) {
         lua_pop(L, 1);
 
         lua_getfield(L, 2, "bg_color");
-        if (!lua_isnil(L, -1)) opts.bg_rgba = parse_lua_ui_color(L, -1);
+        if (!lua_isnil(L, -1)) {
+            opts.bg_rgba = parse_lua_ui_color(L, -1);
+            opts.has_bg_rgba = true;
+        }
         lua_pop(L, 1);
 
         lua_getfield(L, 2, "player_color");

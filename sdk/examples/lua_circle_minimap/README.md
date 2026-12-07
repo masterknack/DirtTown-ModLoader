@@ -4,11 +4,11 @@ Standalone circular HUD minimap mod rendered inside a frameless overlay (`dt.ui.
 
 ## Features
 
-- **Native Site Map & Live Minimap Textures:** Automatically prefers the topographic `site_map` texture (captured when opening ESC once per map session) and falls back seamlessly to the live `minimap` GPU texture from frame 1, or a radar grid when in menu.
-- **Heading-Up or North-Up Rotation:** Rotate the circular map to follow the camera or active vehicle/player, or lock North (`N`) to the top.
+- **Frame-1 Native Map Texture:** Captures the live `minimap` texture from frame 1 of gameplay (even when the stock minimap is hidden), and seamlessly upgrades to the ESC `site_map` topographic texture if opened.
+- **Exact Map-Bounds Clipping:** Clips rendered geometry accurately at map borders with zero UV stretching or lens distortion near edges or wide zoom spans, showing a configurable solid or transparent background outside bounds.
+- **Heading-Up or North-Up Rotation + Compass Ring:** Outer 360-degree compass dial with radial ticks and `N`/`E`/`S`/`W` markers, plus an optional live in-game clock (`HH:MM`) pill at the top.
 - **Replaces Native Rectangular Minimap:** Automatically hides the stock `"minimap"` HUD slot via `dt.hud.set_visible("minimap", false)` while active, restoring it if disabled.
-- **Live Overlays:** Displays the player directional chevron, nearby vehicles from `dt.vehicle.list()`, custom waypoints from `dt.map.markers()`, and a rim North badge.
-- **In-Game Settings (Gear Button):** Open **MODS** (or **ESC -> MODS**) and click the gear icon next to **Circle Minimap** to adjust radius, zoom span (60-420 m), screen corner anchor, opacity, rotation mode, texture source, and overlays in real time.
+- **Flexible Positioning & In-Game Settings:** Open **MODS** (or **ESC -> MODS**) and click the gear icon next to **Circle Minimap** to choose any of the 6 screen anchors plus fine horizontal/vertical pixel offsets or custom `(X, Y)` coordinates, radius (`64-160 px`), zoom span (`60-420 m`), edge style, compass dial, clock, and overlays.
 
 ## Install
 

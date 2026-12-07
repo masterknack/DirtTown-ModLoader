@@ -2091,6 +2091,14 @@ void __fastcall look_sync_detour(void* ctx, void* look_ptr, void* sim_ptr) {
         }
     }
     if (g_orig_look_sync) g_orig_look_sync(ctx, look_ptr, sim_ptr);
+    // The first qword of look_sync ctx is the live minimap GPU texture handle, updated each gameplay frame.
+    if ((g_layout.verified_build || full_gameplay) && ctx && memory_readable(ctx, sizeof(uint64_t))) {
+        uint64_t minimap_tex = 0;
+        std::memcpy(&minimap_tex, ctx, sizeof(minimap_tex));
+        if (minimap_tex != 0) {
+            record_captured_map_texture(kHudMinimap, nullptr, minimap_tex, 0.0f, 0.0f, 1.0f, 1.0f);
+        }
+    }
 }
 
 } // namespace

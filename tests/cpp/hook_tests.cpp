@@ -2214,9 +2214,13 @@ int main() {
                     show_markers = true,
                     show_vehicles = true,
                     show_north = true,
+                    show_compass = true,
+                    top_label = "14:25",
+                    bg_color = {0, 0, 0, 0},
                 })
                 assert(clicked == true and info.source == "site_map" and info.hovered == true)
             end, { hud = true, frameless = true, anchor = "bottom_left", width = 176 })
+            dt.events.on("map_loaded", function() end)
         )LUA";
         if (!script_host_load_source(L"mm-mod", L"CircleMinimapTest", L"CircleMinimapTest/scripts/init.lua", minimap_lua, lua_err)) return 210;
         struct MapCircleProbe {
@@ -2253,7 +2257,9 @@ int main() {
             mc_probe.marker_count != 1 ||
             mc_probe.last_opts.radius != 84.0f || mc_probe.last_opts.zoom_meters != 160.0f ||
             !mc_probe.last_opts.rotate_with_heading || !mc_probe.last_opts.has_center ||
-            mc_probe.last_opts.center_x != 12.0f || mc_probe.last_opts.center_z != -24.0f) {
+            mc_probe.last_opts.center_x != 12.0f || mc_probe.last_opts.center_z != -24.0f ||
+            !mc_probe.last_opts.show_compass || mc_probe.last_opts.top_label != "14:25" ||
+            !mc_probe.last_opts.has_bg_rgba || mc_probe.last_opts.bg_rgba != 0) {
             return 211;
         }
         world_hud_reset_test_state();

@@ -1,5 +1,5 @@
 ---@meta
---- DirtTown ModLoader SDK 0.8.13-dev1 — Lua 5.4 type definitions (LuaLS / EmmyLua).
+--- DirtTown ModLoader SDK 0.8.13-dev2 — Lua 5.4 type definitions (LuaLS / EmmyLua).
 --- Add this folder to your workspace library settings for IDE autocomplete.
 
 ---@class DtModInfo
@@ -403,12 +403,14 @@ function dt_ui_draw.image(img_or_id, options) end
 ---@field rotate? boolean Rotate the map with `heading` (Heading-Up when true, North-Up when false; alias `rotate_with_heading`)
 ---@field opacity? number Overall widget opacity 0.15..1.0 (default 0.94)
 ---@field source? "auto"|"site_map"|"minimap"|"radar" Preferred map texture (`"auto"` tries `site_map` then `minimap`, default `"auto"`)
----@field show_north? boolean Draw rotating North (`N`) pill on the rim (default true)
+---@field show_north? boolean Draw rotating North (`N`) pill on the rim when `show_compass` is false (default true)
+---@field show_compass? boolean Draw outer 360° compass ring with radial ticks and N/E/S/W markers (default true)
+---@field top_label? string Optional short centered pill label rendered above the top bezel (e.g. `"14:25"`)
+---@field bg_color? DtUiColor Inner disc / out-of-bounds background color (`{0,0,0,0}` for transparent edge)
 ---@field show_player? boolean Draw center directional chevron for player/vehicle (default true; alias `show_player_arrow`)
 ---@field show_markers? boolean Draw `dt.map.set_marker` waypoints (default true)
 ---@field show_vehicles? boolean Draw vehicles from `dt.vehicle.list()` (default true)
 ---@field border_color? DtUiColor Outer ring color
----@field bg_color? DtUiColor Inner fallback disc color
 ---@field player_color? DtUiColor Center arrow chevron color
 ---@field vehicle_color? DtUiColor Vehicle dot color
 

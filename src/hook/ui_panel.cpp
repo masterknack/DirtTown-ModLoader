@@ -3277,18 +3277,91 @@ bool draw_textured_circle_fan(void* dl, float cx, float cy, float radius,
     if (!tex.available || (tex.tex_data == nullptr && tex.tex_id == 0)) return false;
     if (!bounds.valid || bounds.size_x <= 1e-3f || bounds.size_z <= 1e-3f || px_per_meter <= 1e-4f) return false;
 
+    struct ClipVert {
+        float x;
+        float y;
+        float nu;
+        float nv;
+    };
+
+    constexpr int kSegs = 64;
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    const float cos_r = std::cos(rot_rad);
+    const float sin_r = std::sin(rot_rad);
+
+    std::vector<ClipVert> poly;
+    poly.reserve(kSegs + 8);
+    for (int i = 0; i < kSegs; ++i) {
+        const float ang = kTwoPi * (static_cast<float>(i) / static_cast<float>(kSegs));
+        const float vx = radius * std::cos(ang);
+        const float vy = radius * std::sin(ang);
+        const float dx = (vx * cos_r - vy * sin_r) / px_per_meter;
+        const float dz = (vx * sin_r + vy * cos_r) / px_per_meter;
+        const float nu = (center_x + dx - bounds.min_x) / bounds.size_x;
+        const float nv = (center_z + dz - bounds.min_z) / bounds.size_z;
+        poly.push_back({cx + vx, cy + vy, nu, nv});
+    }
+
+    // Clip the convex circle polygon against the 4 normalized map boundary half-planes [0, 1] x [0, 1].
+    // This eliminates UV clamping streaks and pincushion distortion near map edges or high zoom spans.
+    std::vector<ClipVert> clipped;
+    clipped.reserve(kSegs + 8);
+    const auto clip_half_plane = [&](auto&& coord_fn, bool keep_ge, float limit) {
+        clipped.clear();
+        if (poly.empty()) return;
+        const auto inside = [&](const ClipVert& v) {
+            const float c = coord_fn(v);
+            return keep_ge ? (c >= limit) : (c <= limit);
+        };
+        const auto intersect = [&](const ClipVert& a, const ClipVert& b) {
+            const float ca = coord_fn(a);
+            const float cb = coord_fn(b);
+            const float denom = cb - ca;
+            const float t = (std::abs(denom) > 1e-8f) ? std::clamp((limit - ca) / denom, 0.0f, 1.0f) : 0.0f;
+            return ClipVert{
+                a.x + (b.x - a.x) * t,
+                a.y + (b.y - a.y) * t,
+                a.nu + (b.nu - a.nu) * t,
+                a.nv + (b.nv - a.nv) * t
+            };
+        };
+        ClipVert prev = poly.back();
+        bool prev_in = inside(prev);
+        for (const ClipVert& cur : poly) {
+            const bool cur_in = inside(cur);
+            if (cur_in) {
+                if (!prev_in) clipped.push_back(intersect(prev, cur));
+                clipped.push_back(cur);
+            } else if (prev_in) {
+                clipped.push_back(intersect(prev, cur));
+            }
+            prev = cur;
+            prev_in = cur_in;
+        }
+        poly.swap(clipped);
+    };
+
+    clip_half_plane([](const ClipVert& v) { return v.nu; }, true, 0.0f);
+    clip_half_plane([](const ClipVert& v) { return v.nu; }, false, 1.0f);
+    clip_half_plane([](const ClipVert& v) { return v.nv; }, true, 0.0f);
+    clip_half_plane([](const ClipVert& v) { return v.nv; }, false, 1.0f);
+
+    if (poly.size() < 3) {
+        // Entire circle lies outside map bounds: leave uniform/transparent disc background cleanly.
+        return true;
+    }
+
     auto* const dl_bytes = static_cast<uint8_t*>(dl);
     void* prev_tex_data = nullptr;
     uint64_t prev_tex_id = 0;
     std::memcpy(&prev_tex_data, dl_bytes + 0x70, sizeof(prev_tex_data));
     std::memcpy(&prev_tex_id, dl_bytes + 0x78, sizeof(prev_tex_id));
 
-    constexpr int kSegs = 48;
-    constexpr int kVtxCount = kSegs + 1;
-    constexpr int kIdxCount = kSegs * 3;
+    const int vtx_count = static_cast<int>(poly.size());
+    const int idx_count = (vtx_count - 2) * 3;
     uint32_t vtx_base_check = 0;
     std::memcpy(&vtx_base_check, dl_bytes + 0x34, sizeof(vtx_base_check));
-    if (vtx_base_check + static_cast<uint32_t>(kVtxCount) > 0xFFFFu) {
+    if (vtx_base_check + static_cast<uint32_t>(vtx_count) > 0xFFFFu) {
         return false;
     }
 
@@ -3296,7 +3369,7 @@ bool draw_textured_circle_fan(void* dl, float cx, float cy, float radius,
     std::memcpy(dl_bytes + 0x78, &tex.tex_id, sizeof(tex.tex_id));
     g_ui.draw_list_on_changed_texture(dl);
 
-    g_ui.draw_list_prim_reserve(dl, kIdxCount, kVtxCount);
+    g_ui.draw_list_prim_reserve(dl, idx_count, vtx_count);
 
     uint32_t vtx_base = 0;
     ImDrawVertRaw* vtx_ptr = nullptr;
@@ -3313,43 +3386,26 @@ bool draw_textured_circle_fan(void* dl, float cx, float cy, float radius,
 
     const float uv_span_x = (tex.uv1_x - tex.uv0_x);
     const float uv_span_y = (tex.uv1_y - tex.uv0_y);
-    const float cos_r = std::cos(rot_rad);
-    const float sin_r = std::sin(rot_rad);
-    const auto world_to_uv = [&](float sx_off, float sy_off, float& u_out, float& v_out) {
-        const float dx = (sx_off * cos_r - sy_off * sin_r) / px_per_meter;
-        const float dz = (sx_off * sin_r + sy_off * cos_r) / px_per_meter;
-        const float wx = center_x + dx;
-        const float wz = center_z + dz;
-        const float nu = std::clamp((wx - bounds.min_x) / bounds.size_x, 0.001f, 0.999f);
-        const float nv = std::clamp((wz - bounds.min_z) / bounds.size_z, 0.001f, 0.999f);
-        u_out = tex.uv0_x + nu * uv_span_x;
-        v_out = tex.uv0_y + nv * uv_span_y;
-    };
-
-    float cu = 0.5f, cv = 0.5f;
-    world_to_uv(0.0f, 0.0f, cu, cv);
-    vtx_ptr[0] = {cx, cy, cu, cv, tint_rgba};
-
-    constexpr float kTwoPi = 6.28318530717958647692f;
-    for (int i = 0; i < kSegs; ++i) {
-        const float ang = kTwoPi * (static_cast<float>(i) / static_cast<float>(kSegs));
-        const float vx = radius * std::cos(ang);
-        const float vy = radius * std::sin(ang);
-        float pu = 0.5f, pv = 0.5f;
-        world_to_uv(vx, vy, pu, pv);
-        vtx_ptr[1 + i] = {cx + vx, cy + vy, pu, pv, tint_rgba};
-
-        const uint16_t a = static_cast<uint16_t>(vtx_base);
-        const uint16_t b = static_cast<uint16_t>(vtx_base + 1 + i);
-        const uint16_t c = static_cast<uint16_t>(vtx_base + 1 + ((i + 1) % kSegs));
-        idx_ptr[i * 3 + 0] = a;
-        idx_ptr[i * 3 + 1] = b;
-        idx_ptr[i * 3 + 2] = c;
+    for (int i = 0; i < vtx_count; ++i) {
+        const float nu = std::clamp(poly[i].nu, 0.0f, 1.0f);
+        const float nv = std::clamp(poly[i].nv, 0.0f, 1.0f);
+        vtx_ptr[i] = {
+            poly[i].x,
+            poly[i].y,
+            tex.uv0_x + nu * uv_span_x,
+            tex.uv0_y + nv * uv_span_y,
+            tint_rgba
+        };
+    }
+    for (int i = 0; i < vtx_count - 2; ++i) {
+        idx_ptr[i * 3 + 0] = static_cast<uint16_t>(vtx_base);
+        idx_ptr[i * 3 + 1] = static_cast<uint16_t>(vtx_base + 1 + i);
+        idx_ptr[i * 3 + 2] = static_cast<uint16_t>(vtx_base + 2 + i);
     }
 
-    const uint32_t next_vtx_base = vtx_base + static_cast<uint32_t>(kVtxCount);
-    ImDrawVertRaw* const next_vtx_ptr = vtx_ptr + kVtxCount;
-    uint16_t* const next_idx_ptr = idx_ptr + kIdxCount;
+    const uint32_t next_vtx_base = vtx_base + static_cast<uint32_t>(vtx_count);
+    ImDrawVertRaw* const next_vtx_ptr = vtx_ptr + vtx_count;
+    uint16_t* const next_idx_ptr = idx_ptr + idx_count;
     std::memcpy(dl_bytes + 0x34, &next_vtx_base, sizeof(next_vtx_base));
     std::memcpy(dl_bytes + 0x40, &next_vtx_ptr, sizeof(next_vtx_ptr));
     std::memcpy(dl_bytes + 0x48, &next_idx_ptr, sizeof(next_idx_ptr));
@@ -3374,26 +3430,40 @@ bool lua_ui_map_circle(void* user, const char* id_key, const UiMapCircleOpts& op
 
     void* const dl = g_ui.get_window_draw_list();
     const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
-    const float max_r = std::max(36.0f, (ctx->content_w - 8.0f) * 0.5f);
+    const float bezel = opts.show_compass ? 15.0f : 4.0f;
+    const float top_extra = opts.top_label.empty() ? 0.0f : 22.0f;
+    const float max_r = std::max(36.0f, (ctx->content_w - bezel * 2.0f) * 0.5f);
     const float r = std::clamp(opts.radius, 36.0f, std::min(220.0f, max_r));
-    const float pad = 4.0f;
-    const float diam = r * 2.0f;
-    const float cx = pos.x + pad + r;
-    const float cy = pos.y + pad + r;
+    const float cx = pos.x + bezel + r;
+    const float cy = pos.y + top_extra + bezel + r;
     const float opacity = std::clamp(opts.opacity, 0.15f, 1.0f);
 
-    const ImVec2 sh0{cx - r - 2.0f, cy - r}, sh1{cx + r + 2.0f, cy + r + 4.0f};
-    g_ui.add_rect_filled(dl, &sh0, &sh1, im_col32(6, 9, 14, static_cast<uint8_t>(110.0f * opacity)), r + 2.0f, 0);
-
+    const uint32_t raw_bg = opts.has_bg_rgba ? opts.bg_rgba : im_col32(22, 27, 34, 215);
+    const uint32_t bg_col = apply_ui_opacity(raw_bg, opacity);
+    const bool draw_bg = ((bg_col >> 24) & 0xFFu) > 0u;
     const uint32_t border_col = apply_ui_opacity(
         opts.border_rgba ? opts.border_rgba : im_col32(236, 210, 148, 240), opacity);
-    const ImVec2 br0{cx - r - 2.5f, cy - r - 2.5f}, br1{cx + r + 2.5f, cy + r + 2.5f};
-    g_ui.add_rect_filled(dl, &br0, &br1, border_col, r + 2.5f, 0);
 
-    const uint32_t bg_col = apply_ui_opacity(
-        opts.bg_rgba ? opts.bg_rgba : im_col32(28, 34, 42, 236), opacity);
-    const ImVec2 disc0{cx - r, cy - r}, disc1{cx + r, cy + r};
-    g_ui.add_rect_filled(dl, &disc0, &disc1, bg_col, r, 0);
+    if (draw_bg || opts.show_compass) {
+        const float sh_r = opts.show_compass ? (r + 14.0f) : (r + 2.0f);
+        const ImVec2 sh0{cx - sh_r, cy - sh_r + 2.0f}, sh1{cx + sh_r, cy + sh_r + 4.0f};
+        g_ui.add_rect_filled(dl, &sh0, &sh1, im_col32(6, 9, 14, static_cast<uint8_t>(110.0f * opacity)), sh_r, 0);
+    }
+
+    if (opts.show_compass) {
+        const ImVec2 ob0{cx - r - 13.5f, cy - r - 13.5f}, ob1{cx + r + 13.5f, cy + r + 13.5f};
+        g_ui.add_rect_filled(dl, &ob0, &ob1, border_col, r + 13.5f, 0);
+        const ImVec2 bez0{cx - r - 12.0f, cy - r - 12.0f}, bez1{cx + r + 12.0f, cy + r + 12.0f};
+        g_ui.add_rect_filled(dl, &bez0, &bez1, apply_ui_opacity(im_col32(18, 22, 29, 236), opacity), r + 12.0f, 0);
+    }
+
+    const ImVec2 br0{cx - r - 2.2f, cy - r - 2.2f}, br1{cx + r + 2.2f, cy + r + 2.2f};
+    g_ui.add_rect_filled(dl, &br0, &br1, border_col, r + 2.2f, 0);
+
+    if (draw_bg) {
+        const ImVec2 disc0{cx - r, cy - r}, disc1{cx + r, cy + r};
+        g_ui.add_rect_filled(dl, &disc0, &disc1, bg_col, r, 0);
+    }
 
     MapBoundsSnapshot bounds{};
     const bool have_bounds = world_hud_get_map_bounds(bounds) && bounds.valid &&
@@ -3526,7 +3596,51 @@ bool lua_ui_map_circle(void* user, const char* id_key, const UiMapCircleOpts& op
         g_ui.add_rect_filled(dl, &c0, &c1, arrow_col, 2.8f, 0);
     }
 
-    if (opts.show_north) {
+    if (opts.show_compass) {
+        constexpr float kDegToRad = 0.01745329251994329577f;
+        const uint32_t major_tick_col = apply_ui_opacity(im_col32(236, 210, 148, 220), opacity);
+        const uint32_t minor_tick_col = apply_ui_opacity(im_col32(158, 168, 182, 165), opacity);
+        for (int deg = 0; deg < 360; deg += 15) {
+            if (deg % 90 == 0) continue;
+            const float a = static_cast<float>(deg) * kDegToRad - map_rot;
+            const float sx = std::sin(a);
+            const float sy = -std::cos(a);
+            const bool intercardinal = (deg % 45 == 0);
+            const float r0 = intercardinal ? (r + 3.2f) : (r + 5.8f);
+            const float r1 = r + 11.2f;
+            draw_stepped_line(dl, cx + sx * r0, cy + sy * r0, cx + sx * r1, cy + sy * r1,
+                              intercardinal ? major_tick_col : minor_tick_col, intercardinal ? 1.8f : 1.2f);
+        }
+        if (g_ui.draw_text) {
+            constexpr float kPi = 3.14159265358979323846f;
+            struct CardinalSpec { const char* label; float az; uint32_t col; };
+            const CardinalSpec cardinals[4] = {
+                {"N", 0.0f,        apply_ui_opacity(im_col32(252, 92, 74, 255), opacity)},
+                {"E", kPi * 0.5f,  apply_ui_opacity(im_col32(236, 226, 200, 245), opacity)},
+                {"S", kPi,         apply_ui_opacity(im_col32(236, 226, 200, 245), opacity)},
+                {"W", -kPi * 0.5f, apply_ui_opacity(im_col32(236, 226, 200, 245), opacity)},
+            };
+            const float r_lbl = r + 7.2f;
+            const float fsz = std::max(11.0f, ctx->font_sz * 0.85f);
+            for (const auto& c : cardinals) {
+                const float a = c.az - map_rot;
+                const float lx = cx + std::sin(a) * r_lbl;
+                const float ly = cy - std::cos(a) * r_lbl;
+                float tw = fsz * 0.56f;
+                float th = fsz;
+                if (g_ui.measure_text) {
+                    const ImVec2 m = unpack_vec2(g_ui.measure_text(4, c.label, 24.0f));
+                    if (std::isfinite(m.x) && m.x > 1.0f) tw = m.x;
+                    if (std::isfinite(m.y) && m.y > 1.0f) th = m.y;
+                }
+                g_ui.draw_text(4, pack_vec2({lx - tw * 0.5f, ly - th * 0.52f}), c.label, 24.0f, c.col);
+            }
+        }
+        if (opts.rotate_with_heading) {
+            draw_stepped_line(dl, cx, cy - r - 14.5f, cx, cy - r - 10.5f,
+                              apply_ui_opacity(im_col32(252, 212, 96, 255), opacity), 2.4f);
+        }
+    } else if (opts.show_north) {
         const float nx = cx - sin_r * (r - 2.0f);
         const float ny = cy - cos_r * (r - 2.0f);
         const ImVec2 np0{nx - 9.0f, ny - 9.0f}, np1{nx + 9.0f, ny + 9.0f};
@@ -3540,17 +3654,43 @@ bool lua_ui_map_circle(void* user, const char* id_key, const UiMapCircleOpts& op
         }
     }
 
-    const float total_size = diam + pad * 2.0f;
+    if (!opts.top_label.empty()) {
+        const float fsz = std::max(12.0f, ctx->font_sz * 0.92f);
+        float tw = static_cast<float>(opts.top_label.size()) * fsz * 0.54f;
+        float th = fsz;
+        if (g_ui.measure_text) {
+            const ImVec2 m = unpack_vec2(g_ui.measure_text(4, opts.top_label.c_str(), r * 1.45f));
+            if (std::isfinite(m.x) && m.x > 1.0f) tw = m.x;
+            if (std::isfinite(m.y) && m.y > 1.0f) th = m.y;
+        }
+        const float pill_w = std::clamp(tw + 18.0f, 54.0f, std::max(60.0f, r * 1.45f));
+        const float pill_h = 19.0f;
+        const float px0 = cx - pill_w * 0.5f;
+        const float py0 = pos.y + 1.0f;
+        const ImVec2 pb0{px0, py0}, pb1{px0 + pill_w, py0 + pill_h};
+        const ImVec2 pi0{px0 + 1.2f, py0 + 1.2f}, pi1{px0 + pill_w - 1.2f, py0 + pill_h - 1.2f};
+        g_ui.add_rect_filled(dl, &pb0, &pb1, border_col, pill_h * 0.5f, 0);
+        g_ui.add_rect_filled(dl, &pi0, &pi1, apply_ui_opacity(im_col32(18, 22, 29, 244), opacity),
+                             (pill_h - 2.4f) * 0.5f, 0);
+        if (g_ui.draw_text) {
+            g_ui.draw_text(4, pack_vec2({cx - tw * 0.5f, py0 + (pill_h - th) * 0.48f}),
+                           opts.top_label.c_str(), pill_w - 8.0f,
+                           apply_ui_opacity(im_col32(246, 236, 208, 255), opacity));
+        }
+    }
+
+    const float total_w = (r + bezel) * 2.0f;
+    const float total_h = top_extra + (r + bezel) * 2.0f + 2.0f;
     const bool hovered = !ctx->is_hud &&
-        std::hypot(ctx->mouse_x - cx, ctx->mouse_y - cy) <= r + 3.0f;
+        std::hypot(ctx->mouse_x - cx, ctx->mouse_y - cy) <= r + bezel;
     if (hovered) {
         if (rel_x_out) *rel_x_out = ctx->mouse_x - (cx - r);
         if (rel_y_out) *rel_y_out = ctx->mouse_y - (cy - r);
         if (hovered_out) *hovered_out = true;
     }
-    const ImVec2 step{total_size, total_size + 2.0f};
+    const ImVec2 step{total_w, total_h};
     g_ui.dummy(&step);
-    ctx->set_last_item(pos.x, pos.y, pos.x + total_size, pos.y + total_size);
+    ctx->set_last_item(pos.x, pos.y, pos.x + total_w, pos.y + total_h);
     return hovered && ctx->mouse_clicked;
 }
 
