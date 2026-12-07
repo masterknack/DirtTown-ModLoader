@@ -147,10 +147,13 @@ struct FullWorldBuildProfile {
     uintptr_t reason_solid_rva;
     std::array<std::pair<uintptr_t, uintptr_t>, 6> teleport_calls;
     std::array<std::pair<uintptr_t, uintptr_t>, 3> fly_calls;
+    uintptr_t can_enter_machine_rva;
+    uintptr_t enter_machine_rva;
+    uintptr_t exit_to_walker_rva;
     uintptr_t enter_seat_rva;
     uintptr_t exit_seat_rva;
     uint32_t machine_meta_begin_off;
-    std::array<std::pair<uintptr_t, uintptr_t>, 4> seat_calls;
+    std::array<std::pair<uintptr_t, uintptr_t>, 5> seat_calls;
 };
 
 // The full builds store the player's selected range outside the drive config.
@@ -278,10 +281,13 @@ constexpr FullWorldBuildProfile kFullWorld27140130{
         {0x00C747AC, 0x00E81E90},
     }},
     .fly_calls = {{{0, 0}, {0, 0}, {0, 0}}},
+    .can_enter_machine_rva = 0,
+    .enter_machine_rva = 0,
+    .exit_to_walker_rva = 0,
     .enter_seat_rva = 0,
     .exit_seat_rva = 0,
     .machine_meta_begin_off = 0,
-    .seat_calls = {{{0, 0}, {0, 0}, {0, 0}, {0, 0}}},
+    .seat_calls = {{{0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}}},
 };
 
 constexpr FullWorldBuildProfile kFullWorld27184849{
@@ -412,14 +418,18 @@ constexpr FullWorldBuildProfile kFullWorld27184849{
         {0x00CBDB73, 0x002FFFA0},
         {0x00CBE28C, 0x002FFFA0},
     }},
+    .can_enter_machine_rva = 0x00CDBFE0,
+    .enter_machine_rva = 0x00D20140,
+    .exit_to_walker_rva = 0x00D20880,
     .enter_seat_rva = 0x00D21980,
     .exit_seat_rva = 0x00CBD8F0,
     .machine_meta_begin_off = 0x14EF8,
     .seat_calls = {{
+        {0x0079F997, 0x00CDBFE0},
+        {0x011F4B17, 0x00D20140},
+        {0x00D21D9B, 0x00D20880},
         {0x00EE4EF9, 0x00D21980},
-        {0x011F4B3B, 0x00D21980},
         {0x00EE5798, 0x00CBD8F0},
-        {0x01029C59, 0x00CBD8F0},
     }},
 };
 
@@ -841,6 +851,9 @@ std::atomic<bool> g_player_teleport_active{false};
 std::atomic<bool> g_player_fly_active{false};
 std::atomic<bool> g_vehicle_seat_active{false};
 
+using FullCanEnterMachineFn = bool(__fastcall*)(const void* sim, size_t slot);
+using FullEnterMachineFn = void(__fastcall*)(void* sim, size_t slot);
+using FullExitToWalkerFn = void(__fastcall*)(void* sim);
 using FullEnterSeatFn = void(__fastcall*)(void* sim, size_t slot, int32_t seat_index);
 using FullExitSeatFn = void(__fastcall*)(void* sim, uint8_t force_snap);
 using MachineSeatCountFn = int32_t(__fastcall*)(const void* machine);
@@ -2364,6 +2377,12 @@ bool install_world_camera_hooks() {
                         log_line("INFO", "player_fly active (full build, verified 3D walker relocation and Jolt body toggle)");
                     }
                     const bool seat_verified =
+                        profile.can_enter_machine_rva != 0 &&
+                        profile.can_enter_machine_rva < image_size &&
+                        profile.enter_machine_rva != 0 &&
+                        profile.enter_machine_rva < image_size &&
+                        profile.exit_to_walker_rva != 0 &&
+                        profile.exit_to_walker_rva < image_size &&
                         profile.enter_seat_rva != 0 &&
                         profile.enter_seat_rva < image_size &&
                         profile.exit_seat_rva != 0 &&
@@ -3031,18 +3050,19 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                             if (vs.name == "walker" || vtable_addr == g_layout.module_base + full_snap_profile.walker_vtable_rva) {
                                 vs.seat_count = 0;
                             } else {
-                                uint64_t meta_flag = 0;
-                                if (meta_array && meta_array[i] &&
-                                    try_read_sim_field(static_cast<const uint8_t*>(meta_array[i]), 0x1F0, meta_flag) &&
-                                    meta_flag != 0) {
-                                    vs.seat_count = 0;
-                                } else if (memory_readable(reinterpret_cast<const void*>(vtable_addr), 0x140 + sizeof(uintptr_t))) {
+                                const bool can_drive = vs.active ||
+                                    reinterpret_cast<FullCanEnterMachineFn>(
+                                        g_layout.module_base + full_snap_profile.can_enter_machine_rva)(sim, i);
+                                int32_t passenger_seats = 0;
+                                if (memory_readable(reinterpret_cast<const void*>(vtable_addr), 0x140 + sizeof(uintptr_t))) {
                                     const uintptr_t seat_fn_addr = vtable[0x140 / sizeof(uintptr_t)];
                                     if (is_module_ptr(seat_fn_addr)) {
-                                        const int32_t cnt = reinterpret_cast<MachineSeatCountFn>(seat_fn_addr)(m_ptr);
-                                        vs.seat_count = std::clamp(cnt, 0, 16);
+                                        passenger_seats = std::clamp(
+                                            reinterpret_cast<MachineSeatCountFn>(seat_fn_addr)(m_ptr), 0, 15);
                                     }
                                 }
+                                vs.seat_count = can_drive ? (1 + passenger_seats) : passenger_seats;
+                                (void)meta_array;
                             }
                         }
                         vs.pos_x = pos_buf[0];
@@ -3678,7 +3698,23 @@ const char* execute_seat_command_on_sim(void* sim, const PendingSeatCommand& cmd
         }
     }
     if (cmd.kind == PendingSeatCommand::Kind::Exit) {
-        reinterpret_cast<FullExitSeatFn>(g_layout.module_base + profile.exit_seat_rva)(sim, 0);
+        int32_t active_idx = -1;
+        int32_t player_mode = 0;
+        bool driving_machine = false;
+        if (try_read_sim_field(bytes, g_layout.player_mode_off, player_mode) && player_mode == 2 &&
+            try_read_sim_field(bytes, g_layout.active_machine_idx_off, active_idx) && active_idx >= 0) {
+            const void* act_m = full_machine_at(sim, static_cast<size_t>(active_idx));
+            uintptr_t act_vt = 0;
+            if (act_m && try_read_sim_field(static_cast<const uint8_t*>(act_m), 0, act_vt) &&
+                act_vt != g_layout.module_base + profile.walker_vtable_rva) {
+                driving_machine = true;
+            }
+        }
+        if (driving_machine) {
+            reinterpret_cast<FullExitToWalkerFn>(g_layout.module_base + profile.exit_to_walker_rva)(sim);
+        } else {
+            reinterpret_cast<FullExitSeatFn>(g_layout.module_base + profile.exit_seat_rva)(sim, 0);
+        }
         return nullptr;
     }
     if (cmd.kind != PendingSeatCommand::Kind::Enter || cmd.vehicle_id == 0) {
@@ -3722,8 +3758,13 @@ const char* execute_seat_command_on_sim(void* sim, const PendingSeatCommand& cmd
     }
     if (target_slot >= count) return "vehicle_not_found";
 
-    reinterpret_cast<FullEnterSeatFn>(g_layout.module_base + profile.enter_seat_rva)(
-        sim, target_slot, std::clamp(cmd.seat_index, 0, 15));
+    if (cmd.seat_index <= 0) {
+        reinterpret_cast<FullEnterMachineFn>(g_layout.module_base + profile.enter_machine_rva)(
+            sim, target_slot);
+    } else {
+        reinterpret_cast<FullEnterSeatFn>(g_layout.module_base + profile.enter_seat_rva)(
+            sim, target_slot, std::clamp(cmd.seat_index - 1, 0, 15));
+    }
     return nullptr;
 }
 

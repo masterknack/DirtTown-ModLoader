@@ -17,6 +17,8 @@ local next_hotkey_id = nil
 local prev_hotkey_id = nil
 local last_vehicle_id = nil
 local last_switch_time = -10.0
+local pending_id = nil
+local pending_until = -10.0
 
 local banner_until = -10.0
 local banner_title = ""
@@ -112,9 +114,9 @@ local function cycle_vehicle(step)
         return
     end
 
-    -- Debounce prevents a quick Shift release right after Shift+Tab from triggering Tab right away.
+    -- Short debounce allows rapid Tab/Tab/Tab cycling while blocking Shift-release bounce after Shift+Tab.
     local now = dt.time.now()
-    if (now - last_switch_time) < 0.18 then
+    if (now - last_switch_time) < 0.07 then
         return
     end
 
@@ -127,18 +129,20 @@ local function cycle_vehicle(step)
         return
     end
 
-    local cur_idx = nil
-    if active_v then
+    local cur_id = nil
+    if pending_id ~= nil and now < pending_until then
+        cur_id = pending_id
+    elseif active_v then
+        cur_id = active_v.id
         last_vehicle_id = active_v.id
-        for i, v in ipairs(list) do
-            if v.id == active_v.id then
-                cur_idx = i
-                break
-            end
-        end
     elseif last_vehicle_id ~= nil then
+        cur_id = last_vehicle_id
+    end
+
+    local cur_idx = nil
+    if cur_id ~= nil then
         for i, v in ipairs(list) do
-            if v.id == last_vehicle_id then
+            if v.id == cur_id then
                 cur_idx = i
                 break
             end
@@ -151,6 +155,8 @@ local function cycle_vehicle(step)
             local ok, reason = dt.vehicle.exit()
             last_switch_time = now
             if ok then
+                pending_id = nil
+                pending_until = -10.0
                 show_toast("On Foot", string.format("Stepped out  (%d vehicles)", count))
             elseif reason then
                 show_toast("Quick Switch Failed", tostring(reason))
@@ -187,6 +193,8 @@ local function cycle_vehicle(step)
     last_switch_time = now
     if ok then
         last_vehicle_id = target.id
+        pending_id = target.id
+        pending_until = now + 0.25
         local dist_str = ""
         if origin_pos and target.pos then
             local m = math.floor(dist_2d(origin_pos.x, origin_pos.z, target.pos.x, target.pos.z) + 0.5)
@@ -280,10 +288,14 @@ rebind_hotkeys()
 
 dt.events.on("map_loaded", function()
     last_vehicle_id = nil
+    pending_id = nil
+    pending_until = -10.0
     banner_until = -10.0
 end)
 
 dt.events.on("map_unloaded", function()
     last_vehicle_id = nil
+    pending_id = nil
+    pending_until = -10.0
     banner_until = -10.0
 end)
