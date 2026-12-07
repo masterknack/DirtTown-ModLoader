@@ -5,8 +5,8 @@ if not dt.has("in_game_ui") or not dt.has("vehicle_api") or not dt.has("frame_ev
 end
 
 local PANEL_ID = "vehicle_dashboard_hud"
-local PANEL_W = 432
-local PANEL_H = 168
+local BASE_W = 432
+local BASE_H = 168
 local STORAGE_KEY = "vehicle_stats_v1"
 
 local cfg = {
@@ -14,6 +14,7 @@ local cfg = {
     hide_native_vehicle = false,
     units = "Metric (km/h, km, L)",
     position = "Bottom Right",
+    scale = 1.0,
     offset_x = 0,
     offset_y = 0,
     opacity = 0.95,
@@ -111,12 +112,21 @@ local function col_a(r, g, b, a)
     return { r, g, b, math.max(0.0, math.min(1.0, a * cfg.opacity)) }
 end
 
+local function get_scale()
+    return math.max(0.65, math.min(2.00, tonumber(cfg.scale) or 1.0))
+end
+
+local function panel_dims()
+    local sc = get_scale()
+    return math.floor(BASE_W * sc + 0.5), math.floor(BASE_H * sc + 0.5), sc
+end
+
 local function dial_pt(cx, cy, radius, deg)
     local rad = deg * DEG2RAD
     return cx + math.sin(rad) * radius, cy - math.cos(rad) * radius
 end
 
-local function add_needle(cmds, cx, cy, len, tail_len, half_w, deg, fill_col, cap_r, boss_col, cap_col)
+local function add_needle(cmds, cx, cy, len, tail_len, half_w, deg, fill_col, cap_r, boss_col, cap_col, sc)
     local rad = deg * DEG2RAD
     local sx, sy = math.sin(rad), -math.cos(rad)
     local px, py = -sy, sx
@@ -125,7 +135,7 @@ local function add_needle(cmds, cx, cy, len, tail_len, half_w, deg, fill_col, ca
     local lx, ly = base_cx + px * half_w, base_cy + py * half_w
     local rx, ry = base_cx - px * half_w, base_cy - py * half_w
     cmds[#cmds + 1] = { "tri", tip_x, tip_y, lx, ly, rx, ry, fill_col }
-    cmds[#cmds + 1] = { "circle", cx, cy, cap_r + 1.8, boss_col }
+    cmds[#cmds + 1] = { "circle", cx, cy, cap_r + 1.8 * (sc or 1.0), boss_col }
     cmds[#cmds + 1] = { "circle", cx, cy, cap_r, cap_col }
 end
 
@@ -174,6 +184,9 @@ local function render_dashboard(ui)
     local dim_col = col_a(0.66, 0.72, 0.80, 0.88)
     local cap_dark = col_a(0.11, 0.13, 0.17, 1.0)
 
+    local pw, ph, sc = panel_dims()
+    local function S(val) return val * sc end
+
     local cmds = {
         { "clear" },
     }
@@ -184,14 +197,18 @@ local function render_dashboard(ui)
         if v.range and v.range_count and v.range_count > 0 then
             title = string.format("%s  [R%d/%d]", title, v.range, v.range_count)
         end
-        cmds[#cmds + 1] = { "rect", 126, 2, 180, 18, col_a(0.06, 0.08, 0.11, 0.90), 9 }
-        cmds[#cmds + 1] = { "border", 126, 2, 180, 18, col_a(0.92, 0.82, 0.58, 0.80), 1.2 }
-        cmds[#cmds + 1] = { "text", 216, 11, title, bezel_gold, "center" }
+        local badge_w = math.max(150, S(180))
+        local badge_h = math.max(18, S(18))
+        local badge_x = pw * 0.5 - badge_w * 0.5
+        local badge_y = S(2)
+        cmds[#cmds + 1] = { "rect", badge_x, badge_y, badge_w, badge_h, col_a(0.06, 0.08, 0.11, 0.90), math.min(18, S(9)) }
+        cmds[#cmds + 1] = { "border", badge_x, badge_y, badge_w, badge_h, col_a(0.92, 0.82, 0.58, 0.80), math.max(1.0, S(1.2)) }
+        cmds[#cmds + 1] = { "text", pw * 0.5, badge_y + badge_h * 0.5, title, bezel_gold, "center" }
     end
 
     -- 1) LEFT DIAL: TACHOMETER (RPM x1000)
     do
-        local cx, cy, r = 74, 96, 54
+        local cx, cy, r = S(74), S(96), S(54)
         local rpm_max_scale, rpm_divs = choose_rpm_scale(v)
         local rpm_ratio = math.max(0.0, math.min(1.0, disp_rpm / rpm_max_scale))
         local red_start_frac = (v.rpm_max and v.rpm_max > 500)
@@ -200,24 +217,24 @@ local function render_dashboard(ui)
         local red_deg = START_DEG + SWEEP_DEG * red_start_frac
         local rpm_deg = START_DEG + SWEEP_DEG * rpm_ratio
 
-        cmds[#cmds + 1] = { "circle", cx, cy + 2, r + 3.5, shadow_col }
-        cmds[#cmds + 1] = { "circle", cx, cy, r - 0.5, dial_bg }
-        cmds[#cmds + 1] = { "arc", cx, cy, r - 11.5, r - 5.5, START_DEG, END_DEG, track_col }
-        cmds[#cmds + 1] = { "arc", cx, cy, r - 11.5, r - 5.5, red_deg, END_DEG, col_a(0.86, 0.24, 0.20, 0.88) }
+        cmds[#cmds + 1] = { "circle", cx, cy + S(2), r + S(3.5), shadow_col }
+        cmds[#cmds + 1] = { "circle", cx, cy, r - S(0.5), dial_bg }
+        cmds[#cmds + 1] = { "arc", cx, cy, r - S(11.5), r - S(5.5), START_DEG, END_DEG, track_col }
+        cmds[#cmds + 1] = { "arc", cx, cy, r - S(11.5), r - S(5.5), red_deg, END_DEG, col_a(0.86, 0.24, 0.20, 0.88) }
         if rpm_deg > START_DEG + 1.0 then
             local arc_col = (rpm_ratio >= red_start_frac)
                 and col_a(0.98, 0.34, 0.24, 0.96)
                 or col_a(0.32, 0.78, 0.96, 0.94)
-            cmds[#cmds + 1] = { "arc", cx, cy, r - 11.5, r - 5.5, START_DEG, rpm_deg, arc_col }
+            cmds[#cmds + 1] = { "arc", cx, cy, r - S(11.5), r - S(5.5), START_DEG, rpm_deg, arc_col }
         end
 
         for i = 0, rpm_divs do
             local deg = START_DEG + SWEEP_DEG * (i / rpm_divs)
-            local x0, y0 = dial_pt(cx, cy, r - 12.5, deg)
-            local x1, y1 = dial_pt(cx, cy, r - 4.5, deg)
+            local x0, y0 = dial_pt(cx, cy, r - S(12.5), deg)
+            local x1, y1 = dial_pt(cx, cy, r - S(4.5), deg)
             local tc = ((i / rpm_divs) >= red_start_frac) and col_a(0.98, 0.36, 0.30, 0.96) or tick_major
-            cmds[#cmds + 1] = { "line", x0, y0, x1, y1, tc, 1.8 }
-            local lx, ly = dial_pt(cx, cy, r - 21.5, deg)
+            cmds[#cmds + 1] = { "line", x0, y0, x1, y1, tc, math.max(1.2, S(1.8)) }
+            local lx, ly = dial_pt(cx, cy, r - S(21.5), deg)
             local num = (rpm_max_scale / 1000.0) * (i / rpm_divs)
             local lbl = (math.abs(num - math.floor(num + 0.5)) < 0.05)
                 and tostring(math.floor(num + 0.5))
@@ -225,23 +242,23 @@ local function render_dashboard(ui)
             cmds[#cmds + 1] = { "text", lx, ly, lbl, label_col, "center" }
             if i < rpm_divs then
                 local mid_deg = deg + (SWEEP_DEG / rpm_divs) * 0.5
-                local mx0, my0 = dial_pt(cx, cy, r - 9.5, mid_deg)
-                local mx1, my1 = dial_pt(cx, cy, r - 5.5, mid_deg)
-                cmds[#cmds + 1] = { "line", mx0, my0, mx1, my1, tick_minor, 1.2 }
+                local mx0, my0 = dial_pt(cx, cy, r - S(9.5), mid_deg)
+                local mx1, my1 = dial_pt(cx, cy, r - S(5.5), mid_deg)
+                cmds[#cmds + 1] = { "line", mx0, my0, mx1, my1, tick_minor, math.max(1.0, S(1.2)) }
             end
         end
 
-        cmds[#cmds + 1] = { "ring", cx, cy, r - 2.0, r + 1.5, bezel_dark }
-        cmds[#cmds + 1] = { "ring", cx, cy, r - 0.5, r + 1.6, bezel_gold }
-        cmds[#cmds + 1] = { "text", cx, cy - 15, "RPM", dim_col, "center" }
-        cmds[#cmds + 1] = { "text", cx, cy + 31, string.format("%d", math.floor(disp_rpm + 0.5)), label_col, "center" }
-        add_needle(cmds, cx, cy, r - 14.0, 9.0, 2.8, rpm_deg,
-                   col_a(0.98, 0.42, 0.20, 0.98), 4.5, bezel_gold, cap_dark)
+        cmds[#cmds + 1] = { "ring", cx, cy, r - S(2.0), r + S(1.5), bezel_dark }
+        cmds[#cmds + 1] = { "ring", cx, cy, r - S(0.5), r + S(1.6), bezel_gold }
+        cmds[#cmds + 1] = { "text", cx, cy - S(15), "RPM", dim_col, "center" }
+        cmds[#cmds + 1] = { "text", cx, cy + S(31), string.format("%d", math.floor(disp_rpm + 0.5)), label_col, "center" }
+        add_needle(cmds, cx, cy, r - S(14.0), S(9.0), S(2.8), rpm_deg,
+                   col_a(0.98, 0.42, 0.20, 0.98), S(4.5), bezel_gold, cap_dark, sc)
     end
 
     -- 2) CENTER DIAL: SPEEDOMETER + ODOMETER / ENGINE HOURS LCD
     do
-        local cx, cy, r = 216, 92, 68
+        local cx, cy, r = S(216), S(92), S(68)
         local spd_scale = choose_speed_scale(v, is_imperial)
         local spd_val = disp_speed * (is_imperial and 2.236936 or 3.6)
         local spd_ratio = math.max(0.0, math.min(1.0, spd_val / spd_scale))
@@ -249,91 +266,95 @@ local function render_dashboard(ui)
         local major_step = (spd_scale >= 120) and 20 or 10
         local major_cnt = math.floor(spd_scale / major_step)
 
-        cmds[#cmds + 1] = { "circle", cx, cy + 2, r + 4.0, shadow_col }
-        cmds[#cmds + 1] = { "circle", cx, cy, r - 0.5, dial_bg }
-        cmds[#cmds + 1] = { "arc", cx, cy, r - 13.0, r - 6.0, START_DEG, END_DEG, track_col }
+        cmds[#cmds + 1] = { "circle", cx, cy + S(2), r + S(4.0), shadow_col }
+        cmds[#cmds + 1] = { "circle", cx, cy, r - S(0.5), dial_bg }
+        cmds[#cmds + 1] = { "arc", cx, cy, r - S(13.0), r - S(6.0), START_DEG, END_DEG, track_col }
         if spd_deg > START_DEG + 1.0 then
-            cmds[#cmds + 1] = { "arc", cx, cy, r - 13.0, r - 6.0, START_DEG, spd_deg, col_a(0.94, 0.78, 0.34, 0.95) }
+            cmds[#cmds + 1] = { "arc", cx, cy, r - S(13.0), r - S(6.0), START_DEG, spd_deg, col_a(0.94, 0.78, 0.34, 0.95) }
         end
 
         for i = 0, major_cnt do
             local deg = START_DEG + SWEEP_DEG * (i / major_cnt)
-            local x0, y0 = dial_pt(cx, cy, r - 14.5, deg)
-            local x1, y1 = dial_pt(cx, cy, r - 5.0, deg)
-            cmds[#cmds + 1] = { "line", x0, y0, x1, y1, tick_major, 2.0 }
-            local lx, ly = dial_pt(cx, cy, r - 24.0, deg)
+            local x0, y0 = dial_pt(cx, cy, r - S(14.5), deg)
+            local x1, y1 = dial_pt(cx, cy, r - S(5.0), deg)
+            cmds[#cmds + 1] = { "line", x0, y0, x1, y1, tick_major, math.max(1.3, S(2.0)) }
+            local lx, ly = dial_pt(cx, cy, r - S(24.0), deg)
             cmds[#cmds + 1] = { "text", lx, ly, tostring(i * major_step), label_col, "center" }
             if i < major_cnt then
                 local mid_deg = deg + (SWEEP_DEG / major_cnt) * 0.5
-                local mx0, my0 = dial_pt(cx, cy, r - 10.5, mid_deg)
-                local mx1, my1 = dial_pt(cx, cy, r - 6.0, mid_deg)
-                cmds[#cmds + 1] = { "line", mx0, my0, mx1, my1, tick_minor, 1.3 }
+                local mx0, my0 = dial_pt(cx, cy, r - S(10.5), mid_deg)
+                local mx1, my1 = dial_pt(cx, cy, r - S(6.0), mid_deg)
+                cmds[#cmds + 1] = { "line", mx0, my0, mx1, my1, tick_minor, math.max(1.0, S(1.3)) }
             end
         end
 
-        cmds[#cmds + 1] = { "ring", cx, cy, r - 3.0, r + 1.8, bezel_dark }
-        cmds[#cmds + 1] = { "ring", cx, cy, r - 0.6, r + 2.0, bezel_gold }
+        cmds[#cmds + 1] = { "ring", cx, cy, r - S(3.0), r + S(1.8), bezel_dark }
+        cmds[#cmds + 1] = { "ring", cx, cy, r - S(0.6), r + S(2.0), bezel_gold }
 
         -- Digital trip LCD card anchored in lower dial arc
-        local bx, by, bw, bh = cx - 44, cy + 19, 88, 36
-        cmds[#cmds + 1] = { "rect", bx, by, bw, bh, col_a(0.03, 0.06, 0.08, 0.94), 4 }
-        cmds[#cmds + 1] = { "border", bx, by, bw, bh, col_a(0.45, 0.55, 0.66, 0.55), 1.0 }
+        local bw = math.max(82, S(88))
+        local bh = math.max(36, S(36))
+        local bx, by = cx - bw * 0.5, cy + S(19)
+        cmds[#cmds + 1] = { "rect", bx, by, bw, bh, col_a(0.03, 0.06, 0.08, 0.94), math.min(8, S(4)) }
+        cmds[#cmds + 1] = { "border", bx, by, bw, bh, col_a(0.45, 0.55, 0.66, 0.55), math.max(1.0, S(1.0)) }
         local unit_str = is_imperial and "mph" or "km/h"
         local odo_val = st.odo_km * (is_imperial and 0.621371 or 1.0)
         local odo_u = is_imperial and "mi" or "km"
-        cmds[#cmds + 1] = { "text", cx, by + 8, string.format("%d %s", math.floor(spd_val + 0.5), unit_str), bezel_gold, "center" }
-        cmds[#cmds + 1] = { "text", cx, by + 20, string.format("%.1f %s", odo_val, odo_u), col_a(0.68, 0.90, 0.78, 0.95), "center" }
-        cmds[#cmds + 1] = { "text", cx, by + 30, string.format("%.1f mth", st.engine_hours), dim_col, "center" }
+        cmds[#cmds + 1] = { "text", cx, by + math.max(7, S(8)), string.format("%d %s", math.floor(spd_val + 0.5), unit_str), bezel_gold, "center" }
+        cmds[#cmds + 1] = { "text", cx, by + bh * 0.54, string.format("%.1f %s", odo_val, odo_u), col_a(0.68, 0.90, 0.78, 0.95), "center" }
+        cmds[#cmds + 1] = { "text", cx, by + bh - math.max(6, S(6)), string.format("%.1f mth", st.engine_hours), dim_col, "center" }
 
-        add_needle(cmds, cx, cy, r - 16.0, 10.0, 3.2, spd_deg,
-                   col_a(0.98, 0.28, 0.24, 0.98), 5.5, bezel_gold, cap_dark)
+        add_needle(cmds, cx, cy, r - S(16.0), S(10.0), S(3.2), spd_deg,
+                   col_a(0.98, 0.28, 0.24, 0.98), S(5.5), bezel_gold, cap_dark, sc)
     end
 
     -- 3) RIGHT DIAL: CIRCULAR FUEL GAUGE
     do
-        local cx, cy, r = 358, 96, 54
+        local cx, cy, r = S(358), S(96), S(54)
         local fuel_pct = (cfg.fuel_mode == "Display Only (100%)") and 100.0 or disp_fuel
         local fuel_frac = math.max(0.0, math.min(1.0, fuel_pct / 100.0))
         local res_deg = START_DEG + SWEEP_DEG * 0.15
         local fuel_deg = START_DEG + SWEEP_DEG * fuel_frac
         local low_fuel = (cfg.fuel_mode ~= "Display Only (100%)") and (fuel_pct <= 15.0)
 
-        cmds[#cmds + 1] = { "circle", cx, cy + 2, r + 3.5, shadow_col }
-        cmds[#cmds + 1] = { "circle", cx, cy, r - 0.5, dial_bg }
-        cmds[#cmds + 1] = { "arc", cx, cy, r - 11.5, r - 5.5, START_DEG, END_DEG, track_col }
-        cmds[#cmds + 1] = { "arc", cx, cy, r - 11.5, r - 5.5, START_DEG, res_deg, col_a(0.88, 0.24, 0.20, 0.90) }
+        cmds[#cmds + 1] = { "circle", cx, cy + S(2), r + S(3.5), shadow_col }
+        cmds[#cmds + 1] = { "circle", cx, cy, r - S(0.5), dial_bg }
+        cmds[#cmds + 1] = { "arc", cx, cy, r - S(11.5), r - S(5.5), START_DEG, END_DEG, track_col }
+        cmds[#cmds + 1] = { "arc", cx, cy, r - S(11.5), r - S(5.5), START_DEG, res_deg, col_a(0.88, 0.24, 0.20, 0.90) }
         if fuel_deg > START_DEG + 1.0 then
             local fcol = low_fuel
                 and col_a(0.98, 0.30, 0.22, 0.96)
                 or col_a(0.32, 0.86, 0.56, 0.92)
-            cmds[#cmds + 1] = { "arc", cx, cy, r - 11.5, r - 5.5, START_DEG, fuel_deg, fcol }
+            cmds[#cmds + 1] = { "arc", cx, cy, r - S(11.5), r - S(5.5), START_DEG, fuel_deg, fcol }
         end
 
         for i = 0, 8 do
             local deg = START_DEG + SWEEP_DEG * (i / 8.0)
             local major = (i % 2 == 0)
-            local x0, y0 = dial_pt(cx, cy, major and (r - 12.5) or (r - 9.5), deg)
-            local x1, y1 = dial_pt(cx, cy, r - 5.0, deg)
+            local x0, y0 = dial_pt(cx, cy, major and (r - S(12.5)) or (r - S(9.5)), deg)
+            local x1, y1 = dial_pt(cx, cy, r - S(5.0), deg)
             local tc = (i <= 1) and col_a(0.98, 0.36, 0.30, 0.96) or (major and tick_major or tick_minor)
-            cmds[#cmds + 1] = { "line", x0, y0, x1, y1, tc, major and 1.8 or 1.2 }
+            cmds[#cmds + 1] = { "line", x0, y0, x1, y1, tc, major and math.max(1.2, S(1.8)) or math.max(1.0, S(1.2)) }
         end
 
-        local ex, ey = dial_pt(cx, cy, r - 21.0, START_DEG)
-        local hx, hy = dial_pt(cx, cy, r - 21.0, START_DEG + SWEEP_DEG * 0.5)
-        local fx, fy = dial_pt(cx, cy, r - 21.0, END_DEG)
+        local ex, ey = dial_pt(cx, cy, r - S(21.0), START_DEG)
+        local hx, hy = dial_pt(cx, cy, r - S(21.0), START_DEG + SWEEP_DEG * 0.5)
+        local fx, fy = dial_pt(cx, cy, r - S(21.0), END_DEG)
         cmds[#cmds + 1] = { "text", ex, ey, "E", col_a(0.98, 0.36, 0.30, 0.98), "center" }
         cmds[#cmds + 1] = { "text", hx, hy, "1/2", label_col, "center" }
         cmds[#cmds + 1] = { "text", fx, fy, "F", col_a(0.45, 0.92, 0.62, 0.98), "center" }
 
-        cmds[#cmds + 1] = { "ring", cx, cy, r - 2.0, r + 1.5, bezel_dark }
-        cmds[#cmds + 1] = { "ring", cx, cy, r - 0.5, r + 1.6, bezel_gold }
+        cmds[#cmds + 1] = { "ring", cx, cy, r - S(2.0), r + S(1.5), bezel_dark }
+        cmds[#cmds + 1] = { "ring", cx, cy, r - S(0.5), r + S(1.6), bezel_gold }
 
         if low_fuel then
             local blink = (math.floor(dt.time.now() * 2.5) % 2 == 0)
-            cmds[#cmds + 1] = { "rect", cx - 30, cy - 22, 60, 14, col_a(0.75, 0.14, 0.12, blink and 0.95 or 0.45), 4 }
-            cmds[#cmds + 1] = { "text", cx, cy - 15, "LOW FUEL", col_a(1.0, 0.96, 0.90, 1.0), "center" }
+            local lfw, lfh = math.max(58, S(60)), math.max(14, S(14))
+            local lfy = cy - S(15)
+            cmds[#cmds + 1] = { "rect", cx - lfw * 0.5, lfy - lfh * 0.5, lfw, lfh, col_a(0.75, 0.14, 0.12, blink and 0.95 or 0.45), math.min(8, S(4)) }
+            cmds[#cmds + 1] = { "text", cx, lfy, "LOW FUEL", col_a(1.0, 0.96, 0.90, 1.0), "center" }
         else
-            cmds[#cmds + 1] = { "text", cx, cy - 15, "FUEL", dim_col, "center" }
+            cmds[#cmds + 1] = { "text", cx, cy - S(15), "FUEL", dim_col, "center" }
         end
 
         local burn_disp = is_imperial and (last_burn_lph * 0.264172) or last_burn_lph
@@ -341,21 +362,22 @@ local function render_dashboard(ui)
         local bottom_lbl = (cfg.fuel_mode == "Display Only (100%)")
             and string.format("%d%%", math.floor(fuel_pct + 0.5))
             or string.format("%d%% %.1f%s", math.floor(fuel_pct + 0.5), burn_disp, burn_u)
-        cmds[#cmds + 1] = { "text", cx, cy + 31, bottom_lbl, label_col, "center" }
-        add_needle(cmds, cx, cy, r - 14.0, 9.0, 2.8, fuel_deg,
-                   col_a(0.98, 0.72, 0.24, 0.98), 4.5, bezel_gold, cap_dark)
+        cmds[#cmds + 1] = { "text", cx, cy + S(31), bottom_lbl, label_col, "center" }
+        add_needle(cmds, cx, cy, r - S(14.0), S(9.0), S(2.8), fuel_deg,
+                   col_a(0.98, 0.72, 0.24, 0.98), S(4.5), bezel_gold, cap_dark, sc)
     end
 
-    ui.canvas("vehicle_dash_cluster", PANEL_W, PANEL_H, cmds)
+    ui.canvas("vehicle_dash_cluster", pw, ph, cmds)
 end
 
 local function register_dashboard_panel()
     local is_custom = (cfg.position == "Custom (Manual X/Y)")
     local spec = ANCHOR_MAP[cfg.position] or ANCHOR_MAP["Bottom Right"]
+    local pw = panel_dims()
     local opts = {
         hud = true,
         frameless = true,
-        width = PANEL_W,
+        width = pw,
         open = (cfg.enabled == true),
         show_in = "gameplay",
     }
@@ -415,6 +437,7 @@ if dt.has("mod_config") then
             default = "Bottom Right",
             section = "Layout",
         },
+        { key = "scale", label = "HUD Scale", type = "float", default = 1.0, min = 0.65, max = 2.00, step = 0.05, section = "Layout" },
         { key = "offset_x", label = "Horizontal Offset / X", type = "int", default = 0, min = -960, max = 1920, step = 8, unit = "px", section = "Layout" },
         { key = "offset_y", label = "Vertical Offset / Y", type = "int", default = 0, min = -540, max = 1080, step = 8, unit = "px", section = "Layout" },
         { key = "opacity", label = "Opacity", type = "float", default = 0.95, min = 0.50, max = 1.00, step = 0.05, section = "Layout" },
@@ -431,7 +454,7 @@ if dt.has("mod_config") then
         { key = "refuel_key", label = "Refuel Hotkey", type = "keybind", default = "Ctrl+R", section = "Fuel" },
     }, function(key, val)
         cfg[key] = val
-        if key == "enabled" or key == "position" or key == "offset_x" or key == "offset_y" then
+        if key == "enabled" or key == "position" or key == "scale" or key == "offset_x" or key == "offset_y" then
             register_dashboard_panel()
         end
         if key == "enabled" or key == "hide_native_vehicle" then

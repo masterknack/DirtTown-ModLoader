@@ -10,4 +10,4 @@ Authentic 3-dial analog instrument cluster HUD for **Dirt Town** rendered via `u
 
 ## Settings
 
-Click the gear icon next to **Vehicle Dashboard** in **MODS** or **ESC -> MODS** to configure units (Metric/Imperial), HUD corner/custom coordinates, opacity, tank capacity, consumption rate, refuel hotkey, or hiding the vanilla `vehicle_hud` card.
+Click the gear icon next to **Vehicle Dashboard** in **MODS** or **ESC -> MODS** to configure units (Metric/Imperial), HUD scale (`0.65x`–`2.00x`), corner/custom coordinates, opacity, tank capacity, consumption rate, refuel hotkey, or hiding the vanilla `vehicle_hud` card.

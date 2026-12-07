@@ -1386,6 +1386,8 @@ struct LuaUiRenderContext {
     bool mouse_clicked = false;
     int scroll_depth = 0;
     float saved_content_w[4]{};
+    float scroll_clip_min_y[4]{};
+    float scroll_clip_max_y[4]{};
     int card_depth = 0;
     int tab_view_depth = 0;
     int col_depth = 0;
@@ -1881,7 +1883,13 @@ bool lua_ui_selectable(void* user, const char* label, bool selected,
     const float row_h = std::max(ctx->font_sz + pad_y * 2.0f, 20.0f);
     const ImVec2 bmin{pos.x, pos.y};
     const ImVec2 bmax{pos.x + w, pos.y + row_h};
-    const bool hovered = !ctx->is_hud &&
+    bool in_scroll_clip = true;
+    if (ctx->scroll_depth > 0) {
+        const float cmin = ctx->scroll_clip_min_y[ctx->scroll_depth - 1];
+        const float cmax = ctx->scroll_clip_max_y[ctx->scroll_depth - 1];
+        in_scroll_clip = ctx->mouse_y >= cmin && ctx->mouse_y <= cmax;
+    }
+    const bool hovered = !ctx->is_hud && in_scroll_clip &&
         ctx->mouse_x >= bmin.x && ctx->mouse_x <= bmax.x &&
         ctx->mouse_y >= bmin.y && ctx->mouse_y <= bmax.y;
     const bool clicked = hovered && ctx->mouse_clicked;
@@ -3838,6 +3846,19 @@ bool lua_ui_begin_scroll(void* user, const char* id, float height) {
     auto* ctx = static_cast<LuaUiRenderContext*>(user);
     if (!g_ui.begin_child || !g_ui.end_child || ctx->scroll_depth >= 4) return false;
     const float h = std::clamp(height, 40.0f, 900.0f);
+    float clip_min = -1.0e6f;
+    float clip_max = 1.0e6f;
+    if (g_ui.get_cursor_screen_pos) {
+        const ImVec2 scroll_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+        clip_min = scroll_pos.y;
+        clip_max = scroll_pos.y + h;
+    }
+    if (ctx->scroll_depth > 0) {
+        clip_min = std::max(clip_min, ctx->scroll_clip_min_y[ctx->scroll_depth - 1]);
+        clip_max = std::min(clip_max, ctx->scroll_clip_max_y[ctx->scroll_depth - 1]);
+    }
+    ctx->scroll_clip_min_y[ctx->scroll_depth] = clip_min;
+    ctx->scroll_clip_max_y[ctx->scroll_depth] = clip_max;
     const ImVec2 sz{ctx->content_w, h};
     const bool visible = g_ui.begin_child(id ? id : "##dtui.scroll", &sz, 0, 0);
     ctx->saved_content_w[ctx->scroll_depth] = ctx->content_w;

@@ -8,7 +8,7 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 - **Analog Canvas Gauge Primitives (`ui.canvas` v2):**
   - Extended `ui.canvas` (up to 512 commands per call) with smooth vector `"circle"`, `"ring"`, `"arc"` (clockwise degrees from 12 o'clock), `"tri"` (tapered needles/pointers), optional `"clear"` transparent/custom backing command, and `"left"`/`"center"`/`"right"` text alignment.
-- **New `Vehicle Dashboard` Mod (`sdk/examples/lua_vehicle_dashboard/`):** Standalone 3-dial analog dashboard cluster featuring a smooth tachometer (RPM ×1000), speedometer with persistent per-vehicle odometer (`km`/`mi`) & engine hours (`mth`), and a circular fuel gauge with simulated burn rate, low-fuel warning, and configurable `Ctrl+R` refueling.
+- **New `Vehicle Dashboard` Mod (`sdk/examples/lua_vehicle_dashboard/`):** Standalone 3-dial analog dashboard cluster featuring a smooth tachometer (RPM ×1000), speedometer with persistent per-vehicle odometer (`km`/`mi`) & engine hours (`mth`), configurable HUD scaling (`0.65x`–`2.00x`), and a circular fuel gauge with simulated burn rate, low-fuel warning, and configurable `Ctrl+R` refueling.
 - **Native Vehicle Seat Switching (`vehicle_seat`):**
   - Added `dt.vehicle.enter(id, seat?, instant?)` and `dt.vehicle.exit()` using native driver entry (`Sim::enter_machine` / `Sim::exit_to_walker` for `seat = 0`) and passenger seats (`seat >= 1`) so players switch straight into full drivable control across **all** drivable machines detected via `Sim::can_enter_machine` (verified on Steam build `27184849`). By default (`instant = true`), `dt.vehicle.enter` also triggers Dirt Town's native camera reset flag (`Sim + 0x345E5`) so the camera snaps instantaneously without flying across the map.
   - Added `seats` and `drivable` fields on `dt.vehicle.list()` / `active()` / `get()` snapshots, and fixed `active` vehicle detection when the local walker is seated in another vehicle slot.
@@ -21,6 +21,8 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ### Fixed
 
+- Fixed `vehicle_hud` native HUD slot missing on Steam build `27184849` by extending `kFullHudSeat27184849AobPattern` to the unique 94-byte prologue of `0x012C6240`, restoring all `11/11` native HUD slots (`dt.hud.list()` / `dt.hud.set_visible("vehicle_hud", ...)`) and fixing **Hide Vanilla Vehicle Card** in **Vehicle Dashboard**.
+- Fixed `ui.selectable` hover/click hit-testing inside `ui.begin_scroll` regions and updated **Trainer** (`sdk/examples/lua_trainer/`) so its **Native Game HUD** slot list refreshes dynamically and reflects live `dt.hud.is_visible(...)` and global `hide_native_hud` state (with instant toggle back to visible).
 - Fixed frame-1 auto-built `site_map` rendering black terrain by converting `theme_buf + 0x0c` (`ImU32`) to normalized float RGB `[r, g, b]` in `theme_buf + 0x00..0x08` before calling the native `site_map` rasterizer, matching the ESC callsite.
 - Replaced solid filled backing discs in `ui.map_circle` with hollow triangle-strip annulus rings so `Transparent` and `Dark Translucent` out-of-bounds edges no longer bleed warm gold inside the minimap circle.
 - Fixed D3D12 `DXGI_ERROR_DEVICE_HUNG` (`0x887A0006`) GPU crash after clicking **Leave site** by invalidating captured map textures inside `minimap_tex_destroy`, `site_map_tex_destroy`, and `SDL_ReleaseGPUTexture` hooks and verifying active map state + live GPU handle slots before `ui.map_circle` submits draw commands.

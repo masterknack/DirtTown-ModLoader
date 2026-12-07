@@ -284,8 +284,11 @@ local function release_hud()
     for slot in pairs(hidden) do
         if dt.hud.set_visible(slot, true) then hidden[slot] = nil end
     end
-    if owns_whole_hud and dt.game.clear_feature(native_hud_feature) then
-        owns_whole_hud = false
+    local whole_hud = dt.has("game_features") and dt.game.feature(native_hud_feature)
+    if dt.has("game_features") and (owns_whole_hud or (whole_hud and whole_hud.enabled == true)) then
+        if dt.game.clear_feature(native_hud_feature) or dt.game.set_feature_enabled(native_hud_feature, false) then
+            owns_whole_hud = false
+        end
     end
     return next(hidden) == nil and not owns_whole_hud
 end
@@ -1906,13 +1909,23 @@ local function draw_hud(ui)
     if not dt.has("storage") then ui.text("Compact HUD preference lasts for this session.", "muted") end
     ui_end_card(ui, ch1)
 
+    slots = dt.has("native_hud_api") and dt.hud.list() or {}
     local ch2 = ui_begin_card(ui, "Native Game HUD", "Hide or restore individual native HUD widgets.", "info")
     local whole_hud = dt.has("game_features") and dt.game.feature(native_hud_feature)
+    local all_hidden = whole_hud and whole_hud.enabled == true
     if whole_hud then
-        if ui.button("Hide all native HUD") then
-            local ok = dt.game.set_feature_enabled(native_hud_feature, true)
-            if ok then owns_whole_hud = true end
-            report(ok and "All native HUD hide requested." or "Native HUD hide unavailable.", ok)
+        if all_hidden then
+            if ui.button("Show all native HUD (Active)") then
+                local ok = dt.game.clear_feature(native_hud_feature) or dt.game.set_feature_enabled(native_hud_feature, false)
+                if ok then owns_whole_hud = false end
+                report(ok and "Native HUD visibility restored." or "Could not restore native HUD.", ok)
+            end
+        else
+            if ui.button("Hide all native HUD") then
+                local ok = dt.game.set_feature_enabled(native_hud_feature, true)
+                if ok then owns_whole_hud = true end
+                report(ok and "All native HUD hide requested." or "Native HUD hide unavailable.", ok)
+            end
         end
     end
     if #slots == 0 and not whole_hud then
@@ -1932,24 +1945,67 @@ local function draw_hud(ui)
         report(ok and "Trainer HUD overrides released." or "Some Trainer HUD overrides could not be released.", ok)
     end
     ui_end_cols(ui, hcols)
+    local can_query_vis = type(dt.hud.is_visible) == "function"
     if type(ui.multi_select) == "function" and #slots > 0 then
         local hud_items = {}
         local hud_map = {}
         for i, slot in ipairs(slots) do
-            hud_items[i] = {key = slot, label = hud_names[slot] or slot, right = hidden[slot] and "Hidden" or "Visible"}
-            hud_map[slot] = hidden[slot] == true
+            local live_visible = can_query_vis and dt.hud.is_visible(slot) or (not hidden[slot])
+            local by_trainer = hidden[slot] == true
+            local by_other = (not live_visible) and (not by_trainer)
+            local is_hidden = all_hidden or by_trainer or by_other
+            local badge = all_hidden and "Hidden (All)" or (by_trainer and "Hidden" or (by_other and "Hidden (Mod)" or "Visible"))
+            hud_items[i] = {key = slot, label = hud_names[slot] or slot, right = badge}
+            hud_map[slot] = is_hidden
         end
-        local changed_slot, any_ch = ui.multi_select("Hidden native HUD elements", hud_items, hud_map, 175)
+        local changed_slot, any_ch = ui.multi_select("Hidden native HUD elements", hud_items, hud_map, 240)
         if any_ch and changed_slot then
-            set_hud_hidden(changed_slot, hud_map[changed_slot] == true)
+            if all_hidden then
+                if dt.game.clear_feature(native_hud_feature) or dt.game.set_feature_enabled(native_hud_feature, false) then
+                    owns_whole_hud = false
+                end
+                for _, s in ipairs(slots) do
+                    if s ~= changed_slot then set_hud_hidden(s, true) end
+                end
+                set_hud_hidden(changed_slot, false)
+                report("Showing " .. (hud_names[changed_slot] or changed_slot) .. " (exited Hide All).", true)
+            elseif can_query_vis and (not dt.hud.is_visible(changed_slot)) and (not hidden[changed_slot]) then
+                report((hud_names[changed_slot] or changed_slot) .. " is hidden by another mod.", false)
+            else
+                set_hud_hidden(changed_slot, hud_map[changed_slot] == true)
+            end
         end
     else
         local scrolled = type(ui.begin_scroll) == "function" and #slots > 5
-        if scrolled then ui.begin_scroll("hud_slots", 180) end
+        if scrolled then ui.begin_scroll("hud_slots", 240) end
         for _, slot in ipairs(slots) do
+            local live_visible = can_query_vis and dt.hud.is_visible(slot) or (not hidden[slot])
+            local by_trainer = hidden[slot] == true
+            local by_other = (not live_visible) and (not by_trainer)
+            local is_hidden = all_hidden or by_trainer or by_other
             local label = hud_names[slot] or slot
-            local hide, changed = ui_toggle(ui, "Hide " .. label, hidden[slot] == true)
-            if changed then set_hud_hidden(slot, hide) end
+            if all_hidden then
+                label = label .. " [All]"
+            elseif by_other then
+                label = label .. " [Mod]"
+            end
+            local hide, changed = ui_toggle(ui, "Hide " .. label, is_hidden)
+            if changed then
+                if all_hidden then
+                    if dt.game.clear_feature(native_hud_feature) or dt.game.set_feature_enabled(native_hud_feature, false) then
+                        owns_whole_hud = false
+                    end
+                    for _, s in ipairs(slots) do
+                        if s ~= slot then set_hud_hidden(s, true) end
+                    end
+                    set_hud_hidden(slot, false)
+                    report("Showing " .. (hud_names[slot] or slot) .. " (exited Hide All).", true)
+                elseif by_other then
+                    report((hud_names[slot] or slot) .. " is hidden by another mod.", false)
+                else
+                    set_hud_hidden(slot, hide)
+                end
+            end
         end
         if scrolled then ui.end_scroll() end
     end
