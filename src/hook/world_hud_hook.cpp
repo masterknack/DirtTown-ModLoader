@@ -163,7 +163,7 @@ constexpr FullWorldBuildProfile kFullWorld27140130{
     .machine_companion_rva = 0x00C7F760,
     .remove_machine_rva = 0x00FD96A0,
 
-    .site_name_off = 0x5A50,
+    .site_name_off = 0x5AB0,
     .weather_snow_off = 0x804,
     .weather_temp_off = 0x80C,
     .weather_rain_off = 0x860,
@@ -277,7 +277,7 @@ constexpr FullWorldBuildProfile kFullWorld27184849{
     .machine_companion_rva = 0x00CC8850,
     .remove_machine_rva = 0x01035550,
 
-    .site_name_off = 0x5A50,
+    .site_name_off = 0x5AB0,
     .weather_snow_off = 0x80C,
     .weather_temp_off = 0x814,
     .weather_rain_off = 0x868,
@@ -2440,10 +2440,14 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
         }
 
         // Resolve active map identity (fail-closed on unverified builds).
+        static bool s_logged_site_read_warn = false;
+        static unsigned int s_unresolved_map_ticks = 0;
         if (g_layout.world_ready && (g_layout.verified_build || g_layout.full_build)) {
             std::string live_name;
             const bool name_ok = try_read_sim_string(bytes, g_layout.site_name_off, live_name);
             if (name_ok && (!live_name.empty() || g_map_bounds.valid)) {
+                s_unresolved_map_ticks = 0;
+                s_logged_site_read_warn = false;
                 std::string resolved_id;
                 std::string resolved_resource;
 
@@ -2482,6 +2486,8 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                         g_map_current = next;
                         g_active_sim_ptr = sim;
                         pending_events.emplace_back(MapLifecycleEvent::Loaded, next);
+                        log_line("INFO", "map_api: active site resolved (id=%s, name=%s)",
+                                 g_map_current.id.c_str(), g_map_current.name.c_str());
                     } else if (g_active_sim_ptr != sim ||
                                g_map_current.id != next.id ||
                                g_map_current.name != next.name) {
@@ -2495,12 +2501,22 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                         pending_events.emplace_back(MapLifecycleEvent::Unloading, prev);
                         pending_events.emplace_back(MapLifecycleEvent::Unloaded, prev);
                         pending_events.emplace_back(MapLifecycleEvent::Loaded, next);
+                        log_line("INFO", "map_api: active site switched (id=%s, name=%s)",
+                                 g_map_current.id.c_str(), g_map_current.name.c_str());
                     } else {
                         g_map_current.bounds = next.bounds;
                         if (g_map_current.resource.empty() && !next.resource.empty()) {
                             g_map_current.resource = next.resource;
                         }
                     }
+                }
+            } else if (!g_map_current.loaded && g_map_bounds.valid && !s_logged_site_read_warn) {
+                ++s_unresolved_map_ticks;
+                if (s_unresolved_map_ticks >= 60) {
+                    s_logged_site_read_warn = true;
+                    log_line("WARN",
+                             "map_api: site name unreadable at Sim+0x%X (name_ok=%d); local gameplay APIs remain gated",
+                             static_cast<unsigned int>(g_layout.site_name_off), name_ok ? 1 : 0);
                 }
             }
         }
