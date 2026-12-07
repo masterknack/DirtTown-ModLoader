@@ -4,13 +4,13 @@ Drop the standalone ZIP or the `lua_trainer` folder into `Dirt Town/mods/`. Star
 
 | Tab | What to try |
 | --- | --- |
-| **Player** | Check map, session mode, telemetry, and read-only session stats. Toggle on-foot **Fly / No Clip** (`player_fly`, adjustable speed `2–120 m/s`, custom keybind capture). Open the interactive **Site radar & terrain map** (`ui.canvas` + `ui.pixel_image` heightmap) to view all vehicles and click anywhere to teleport (with occupied vehicle when seated). Use the scrollable **Vehicle roster** table (`ui.table`) to jump to or bring any vehicle near you. |
-| **Credits** | View current balance, read-only native site economy stats (`starting_balance`, `total_sales`, `recovery_paid`, `net_change`), and a bar chart comparison (`ui.plot_bars`). Set, add, or spend credits cleanly on the next valid tick. |
-| **Weather** | Switch between Dry, Rain, and Snow with a compact segmented bar (`ui.segmented`), fine-tune rain/snow intensity and temperature, and set sun time with presets or slider. |
-| **Vehicle** | Monitor live speed with a real-time sparkline chart (`ui.plot_lines`), tune drive range, live top speed (`50–150%`), torque, RPM limit, gear ratios, tractive force, or power, or reset all at once. Switch to **Model setup** with a scrollable ListBox for 16 models. |
-| **Delivery** | Pick any registered model from a scrollable **Vehicle catalogue** ListBox (`ui.listbox`), deliver to site, spawn 6 m ahead, or drag Spawn X/Z coordinates (`ui.drag_number`). |
-| **Paint** | Search and select from all vehicle parts using `ui.input_text` + scrollable `ui.listbox`, edit RGB via `ui.color_picker`, and apply live or remember to profile (or save Bandvagn colors for restart). |
-| **HUD** | Toggle and customize the compact telemetry HUD (position, speed, compass heading, engine RPM, session stats, Fly status) and check/uncheck hidden native HUD elements in a scrollable **multi-select** ListBox (`ui.multi_select`). |
+| **Player** | Organized in framed cards (`ui.begin_card`) inside a top-level **TabView** (`ui.begin_tab_view`, live `FLY` / `LIVE` / count badges). View 2-column telemetry & session stats. Open the **Dynamic site map & radar** (`dt.ui.create_image` + C++ hillshaded `:blit_heightmap` + `ui.image` vector overlays) and click anywhere on the terrain to teleport (with occupied vehicle when seated). Toggle on-foot **Fly / No Clip** (`player_fly`, speed `2–120 m/s`, custom keybind), label persistent waypoint slots via `ui.combobox` + `ui.text_box`, and jump to or summon any machine from the searchable target ComboBox or **Vehicle roster** (`ui.table`). |
+| **Credits** | View site economy KPIs in 2-column cards (`starting_balance`, `total_sales`, `recovery_paid`, `net_change`), bar chart (`ui.plot_bars`), segmented step picker (`ui.segmented`), and 3-column Set / Add / Spend actions. |
+| **Weather** | Framed Weather & Sun cards with `ui.segmented` (`Dry | Rain | Snow`), rain/snow & temperature sliders, and `ui.presets` for daylight hours. |
+| **Vehicle** | Segmented mode switcher (`Live | Model setup | Delivery`), live speed sparkline (`ui.plot_lines`), live drivetrain tuning (`range`, `top_speed` 50–150%, torque, RPM, gears, rimpull, power, bulk reset), and searchable `ui.combobox` for 16 restart-applied model setups. |
+| **Delivery** | Delivered fleet `ui.combobox` + return controls, searchable `ui.combobox` quick pick & scrollable **Vehicle catalogue** (`ui.listbox`), and 2-column `ui.drag_number` Spawn X/Z coordinates. |
+| **Paint** | Searchable model `ui.combobox`, `ui.text_box` part filter, scrollable `ui.listbox` for all 43 parts, `ui.color_picker`, and 2-column live / profile / Bandvagn-restart actions. |
+| **HUD** | Framed Compact Telemetry HUD card + Native Game HUD card with scrollable `ui.multi_select` ListBox for all 9 native HUD slots. |
 
 Panels and available options depend on game build and session. Closing the Trainer panel keeps the current settings. Disabling the mod and restarting releases its HUD, weather, sun time and vehicle overrides. Credit changes already saved in the game follow normal save behavior.
 

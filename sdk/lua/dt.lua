@@ -321,6 +321,77 @@ function dt_ui_draw.canvas(id, width, height, commands) end
 ---@param scale? number Optional pixel size in screen pixels (auto-fits panel width when omitted)
 function dt_ui_draw.pixel_image(label, width, height, pixels, scale) end
 
+---@class DtUiTextBoxOpts
+---@field max_len? integer Maximum text length (1..2048, default 512)
+---@field height? number Box height in pixels (default 24 single-line, 72 multiline)
+---@field multiline? boolean Enable word-wrapped multiline editing (Enter adds newline, Ctrl+Enter submits)
+---@field read_only? boolean Display-only text box (ignores keyboard input)
+---@field placeholder? string Placeholder text shown when empty and unfocused
+
+---Draw a single-line or multiline text box (`v0.8.12+`).
+---@param label? string
+---@param value string
+---@param options? DtUiTextBoxOpts|integer Options table or integer `max_len`
+---@return string text
+---@return boolean changed
+---@return boolean submitted
+function dt_ui_draw.text_box(label, value, options) end
+
+---Alias for `ui.text_box` (`v0.8.12+`).
+---@param label? string
+---@param value string
+---@param options? DtUiTextBoxOpts|integer
+---@return string text
+---@return boolean changed
+---@return boolean submitted
+function dt_ui_draw.textbox(label, value, options) end
+
+---@class DtUiComboBoxOpts
+---@field max_height? number Maximum expanded dropdown height in pixels (56..360, default 156)
+---@field searchable? boolean Show an inline live filter box at the top of the expanded dropdown
+---@field placeholder? string Placeholder shown when no item is selected
+
+---Draw a dropdown ComboBox (`[ Selected ▼ ]`) with auto-scrolling and optional live search (`v0.8.12+`).
+---@param label? string
+---@param items (string|DtUiListItem)[] 1..256 options
+---@param selected integer 1-based currently selected index
+---@param options? DtUiComboBoxOpts
+---@return integer selected
+---@return boolean changed
+function dt_ui_draw.combobox(label, items, selected, options) end
+
+---@class DtUiTabItem
+---@field label string Tab title
+---@field badge? string Optional short status badge rendered inside the tab pill
+
+---Begin a framed TabView container with a connected tab strip and optional per-tab badges (`v0.8.12+`).
+---Always pair with `ui.end_tab_view()` (auto-unwound on Lua error).
+---@param id string Unique tab view identifier
+---@param tabs (string|DtUiTabItem)[] 1..24 tabs
+---@param active_index integer 1-based active tab index
+---@return integer active_index
+---@return boolean changed
+function dt_ui_draw.begin_tab_view(id, tabs, active_index) end
+
+---Close a TabView container opened with `ui.begin_tab_view` (`v0.8.12+`).
+function dt_ui_draw.end_tab_view() end
+
+---@class DtUiImageOpts
+---@field label? string Optional caption rendered above the image
+---@field width? number Display width in screen pixels (auto-fits panel width when omitted)
+---@field height? number Display height in screen pixels (preserves aspect ratio when omitted)
+---@field overlays? DtUiCanvasCmd[] Optional vector overlays drawn crisp on top of the scaled image
+
+---Render a retained dynamic RGBA32 image created via `dt.ui.create_image` (`v0.8.12+`).
+---Returns click state, display-local coordinates `(rel_x, rel_y)`, and hover state.
+---@param img_or_id DtUiImage|string Image handle or ID string from `dt.ui.create_image`
+---@param options? DtUiImageOpts
+---@return boolean clicked
+---@return number rel_x
+---@return number rel_y
+---@return boolean hovered
+function dt_ui_draw.image(img_or_id, options) end
+
 ---Draw a row of compact preset buttons. Returns the selected value (or 1-based index for string entries) and whether it changed.
 ---@param label? string Optional caption above the preset row
 ---@param items DtUiPresetOption[] 1..16 preset entries
@@ -624,6 +695,82 @@ function dt_ui.remove_toolbar_button(id_or_handle) end
 ---@return number width
 ---@return number height
 function dt_ui.screen_size() end
+
+---@class DtUiHeightmapOpts
+---@field min_y? number Fixed minimum elevation for shading normalization
+---@field max_y? number Fixed maximum elevation for shading normalization
+---@field water_y? number Optional elevation below which pixels are tinted as water
+---@field contours? boolean Draw elevation contour lines (default `true`)
+---@field contour_step? number Elevation spacing in meters between contour lines (default `4.0`)
+
+---@class DtUiImage
+local dt_ui_image = {}
+
+---Return the pixel dimensions of this dynamic image (`0, 0` if destroyed).
+---@return integer width
+---@return integer height
+function dt_ui_image:size() end
+
+---Fill the entire image buffer with a single color (defaults to transparent black).
+---@param color? DtUiColor
+function dt_ui_image:clear(color) end
+
+---Set a single 0-based pixel `(x, y)` (silently clamped/ignored outside bounds).
+---@param x integer
+---@param y integer
+---@param color DtUiColor
+function dt_ui_image:set_pixel(x, y, color) end
+
+---Fill a 0-based pixel rectangle `(x, y, w, h)` with `color`.
+---@param x integer
+---@param y integer
+---@param w integer
+---@param h integer
+---@param color DtUiColor
+function dt_ui_image:fill_rect(x, y, w, h, color) end
+
+---Draw a 1-pixel Bresenham line between 0-based pixel coordinates `(x0, y0)` and `(x1, y1)`.
+---@param x0 integer
+---@param y0 integer
+---@param x1 integer
+---@param y1 integer
+---@param color DtUiColor
+function dt_ui_image:draw_line(x0, y0, x1, y1, color) end
+
+---Draw a filled disc or outline circle centered at `(cx, cy)` with pixel radius `r`.
+---@param cx integer
+---@param cy integer
+---@param r integer
+---@param color DtUiColor
+---@param filled? boolean Default `true`
+function dt_ui_image:draw_circle(cx, cy, r, color, filled) end
+
+---Render live hillshaded terrain elevation directly in C++ from `dt.world.height_at` into this image.
+---Ideal for dynamic minimaps, terrain radars, and elevation heatmaps.
+---@param min_x number
+---@param min_z number
+---@param max_x number
+---@param max_z number
+---@param options? DtUiHeightmapOpts
+---@return boolean ok
+---@return number min_y
+---@return number max_y
+function dt_ui_image:blit_heightmap(min_x, min_z, max_x, max_z, options) end
+
+---Release this dynamic image buffer immediately (all images are also cleaned up on mod unload).
+function dt_ui_image:destroy() end
+
+---Create or resize a retained C++ RGBA32 dynamic image buffer (`1..128 x 1..128`, max 16 per mod) (`v0.8.12+`).
+---@param id string Per-mod unique image identifier
+---@param width integer 1..128
+---@param height integer 1..128
+---@return DtUiImage
+function dt_ui.create_image(id, width, height) end
+
+---Look up an existing retained dynamic image created by this mod, or `nil` if not found (`v0.8.12+`).
+---@param id string
+---@return DtUiImage?
+function dt_ui.get_image(id) end
 
 ---@class DtStorageApi
 local dt_storage = {}

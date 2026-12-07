@@ -111,13 +111,16 @@ The `ui` table passed to `draw_fn(ui)` is strictly scoped to that draw pass (cal
 | `ui.slider_int(label, val, min, max [, step, unit])` | `new_int, changed` | Integer-snapped draggable slider (`v0.8.12+`) |
 | `ui.stepper(label, val, min, max [, step, unit])` | `new_val, changed` | Compact key-value row with `-` and `+` buttons (`v0.8.12+`) |
 | `ui.tabs(items, active_index [, per_row])` | `index, changed` | Horizontal tab bar with active highlight and bottom separator (`v0.8.12+`) |
+| `ui.begin_tab_view(id, tabs, active_index)` / `ui.end_tab_view()` | `index, changed` / — | Connected framed TabView container supporting optional per-tab badge pills (`{ label, badge? }`, auto-unwound on error) (`v0.8.12+`) |
 | `ui.combo(label, items, selected_index [, max_height])` | `index, changed` | Compact `<` / expandable auto-scrolling dropdown (`>5` items) / `>` option selector (`v0.8.12+`) |
+| `ui.combobox(label?, items, selected [, opts])` | `index, changed` | Single-field `[ Selected ▼ ]` dropdown with auto-scroll (`max_height`), optional right labels, and optional live filter (`opts.searchable = true`) (`v0.8.12+`) |
 | `ui.selectable(label [, selected, right_text, right_color])` | `boolean` | Full-width clickable list row with paper-ink hover/active styling and optional right text (`v0.8.12+`) |
 | `ui.listbox(label?, items, selected [, height])` | `index, changed` | Scrollable single-select ListBox (`0..256` strings or `{ label, right?, color? }`) (`v0.8.12+`) |
 | `ui.multi_select(label?, items, selected_map [, height])` | `changed_key, changed` | Scrollable multi-selection ListBox toggling booleans in `selected_map` (`v0.8.12+`) |
 | `ui.segmented(label?, items, selected)` | `index, changed` | Single-row horizontal segmented pill selector (`1..8` options) (`v0.8.12+`) |
 | `ui.drag_number(label, val [, speed, min, max, unit])` | `new_val, changed` | Compact single-line mouse-draggable numeric field (`Shift` 0.25×, `Ctrl` 4×, `<`/`>` step) (`v0.8.12+`) |
 | `ui.input_text(label, value [, max_len])` | `text, changed, submitted` | Click-to-focus keyboard text box (`Enter` submits, `Esc` cancels, `Backspace` deletes) (`v0.8.12+`) |
+| `ui.text_box(label?, value [, opts])` (`ui.textbox`) | `text, changed, submitted` | Single-line or word-wrapped multiline text box (`opts = { max_len, height, multiline, read_only, placeholder }`; `Ctrl+Enter` submits multiline) (`v0.8.12+`) |
 | `ui.keybind(label, combo)` | `combo, changed` | Click-to-capture hotkey picker (`Ctrl`/`Alt`/`Shift` + key; `Esc`/`Backspace` clears) (`v0.8.12+`) |
 | `ui.table(headers, rows [, opts])` | `clicked_row?` | Native multi-column table (`1..8` cols, `0..256` rows, zebra shading, optional scrollable `height`, `widths`, `selected`) (`v0.8.12+`) |
 | `ui.begin_card(title [, subtitle, kind])` / `ui.end_card()` | — | Styled visual grouping card with colored accent bar (auto-unwound on error) (`v0.8.12+`) |
@@ -126,6 +129,7 @@ The `ui` table passed to `draw_fn(ui)` is strictly scoped to that draw pass (cal
 | `ui.plot_bars(label?, values [, opts])` | — | Dynamic vertical bar chart / histogram with hover readout (`v0.8.12+`) |
 | `ui.canvas(id, w, h, commands)` | `clicked, rx, ry, hovered` | Interactive 2D vector canvas (`rect`, `border`, `line`, `dot`, `text` commands, up to 256) (`v0.8.12+`) |
 | `ui.pixel_image(label?, w, h, pixels [, scale])` | — | Procedural dynamic pixel grid / heatmap / heightmap preview (`1..64 × 1..64`, RLE-batched) (`v0.8.12+`) |
+| `dt.ui.create_image(id, w, h)` + `ui.image(img [, opts])` | `clicked, rx, ry, hovered` | Retained C++ RGBA32 dynamic surface (`1..128 × 1..128`, up to 16/mod) with `:clear`, `:set_pixel`, `:fill_rect`, `:draw_line`, `:draw_circle`, C++-accelerated `:blit_heightmap(min_x, min_z, max_x, max_z [, opts])`, `:size`, `:destroy`, and interactive `ui.image` rendering with crisp vector `overlays` (`v0.8.12+`) |
 | `ui.presets(label?, items, current?)` | `selected, changed` | Row of quick preset buttons (strings or `{ label, value }` tables) (`v0.8.12+`) |
 | `ui.row(label, value [, color])` | — | Two-column key-value readout row (`v0.8.12+`) |
 | `ui.badge(text [, kind])` | — | Compact rounded pill badge (`"live"`, `"restart"`, `"ok"`, `"info"`, `"warn"`, `"error"`, `"muted"`, or `{r,g,b}`) (`v0.8.12+`) |

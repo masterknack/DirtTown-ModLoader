@@ -12,6 +12,7 @@ from pathlib import Path
 from .archive import ensure_game_stopped, entries, payload_chunks, validate
 from .config import (
     MOD_ID_PATTERN,
+    VERSION,
     _atomic_write,
     _profile_folder,
     _profile_name,
@@ -437,13 +438,22 @@ def analyze_mods(root, names, profile=None, vanilla_toml_loader=None, *, skip_mi
 
         document = tomllib.loads(manifest_text) if manifest_text is not None else {}
         if manifest_text is not None:
-            m_errs, m_warns = validate_mod_manifest_toml(document, mod_name)
+            m_errs, m_warns = validate_mod_manifest_toml(document, mod_name, loader_version=VERSION)
             if m_errs:
                 raise ValueError(m_errs[0])
             manifest_warnings.extend(m_warns)
         config = document.get('mod', {})
         if not isinstance(config, dict):
             raise ValueError(f'Invalid [mod] table: {mod_name}')
+        compat_raw = document.get('compatibility')
+        compat_meta = {}
+        if isinstance(compat_raw, dict):
+            for key in ('min_loader_version', 'max_loader_version'):
+                if isinstance(compat_raw.get(key), str):
+                    compat_meta[key] = compat_raw[key].strip()
+            for key in ('required_capabilities', 'tested_game_builds'):
+                if isinstance(compat_raw.get(key), list):
+                    compat_meta[key] = [str(item).strip() for item in compat_raw[key] if isinstance(item, str) and item.strip()]
         mod_id = config.get('id', mod_name)
         if not isinstance(mod_id, str) or ('id' in config and not MOD_ID_PATTERN.fullmatch(mod_id)):
             raise ValueError(f'Invalid mod id: {mod_name}; use 1-64 letters, digits, dots, underscores, or hyphens')
@@ -462,6 +472,7 @@ def analyze_mods(root, names, profile=None, vanilla_toml_loader=None, *, skip_mi
             'version': _clean_metadata_field(config, 'version', 48),
             'author': _clean_metadata_field(config, 'author', 64),
             'description': _clean_metadata_field(config, 'description', 200),
+            'compatibility': compat_meta,
         }
 
         if folded_name in order_lookup:
@@ -1019,7 +1030,7 @@ def install_mod_zip(root, archive_path):
                         dst_file.write(chunk)
                 if rel_key == 'mod.toml':
                     doc = tomllib.loads(target.read_text(encoding='utf-8-sig'))
-                    m_errs, m_warns = validate_mod_manifest_toml(doc, mod_name)
+                    m_errs, m_warns = validate_mod_manifest_toml(doc, mod_name, loader_version=VERSION)
                     if m_errs:
                         raise ValueError(m_errs[0])
                     for warn in m_warns:

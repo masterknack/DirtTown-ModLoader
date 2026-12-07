@@ -1235,6 +1235,7 @@ struct LuaUiRenderContext {
     int scroll_depth = 0;
     float saved_content_w[4]{};
     int card_depth = 0;
+    int tab_view_depth = 0;
     int col_depth = 0;
     LuaUiColumnsFrame col_stack[2]{};
     float panel_min_x = 0.0f;
@@ -1265,6 +1266,8 @@ float g_drag_start_x = 0.0f;
 double g_drag_start_val = 0.0;
 std::string g_focused_input_id;
 std::string g_listening_keybind_id;
+std::string g_open_combobox_id;
+std::string g_open_combobox_filter;
 std::array<bool, 256> g_prev_vk_down{};
 std::array<bool, 256> g_vk_pressed_frame{};
 bool g_vk_shift_down = false;
@@ -1349,6 +1352,7 @@ bool lua_ui_begin_panel(void* user, const char* id, const char* title,
 
 void lua_ui_end_columns(void* user);
 void lua_ui_end_card(void* user);
+void lua_ui_end_tab_view(void* user);
 bool lua_ui_begin_scroll(void* user, const char* id, float height);
 void lua_ui_end_scroll(void* user);
 
@@ -1356,6 +1360,7 @@ void lua_ui_end_panel(void* user) {
     auto* ctx = static_cast<LuaUiRenderContext*>(user);
     while (ctx->col_depth > 0) lua_ui_end_columns(user);
     while (ctx->card_depth > 0) lua_ui_end_card(user);
+    while (ctx->tab_view_depth > 0) lua_ui_end_tab_view(user);
     while (ctx->scroll_depth > 0) {
         --ctx->scroll_depth;
         ctx->content_w = ctx->saved_content_w[ctx->scroll_depth];
@@ -2509,6 +2514,579 @@ void lua_ui_pixel_image(void* user, const char* label, int width, int height,
     ctx->set_last_item(bmin.x, bmin.y, bmax.x, bmax.y);
 }
 
+int lua_ui_text_box(void* user, const char* id_key, const char* label,
+                    std::string& text_inout, size_t max_len, float height,
+                    bool multiline, bool read_only, const char* placeholder) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!ctx || !id_key || !g_ui.get_window_draw_list || !g_ui.add_rect_filled) return 0;
+    void* const dl = g_ui.get_window_draw_list();
+    const char* hint_text = (placeholder && *placeholder) ? placeholder : (read_only ? "" : "Click to type...");
+
+    if (!multiline) {
+        const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+        const float w = std::max(100.0f, ctx->content_w);
+        const float h = std::max(height > 0.0f ? std::clamp(height, 22.0f, 56.0f) : ctx->font_sz * 1.50f, 23.0f);
+        const float lbl_w = (label && *label) ? std::clamp(w * 0.36f, 44.0f, w - 84.0f) : 0.0f;
+        const float box_x = pos.x + lbl_w;
+        const float box_w = std::max(72.0f, w - lbl_w);
+        const ImVec2 bmin{box_x, pos.y};
+        const ImVec2 bmax{box_x + box_w, pos.y + h};
+        const bool hovered = !ctx->is_hud &&
+            ctx->mouse_x >= bmin.x && ctx->mouse_x <= bmax.x &&
+            ctx->mouse_y >= bmin.y && ctx->mouse_y <= bmax.y;
+
+        bool focused = !read_only && (g_focused_input_id == id_key);
+        if (!ctx->is_hud && !read_only && ctx->mouse_clicked) {
+            if (hovered) {
+                g_focused_input_id = id_key;
+                g_listening_keybind_id.clear();
+                focused = true;
+            } else if (focused) {
+                g_focused_input_id.clear();
+                focused = false;
+            }
+        }
+
+        int flags = 0;
+        if (focused) {
+            if (g_vk_pressed_frame[VK_ESCAPE]) {
+                g_focused_input_id.clear();
+                focused = false;
+            } else if (g_vk_pressed_frame[VK_RETURN]) {
+                g_focused_input_id.clear();
+                focused = false;
+                flags |= 2;
+            } else {
+                if (g_vk_pressed_frame[VK_BACK] && !text_inout.empty()) {
+                    text_inout.pop_back();
+                    flags |= 1;
+                }
+                if (g_vk_pressed_frame[VK_DELETE] && g_vk_ctrl_down && !text_inout.empty()) {
+                    text_inout.clear();
+                    flags |= 1;
+                }
+                for (int vk = 0x20; vk < 0xDF; ++vk) {
+                    if (!g_vk_pressed_frame[vk]) continue;
+                    if (g_vk_ctrl_down || g_vk_alt_down) continue;
+                    const char ch = vk_to_ascii_char(vk, g_vk_shift_down);
+                    if (ch && text_inout.size() < max_len) {
+                        text_inout.push_back(ch);
+                        flags |= 1;
+                    }
+                }
+            }
+        }
+
+        if (label && *label && g_ui.draw_text) {
+            const float ty = pos.y + std::max(1.0f, (h - ctx->font_sz) * 0.5f);
+            g_ui.draw_text(4, pack_vec2({pos.x, ty}), label, lbl_w - 6.0f, im_col32(42, 48, 58, 255));
+        }
+        const ImVec2 imin{box_x + 1.2f, pos.y + 1.2f};
+        const ImVec2 imax{box_x + box_w - 1.2f, pos.y + h - 1.2f};
+        const uint32_t border_col = focused ? im_col32(218, 162, 54, 250)
+                                            : (read_only ? im_col32(126, 130, 138, 195) : im_col32(90, 98, 110, 215));
+        const uint32_t fill_col = focused ? im_col32(252, 250, 245, 255)
+                                          : (read_only ? im_col32(230, 226, 216, 235) : im_col32(242, 238, 228, 245));
+        g_ui.add_rect_filled(dl, &bmin, &bmax, border_col, 4.0f, 0);
+        g_ui.add_rect_filled(dl, &imin, &imax, fill_col, 3.0f, 0);
+        if (g_ui.draw_text) {
+            std::string display = text_inout;
+            if (focused && ((g_ui_blink_tick / 25) % 2 == 0)) display.push_back('|');
+            const bool empty_hint = display.empty() && !focused;
+            const float ty = pos.y + std::max(1.0f, (h - ctx->font_sz) * 0.5f);
+            g_ui.draw_text(4, pack_vec2({box_x + 6.0f, ty}),
+                           empty_hint ? hint_text : display.c_str(),
+                           box_w - 12.0f,
+                           empty_hint ? im_col32(130, 136, 146, 220) : im_col32(22, 26, 34, 255));
+        }
+        const ImVec2 step{w, h + ctx->font_sz * 0.24f};
+        g_ui.dummy(&step);
+        ctx->set_last_item(pos.x, pos.y, bmax.x, bmax.y);
+        return flags;
+    }
+
+    // Multiline text box
+    if (label && *label) {
+        draw_wrapped_line(4, label, ctx->content_w, im_col32(42, 48, 58, 255), ctx->font_sz * 0.12f);
+    }
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const float w = std::max(100.0f, ctx->content_w);
+    const float h = std::clamp(height > 0.0f ? height : 72.0f, 42.0f, 360.0f);
+    const ImVec2 bmin{pos.x, pos.y};
+    const ImVec2 bmax{pos.x + w, pos.y + h};
+    const bool hovered = !ctx->is_hud &&
+        ctx->mouse_x >= bmin.x && ctx->mouse_x <= bmax.x &&
+        ctx->mouse_y >= bmin.y && ctx->mouse_y <= bmax.y;
+
+    bool focused = !read_only && (g_focused_input_id == id_key);
+    if (!ctx->is_hud && !read_only && ctx->mouse_clicked) {
+        if (hovered) {
+            g_focused_input_id = id_key;
+            g_listening_keybind_id.clear();
+            focused = true;
+        } else if (focused) {
+            g_focused_input_id.clear();
+            focused = false;
+        }
+    }
+
+    int flags = 0;
+    if (focused) {
+        if (g_vk_pressed_frame[VK_ESCAPE]) {
+            g_focused_input_id.clear();
+            focused = false;
+        } else if (g_vk_pressed_frame[VK_RETURN]) {
+            if (g_vk_ctrl_down) {
+                g_focused_input_id.clear();
+                focused = false;
+                flags |= 2;
+            } else if (text_inout.size() < max_len) {
+                text_inout.push_back('\n');
+                flags |= 1;
+            }
+        } else {
+            if (g_vk_pressed_frame[VK_BACK] && !text_inout.empty()) {
+                text_inout.pop_back();
+                flags |= 1;
+            }
+            if (g_vk_pressed_frame[VK_DELETE] && g_vk_ctrl_down && !text_inout.empty()) {
+                text_inout.clear();
+                flags |= 1;
+            }
+            for (int vk = 0x20; vk < 0xDF; ++vk) {
+                if (!g_vk_pressed_frame[vk]) continue;
+                if (g_vk_ctrl_down || g_vk_alt_down) continue;
+                const char ch = vk_to_ascii_char(vk, g_vk_shift_down);
+                if (ch && text_inout.size() < max_len) {
+                    text_inout.push_back(ch);
+                    flags |= 1;
+                }
+            }
+        }
+    }
+
+    const ImVec2 imin{pos.x + 1.4f, pos.y + 1.4f};
+    const ImVec2 imax{pos.x + w - 1.4f, pos.y + h - 1.4f};
+    const uint32_t border_col = focused ? im_col32(218, 162, 54, 250)
+                                        : (read_only ? im_col32(126, 130, 138, 195) : im_col32(90, 98, 110, 215));
+    const uint32_t fill_col = focused ? im_col32(252, 250, 245, 255)
+                                      : (read_only ? im_col32(230, 226, 216, 235) : im_col32(244, 240, 230, 245));
+    g_ui.add_rect_filled(dl, &bmin, &bmax, border_col, 4.0f, 0);
+    g_ui.add_rect_filled(dl, &imin, &imax, fill_col, 3.0f, 0);
+
+    if (g_ui.draw_text) {
+        std::string display = text_inout;
+        if (focused && ((g_ui_blink_tick / 25) % 2 == 0)) display.push_back('|');
+        const bool empty_hint = display.empty() && !focused;
+        const std::string& src = empty_hint ? std::string(hint_text) : display;
+        const uint32_t col = empty_hint ? im_col32(130, 136, 146, 220) : im_col32(22, 26, 34, 255);
+        const float line_h = std::max(ctx->font_sz * 1.12f, 15.0f);
+        const float inner_w = std::max(24.0f, w - 14.0f);
+        const float max_y = pos.y + h - 5.0f;
+        float cur_y = pos.y + 5.0f;
+        size_t start = 0;
+        while (start <= src.size() && cur_y + ctx->font_sz * 0.7f <= max_y) {
+            size_t nl = src.find('\n', start);
+            std::string seg = (nl == std::string::npos) ? src.substr(start) : src.substr(start, nl - start);
+            if (!seg.empty()) {
+                g_ui.draw_text(4, pack_vec2({pos.x + 7.0f, cur_y}), seg.c_str(), inner_w, col);
+                if (g_ui.measure_text) {
+                    const ImVec2 m = unpack_vec2(g_ui.measure_text(4, seg.c_str(), inner_w));
+                    cur_y += std::max(line_h, (std::isfinite(m.y) && m.y > 0.0f) ? (m.y + 2.0f) : line_h);
+                } else {
+                    cur_y += line_h;
+                }
+            } else {
+                cur_y += line_h;
+            }
+            if (nl == std::string::npos) break;
+            start = nl + 1;
+        }
+    }
+    const ImVec2 step{w, h + ctx->font_sz * 0.24f};
+    g_ui.dummy(&step);
+    ctx->set_last_item(bmin.x, bmin.y, bmax.x, bmax.y);
+    return flags;
+}
+
+int lua_ui_combobox(void* user, const char* id_key, const char* label,
+                    const char* const* items, const char* const* rights,
+                    int count, int selected, float max_height, bool searchable,
+                    const char* placeholder) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!ctx || !id_key || !g_ui.get_window_draw_list || !g_ui.add_rect_filled) return -1;
+    void* const dl = g_ui.get_window_draw_list();
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const float w = std::max(108.0f, ctx->content_w);
+    const float h = std::max(ctx->font_sz * 1.54f, 24.0f);
+    const float lbl_w = (label && *label) ? std::clamp(w * 0.36f, 44.0f, w - 104.0f) : 0.0f;
+    const float box_x = pos.x + lbl_w;
+    const float box_w = std::max(88.0f, w - lbl_w);
+    const ImVec2 bmin{box_x, pos.y};
+    const ImVec2 bmax{box_x + box_w, pos.y + h};
+    const bool hovered = !ctx->is_hud &&
+        ctx->mouse_x >= bmin.x && ctx->mouse_x <= bmax.x &&
+        ctx->mouse_y >= bmin.y && ctx->mouse_y <= bmax.y;
+
+    bool is_open = !ctx->is_hud && (g_open_combobox_id == id_key);
+    if (!ctx->is_hud && ctx->mouse_clicked && hovered) {
+        if (is_open) {
+            g_open_combobox_id.clear();
+            g_open_combobox_filter.clear();
+            is_open = false;
+        } else {
+            g_open_combobox_id = id_key;
+            g_open_combobox_filter.clear();
+            g_focused_input_id.clear();
+            g_listening_keybind_id.clear();
+            is_open = true;
+        }
+    }
+    if (is_open && g_vk_pressed_frame[VK_ESCAPE]) {
+        g_open_combobox_id.clear();
+        g_open_combobox_filter.clear();
+        is_open = false;
+    }
+
+    if (label && *label && g_ui.draw_text) {
+        const float ty = pos.y + std::max(1.0f, (h - ctx->font_sz) * 0.5f);
+        g_ui.draw_text(4, pack_vec2({pos.x, ty}), label, lbl_w - 6.0f, im_col32(42, 48, 58, 255));
+    }
+
+    const ImVec2 imin{box_x + 1.2f, pos.y + 1.2f};
+    const ImVec2 imax{box_x + box_w - 1.2f, pos.y + h - 1.2f};
+    const uint32_t border_col = is_open ? im_col32(214, 152, 42, 255)
+                                        : (hovered ? im_col32(168, 128, 58, 240) : im_col32(92, 100, 112, 215));
+    const uint32_t fill_col = is_open ? im_col32(252, 248, 238, 255)
+                                      : (hovered ? im_col32(248, 244, 234, 252) : im_col32(240, 236, 224, 245));
+    g_ui.add_rect_filled(dl, &bmin, &bmax, border_col, 4.0f, 0);
+    g_ui.add_rect_filled(dl, &imin, &imax, fill_col, 3.0f, 0);
+
+    const float arrow_w = 20.0f;
+    const ImVec2 amin{box_x + box_w - arrow_w, pos.y + 1.2f};
+    const ImVec2 amax{box_x + box_w - 1.2f, pos.y + h - 1.2f};
+    g_ui.add_rect_filled(dl, &amin, &amax,
+                         is_open ? im_col32(236, 214, 168, 235) : im_col32(224, 218, 204, 225), 2.5f, 0);
+
+    if (g_ui.draw_text) {
+        const char* sel_text = (selected >= 0 && selected < count && items && items[selected])
+            ? items[selected]
+            : ((placeholder && *placeholder) ? placeholder : "Select...");
+        const bool is_placeholder = !(selected >= 0 && selected < count && items && items[selected]);
+        const float ty = pos.y + std::max(1.0f, (h - ctx->font_sz) * 0.5f);
+        g_ui.draw_text(4, pack_vec2({box_x + 7.0f, ty}), sel_text, box_w - arrow_w - 10.0f,
+                       is_placeholder ? im_col32(120, 126, 136, 225) : im_col32(22, 26, 34, 255));
+        g_ui.draw_text(4, pack_vec2({box_x + box_w - arrow_w + 5.0f, ty}), is_open ? "^" : "v",
+                       arrow_w - 4.0f, im_col32(58, 64, 76, 245));
+    }
+
+    const ImVec2 step{w, h + (is_open ? 2.0f : ctx->font_sz * 0.24f)};
+    g_ui.dummy(&step);
+    ctx->set_last_item(pos.x, pos.y, bmax.x, bmax.y);
+
+    int picked = -1;
+    if (is_open && count > 0 && items) {
+        const float mh = std::clamp(max_height > 0.0f ? max_height : 156.0f, 56.0f, 360.0f);
+        if (searchable) {
+            const std::string search_id = std::string(id_key) + "##search";
+            lua_ui_text_box(user, search_id.c_str(), nullptr, g_open_combobox_filter, 48, 23.0f,
+                            false, false, "Filter options...");
+        }
+        std::string needle_lower;
+        needle_lower.reserve(g_open_combobox_filter.size());
+        for (unsigned char c : g_open_combobox_filter) {
+            needle_lower.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? (c + 32) : c));
+        }
+        auto matches_filter = [&needle_lower](const char* s) {
+            if (needle_lower.empty()) return true;
+            if (!s) return false;
+            std::string hay;
+            while (*s) {
+                unsigned char c = static_cast<unsigned char>(*s++);
+                hay.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? (c + 32) : c));
+            }
+            return hay.find(needle_lower) != std::string::npos;
+        };
+
+        std::vector<int> visible_indices;
+        visible_indices.reserve(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            const char* r = (rights && rights[i]) ? rights[i] : nullptr;
+            if (matches_filter(items[i]) || (r && matches_filter(r))) {
+                visible_indices.push_back(i);
+            }
+        }
+
+        const float row_h = std::max(ctx->font_sz * 1.48f, 22.0f);
+        const float est_h = static_cast<float>(std::max<size_t>(1, visible_indices.size())) * (row_h + 2.0f) + 6.0f;
+        const bool need_scroll = (est_h > mh) && g_ui.begin_child && g_ui.end_child;
+        const ImVec2 tray_pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+        const float tray_h = need_scroll ? mh : est_h;
+        const ImVec2 tmin{tray_pos.x, tray_pos.y};
+        const ImVec2 tmax{tray_pos.x + ctx->content_w, tray_pos.y + tray_h};
+        g_ui.add_rect_filled(dl, &tmin, &tmax, im_col32(236, 231, 218, 245), 4.0f, 0);
+
+        bool scroll_open = false;
+        if (need_scroll) {
+            const std::string sc_id = std::string("##dtui.cb.") + id_key;
+            scroll_open = lua_ui_begin_scroll(user, sc_id.c_str(), mh);
+        }
+        if (visible_indices.empty()) {
+            draw_wrapped_line(4, "No matching items", ctx->content_w, im_col32(118, 124, 134, 230), 4.0f);
+        } else {
+            for (int idx : visible_indices) {
+                const char* r = (rights && rights[idx]) ? rights[idx] : nullptr;
+                if (lua_ui_selectable(user, items[idx] ? items[idx] : "", idx == selected,
+                                      r, im_col32(84, 92, 106, 235))) {
+                    picked = idx;
+                    g_open_combobox_id.clear();
+                    g_open_combobox_filter.clear();
+                    break;
+                }
+            }
+        }
+        if (scroll_open) {
+            lua_ui_end_scroll(user);
+        }
+        const ImVec2 gap{ctx->content_w, ctx->font_sz * 0.22f};
+        g_ui.dummy(&gap);
+    }
+    return picked;
+}
+
+int lua_ui_begin_tab_view(void* user, const char* id_key,
+                          const char* const* labels, const char* const* badges,
+                          int count, int active_idx) {
+    (void)id_key;
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!ctx || count <= 0 || !labels) return 0;
+    int current = std::clamp(active_idx, 0, count - 1);
+    if (!g_ui.get_window_draw_list || !g_ui.add_rect_filled) return current;
+    void* const dl = g_ui.get_window_draw_list();
+    const ImVec2 start = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const float w = std::max(120.0f, ctx->content_w);
+    const float tab_h = std::max(ctx->font_sz * 1.62f, 25.0f);
+    const float gap_x = 3.0f;
+    const float gap_y = 3.0f;
+
+    // Lay out tabs across 1 or more crisp rows that fit panel width.
+    struct TabRect { float x, y, w, h; int idx; };
+    std::vector<TabRect> rects;
+    rects.reserve(static_cast<size_t>(count));
+    float cx = start.x;
+    float cy = start.y;
+    for (int i = 0; i < count; ++i) {
+        const char* lbl = labels[i] ? labels[i] : "";
+        const char* bdg = (badges && badges[i] && *badges[i]) ? badges[i] : nullptr;
+        float tw = 44.0f;
+        if (g_ui.measure_text) {
+            const ImVec2 m = unpack_vec2(g_ui.measure_text(4, lbl, w));
+            if (std::isfinite(m.x) && m.x > 0.0f) tw = m.x + 16.0f;
+            if (bdg) {
+                const ImVec2 bm = unpack_vec2(g_ui.measure_text(4, bdg, w));
+                tw += (std::isfinite(bm.x) && bm.x > 0.0f ? bm.x : 18.0f) + 12.0f;
+            }
+        } else {
+            tw = static_cast<float>(std::strlen(lbl)) * ctx->font_sz * 0.56f + 16.0f + (bdg ? 26.0f : 0.0f);
+        }
+        tw = std::clamp(tw, 46.0f, w);
+        if (cx > start.x && (cx + tw) > (start.x + w + 0.5f)) {
+            cx = start.x;
+            cy += tab_h + gap_y;
+        }
+        rects.push_back({cx, cy, tw, tab_h, i});
+        cx += tw + gap_x;
+    }
+    const float strip_bottom = cy + tab_h;
+
+    for (const auto& r : rects) {
+        const ImVec2 tmin{r.x, r.y};
+        const ImVec2 tmax{r.x + r.w, r.y + r.h};
+        const bool hovered = !ctx->is_hud &&
+            ctx->mouse_x >= tmin.x && ctx->mouse_x <= tmax.x &&
+            ctx->mouse_y >= tmin.y && ctx->mouse_y <= tmax.y;
+        if (hovered && ctx->mouse_clicked) {
+            current = r.idx;
+        }
+        const bool active_now = (r.idx == current);
+        const uint32_t bg = active_now
+            ? im_col32(252, 248, 238, 255)
+            : (hovered ? im_col32(236, 231, 218, 245) : im_col32(218, 213, 200, 228));
+        g_ui.add_rect_filled(dl, &tmin, &tmax, bg, 4.0f, 0);
+        if (active_now) {
+            const ImVec2 accent_max{r.x + r.w, r.y + 3.0f};
+            g_ui.add_rect_filled(dl, &tmin, &accent_max, im_col32(212, 146, 36, 255), 2.0f, 0);
+        }
+        if (g_ui.draw_text) {
+            const char* lbl = labels[r.idx] ? labels[r.idx] : "";
+            const char* bdg = (badges && badges[r.idx] && *badges[r.idx]) ? badges[r.idx] : nullptr;
+            const float ty = r.y + std::max(2.0f, (r.h - ctx->font_sz) * 0.5f);
+            float bdg_w = 0.0f;
+            if (bdg) {
+                ImVec2 bm{20.0f, ctx->font_sz};
+                if (g_ui.measure_text) {
+                    const ImVec2 m = unpack_vec2(g_ui.measure_text(4, bdg, r.w));
+                    if (std::isfinite(m.x) && m.x > 0.0f) bm = m;
+                }
+                bdg_w = bm.x + 8.0f;
+                const ImVec2 pmin{r.x + r.w - bdg_w - 4.0f, r.y + 4.0f};
+                const ImVec2 pmax{r.x + r.w - 4.0f, r.y + r.h - 4.0f};
+                g_ui.add_rect_filled(dl, &pmin, &pmax,
+                                     active_now ? im_col32(212, 146, 36, 245) : im_col32(96, 108, 126, 215), 3.0f, 0);
+                g_ui.draw_text(4, pack_vec2({pmin.x + 4.0f, ty}), bdg, bdg_w, im_col32(252, 250, 245, 255));
+            }
+            const float lbl_max = std::max(12.0f, r.w - 12.0f - (bdg ? (bdg_w + 6.0f) : 0.0f));
+            g_ui.draw_text(active_now ? 2 : 4, pack_vec2({r.x + 7.0f, ty}), lbl, lbl_max,
+                           active_now ? im_col32(20, 24, 32, 255) : im_col32(64, 70, 82, 245));
+        }
+    }
+
+    // Connected accent rule under tab bar
+    const ImVec2 rmin{start.x, strip_bottom + 1.0f};
+    const ImVec2 rmax{start.x + w, strip_bottom + 3.2f};
+    g_ui.add_rect_filled(dl, &rmin, &rmax, im_col32(212, 146, 36, 225), 1.0f, 0);
+
+    const ImVec2 step{w, (strip_bottom - start.y) + 8.0f};
+    g_ui.dummy(&step);
+    ctx->set_last_item(start.x, start.y, start.x + w, strip_bottom + 3.2f);
+    if (ctx->tab_view_depth < 2) {
+        ++ctx->tab_view_depth;
+    }
+    return current;
+}
+
+void lua_ui_end_tab_view(void* user) {
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (!ctx || ctx->tab_view_depth <= 0) return;
+    --ctx->tab_view_depth;
+    if (g_ui.get_window_draw_list && g_ui.add_rect_filled) {
+        void* const dl = g_ui.get_window_draw_list();
+        const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+        const ImVec2 lmin{pos.x, pos.y + 2.0f};
+        const ImVec2 lmax{pos.x + ctx->content_w, pos.y + 3.5f};
+        g_ui.add_rect_filled(dl, &lmin, &lmax, im_col32(150, 144, 132, 165), 1.0f, 0);
+        const ImVec2 step{ctx->content_w, 7.0f};
+        g_ui.dummy(&step);
+    }
+}
+
+bool lua_ui_dynamic_image(void* user, const char* id_key, const char* label,
+                          int img_w, int img_h, const uint32_t* pixels,
+                          float display_w, float display_h,
+                          const UiCanvasCmd* overlays, size_t overlay_count,
+                          float* rel_x_out, float* rel_y_out, bool* hovered_out) {
+    (void)id_key;
+    auto* ctx = static_cast<LuaUiRenderContext*>(user);
+    if (rel_x_out) *rel_x_out = 0.0f;
+    if (rel_y_out) *rel_y_out = 0.0f;
+    if (hovered_out) *hovered_out = false;
+    if (!ctx || img_w <= 0 || img_h <= 0 || !pixels || !g_ui.get_window_draw_list || !g_ui.add_rect_filled) {
+        return false;
+    }
+    if (label && *label) {
+        draw_wrapped_line(4, label, ctx->content_w, im_col32(42, 48, 58, 255), ctx->font_sz * 0.14f);
+    }
+    void* const dl = g_ui.get_window_draw_list();
+    const ImVec2 pos = unpack_vec2(g_ui.get_cursor_screen_pos());
+    const float max_w = std::max(32.0f, ctx->content_w - 4.0f);
+    const float dw = std::clamp(display_w > 0.0f ? display_w : max_w, 24.0f, max_w);
+    const float default_h = dw * static_cast<float>(img_h) / static_cast<float>(img_w);
+    const float dh = std::clamp(display_h > 0.0f ? display_h : default_h, 24.0f, 480.0f);
+
+    const ImVec2 bmin{pos.x, pos.y};
+    const ImVec2 bmax{pos.x + dw + 4.0f, pos.y + dh + 4.0f};
+    g_ui.add_rect_filled(dl, &bmin, &bmax, im_col32(28, 34, 42, 245), 5.0f, 0);
+
+    const float ox = pos.x + 2.0f;
+    const float oy = pos.y + 2.0f;
+    const float sx = dw / static_cast<float>(img_w);
+    const float sy = dh / static_cast<float>(img_h);
+    for (int y = 0; y < img_h; ++y) {
+        int x = 0;
+        const float y0 = oy + static_cast<float>(y) * sy;
+        const float y1 = oy + static_cast<float>(y + 1) * sy + 0.25f;
+        while (x < img_w) {
+            const uint32_t col = pixels[y * img_w + x];
+            int run = 1;
+            while (x + run < img_w && pixels[y * img_w + x + run] == col) ++run;
+            if ((col >> 24) != 0) {
+                const ImVec2 r0{ox + static_cast<float>(x) * sx, y0};
+                const ImVec2 r1{ox + static_cast<float>(x + run) * sx + 0.25f, y1};
+                g_ui.add_rect_filled(dl, &r0, &r1, col, 0.0f, 0);
+            }
+            x += run;
+        }
+    }
+
+    // Draw optional vector overlays in display coordinates (0..dw, 0..dh)
+    if (overlays && overlay_count > 0) {
+        const auto clamp_x = [ox, dw](float v) { return ox + std::clamp(v, 0.0f, dw); };
+        const auto clamp_y = [oy, dh](float v) { return oy + std::clamp(v, 0.0f, dh); };
+        for (size_t i = 0; i < overlay_count; ++i) {
+            const UiCanvasCmd& c = overlays[i];
+            switch (c.kind) {
+            case UiCanvasCmd::Rect: {
+                const ImVec2 r0{clamp_x(c.x0), clamp_y(c.y0)};
+                const ImVec2 r1{clamp_x(c.x0 + c.x1), clamp_y(c.y0 + c.y1)};
+                if (r1.x > r0.x && r1.y > r0.y) {
+                    g_ui.add_rect_filled(dl, &r0, &r1, c.rgba, std::clamp(c.param, 0.0f, 32.0f), 0);
+                }
+                break;
+            }
+            case UiCanvasCmd::Border: {
+                const float t = std::clamp(c.param > 0.0f ? c.param : 1.5f, 1.0f, 8.0f);
+                const float x0 = clamp_x(c.x0), y0 = clamp_y(c.y0);
+                const float x1 = clamp_x(c.x0 + c.x1), y1 = clamp_y(c.y0 + c.y1);
+                if (x1 > x0 && y1 > y0) {
+                    const ImVec2 t0{x0, y0}, t1{x1, std::min(y1, y0 + t)};
+                    const ImVec2 b0{x0, std::max(y0, y1 - t)}, b1{x1, y1};
+                    const ImVec2 l0{x0, y0}, l1{std::min(x1, x0 + t), y1};
+                    const ImVec2 r0{std::max(x0, x1 - t), y0}, r1{x1, y1};
+                    g_ui.add_rect_filled(dl, &t0, &t1, c.rgba, 0.0f, 0);
+                    g_ui.add_rect_filled(dl, &b0, &b1, c.rgba, 0.0f, 0);
+                    g_ui.add_rect_filled(dl, &l0, &l1, c.rgba, 0.0f, 0);
+                    g_ui.add_rect_filled(dl, &r0, &r1, c.rgba, 0.0f, 0);
+                }
+                break;
+            }
+            case UiCanvasCmd::Line:
+                draw_stepped_line(dl, clamp_x(c.x0), clamp_y(c.y0), clamp_x(c.x1), clamp_y(c.y1),
+                                  c.rgba, c.param > 0.0f ? c.param : 1.8f);
+                break;
+            case UiCanvasCmd::Dot: {
+                const float r = std::clamp(c.param > 0.0f ? c.param : 3.5f, 1.0f, 32.0f);
+                const float cx = clamp_x(c.x0), cy = clamp_y(c.y0);
+                const ImVec2 d0{std::max(ox, cx - r), std::max(oy, cy - r)};
+                const ImVec2 d1{std::min(ox + dw, cx + r), std::min(oy + dh, cy + r)};
+                g_ui.add_rect_filled(dl, &d0, &d1, c.rgba, r, 0);
+                break;
+            }
+            case UiCanvasCmd::Text:
+                if (g_ui.draw_text && !c.text.empty()) {
+                    const float tx = clamp_x(c.x0), ty = clamp_y(c.y0);
+                    const float max_tw = std::max(12.0f, (ox + dw) - tx - 2.0f);
+                    g_ui.draw_text(4, pack_vec2({tx, ty}), c.text.c_str(), max_tw,
+                                   c.rgba ? c.rgba : im_col32(244, 240, 230, 245));
+                }
+                break;
+            }
+        }
+    }
+
+    const bool hovered = !ctx->is_hud &&
+        ctx->mouse_x >= ox && ctx->mouse_x <= ox + dw &&
+        ctx->mouse_y >= oy && ctx->mouse_y <= oy + dh;
+    if (hovered) {
+        if (rel_x_out) *rel_x_out = std::clamp(ctx->mouse_x - ox, 0.0f, dw);
+        if (rel_y_out) *rel_y_out = std::clamp(ctx->mouse_y - oy, 0.0f, dh);
+        if (hovered_out) *hovered_out = true;
+    }
+    const ImVec2 step{dw + 4.0f, dh + 4.0f + ctx->font_sz * 0.24f};
+    g_ui.dummy(&step);
+    ctx->set_last_item(bmin.x, bmin.y, bmax.x, bmax.y);
+    return hovered && ctx->mouse_clicked;
+}
+
 bool lua_ui_begin_scroll(void* user, const char* id, float height) {
     auto* ctx = static_cast<LuaUiRenderContext*>(user);
     if (!g_ui.begin_child || !g_ui.end_child || ctx->scroll_depth >= 4) return false;
@@ -2918,6 +3496,10 @@ void imgui_render_detour() {
             bridge.segmented = &lua_ui_segmented;
             bridge.drag_number = &lua_ui_drag_number;
             bridge.input_text = &lua_ui_input_text;
+            bridge.text_box = &lua_ui_text_box;
+            bridge.combobox = &lua_ui_combobox;
+            bridge.begin_tab_view = &lua_ui_begin_tab_view;
+            bridge.end_tab_view = &lua_ui_end_tab_view;
             bridge.keybind = &lua_ui_keybind;
             bridge.table = &lua_ui_table;
             bridge.begin_card = &lua_ui_begin_card;
@@ -2928,6 +3510,7 @@ void imgui_render_detour() {
             bridge.plot = &lua_ui_plot;
             bridge.canvas = &lua_ui_canvas;
             bridge.pixel_image = &lua_ui_pixel_image;
+            bridge.dynamic_image = &lua_ui_dynamic_image;
             bridge.row = &lua_ui_row;
             bridge.badge = &lua_ui_badge;
             bridge.banner = &lua_ui_banner;
@@ -2979,6 +3562,10 @@ void fill_native_hud_bridge(UiDrawBridge& bridge, LuaUiRenderContext& ctx, bool 
     bridge.segmented = &lua_ui_segmented;
     bridge.drag_number = &lua_ui_drag_number;
     bridge.input_text = &lua_ui_input_text;
+    bridge.text_box = &lua_ui_text_box;
+    bridge.combobox = &lua_ui_combobox;
+    bridge.begin_tab_view = &lua_ui_begin_tab_view;
+    bridge.end_tab_view = &lua_ui_end_tab_view;
     bridge.keybind = &lua_ui_keybind;
     bridge.table = &lua_ui_table;
     bridge.begin_card = &lua_ui_begin_card;
@@ -2989,6 +3576,7 @@ void fill_native_hud_bridge(UiDrawBridge& bridge, LuaUiRenderContext& ctx, bool 
     bridge.plot = &lua_ui_plot;
     bridge.canvas = &lua_ui_canvas;
     bridge.pixel_image = &lua_ui_pixel_image;
+    bridge.dynamic_image = &lua_ui_dynamic_image;
     bridge.row = &lua_ui_row;
     bridge.badge = &lua_ui_badge;
     bridge.banner = &lua_ui_banner;

@@ -236,8 +236,26 @@ struct ActiveUiDrawState {
     unsigned int widget_seq = 0;
     int scroll_depth = 0;
     int card_depth = 0;
+    int tab_view_depth = 0;
     int col_depth = 0;
 };
+
+struct DynamicUiImage {
+    uint64_t handle = 0;
+    std::wstring mod_id;
+    std::string key;
+    int width = 0;
+    int height = 0;
+    std::vector<uint32_t> pixels;
+};
+
+struct LuaUiImageHandle {
+    uint64_t handle = 0;
+};
+
+constexpr const char* kUiImageMetatable = "DtUiImage";
+constexpr size_t kMaxDynamicUiImagesPerMod = 16;
+constexpr int kMaxDynamicUiImageDim = 128;
 
 struct RegisteredMapMarker {
     std::wstring mod_id;
@@ -297,6 +315,9 @@ struct ScriptHostState {
     std::unordered_map<std::wstring, size_t> script_hotkeys_per_mod;
     std::unordered_map<std::wstring, size_t> toolbar_buttons_per_mod;
     std::unordered_map<std::wstring, size_t> panels_per_mod;
+    std::unordered_map<uint64_t, DynamicUiImage> dynamic_images;
+    std::unordered_map<std::string, uint64_t> dynamic_image_keys;
+    std::unordered_map<std::wstring, size_t> dynamic_images_per_mod;
     std::vector<RegisteredMapMarker> map_markers;
     std::unordered_map<std::wstring, size_t> map_markers_per_mod;
     std::vector<RegisteredHudHide> hud_hidden;
@@ -2497,21 +2518,12 @@ int lua_ui_plot_impl(lua_State* L, bool bars) {
 int lua_ui_plot_lines(lua_State* L) { return lua_ui_plot_impl(L, false); }
 int lua_ui_plot_bars(lua_State* L) { return lua_ui_plot_impl(L, true); }
 
-int lua_ui_canvas(lua_State* L) {
-    const UiDrawBridge* bridge = require_active_ui_bridge(L);
-    const char* id = luaL_checkstring(L, 1);
-    const float width = static_cast<float>(luaL_checknumber(L, 2));
-    const float height = static_cast<float>(luaL_checknumber(L, 3));
-    luaL_checktype(L, 4, LUA_TTABLE);
-    if (!std::isfinite(width) || !std::isfinite(height)) {
-        return luaL_error(L, "ui.canvas expects finite width and height");
-    }
-
-    const int n = static_cast<int>(std::min<lua_Integer>(lua_rawlen(L, 4), 256));
-    std::vector<UiCanvasCmd> cmds;
+void parse_lua_canvas_cmds(lua_State* L, int table_idx, std::vector<UiCanvasCmd>& cmds) {
+    const int abs_idx = lua_absindex(L, table_idx);
+    const int n = static_cast<int>(std::min<lua_Integer>(lua_rawlen(L, abs_idx), 256));
     cmds.reserve(static_cast<size_t>(n));
     for (int i = 1; i <= n; ++i) {
-        lua_rawgeti(L, 4, i);
+        lua_rawgeti(L, abs_idx, i);
         if (lua_istable(L, -1)) {
             lua_rawgeti(L, -1, 1);
             const char* kind = lua_isstring(L, -1) ? lua_tostring(L, -1) : nullptr;
@@ -2565,6 +2577,20 @@ int lua_ui_canvas(lua_State* L) {
         }
         lua_pop(L, 1);
     }
+}
+
+int lua_ui_canvas(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* id = luaL_checkstring(L, 1);
+    const float width = static_cast<float>(luaL_checknumber(L, 2));
+    const float height = static_cast<float>(luaL_checknumber(L, 3));
+    luaL_checktype(L, 4, LUA_TTABLE);
+    if (!std::isfinite(width) || !std::isfinite(height)) {
+        return luaL_error(L, "ui.canvas expects finite width and height");
+    }
+
+    std::vector<UiCanvasCmd> cmds;
+    parse_lua_canvas_cmds(L, 4, cmds);
 
     float rx = 0.0f, ry = 0.0f;
     bool hovered = false;
@@ -2607,6 +2633,255 @@ int lua_ui_pixel_image(lua_State* L) {
     return 0;
 }
 
+DynamicUiImage* resolve_dynamic_image_arg(lua_State* L, int idx) {
+    if (auto* ud = static_cast<LuaUiImageHandle*>(luaL_testudata(L, idx, kUiImageMetatable))) {
+        auto it = g_host.dynamic_images.find(ud->handle);
+        return (it != g_host.dynamic_images.end()) ? &it->second : nullptr;
+    }
+    if (lua_isstring(L, idx)) {
+        const std::string key = g_host.active_lua_mod_id_utf8 + ":" + lua_tostring(L, idx);
+        auto kit = g_host.dynamic_image_keys.find(key);
+        if (kit == g_host.dynamic_image_keys.end()) return nullptr;
+        auto it = g_host.dynamic_images.find(kit->second);
+        return (it != g_host.dynamic_images.end()) ? &it->second : nullptr;
+    }
+    return nullptr;
+}
+
+int lua_ui_text_box(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
+    size_t len = 0;
+    const char* raw = luaL_checklstring(L, 2, &len);
+    size_t max_len = 512;
+    float height = 0.0f;
+    bool multiline = false;
+    bool read_only = false;
+    std::string placeholder;
+    if (lua_isinteger(L, 3)) {
+        max_len = static_cast<size_t>(std::clamp<lua_Integer>(lua_tointeger(L, 3), 1, 2048));
+    } else if (lua_istable(L, 3)) {
+        lua_getfield(L, 3, "max_len");
+        if (lua_isinteger(L, -1)) {
+            max_len = static_cast<size_t>(std::clamp<lua_Integer>(lua_tointeger(L, -1), 1, 2048));
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "height");
+        if (lua_isnumber(L, -1)) height = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "multiline");
+        if (lua_isboolean(L, -1)) multiline = (lua_toboolean(L, -1) != 0);
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "read_only");
+        if (lua_isboolean(L, -1)) read_only = (lua_toboolean(L, -1) != 0);
+        lua_pop(L, 1);
+        lua_getfield(L, 3, "placeholder");
+        if (lua_isstring(L, -1)) placeholder = lua_tostring(L, -1);
+        lua_pop(L, 1);
+    }
+    std::string value(raw, std::min(len, max_len));
+    const std::string key = g_host.active_draw.panel_key + "##textbox." +
+        std::to_string(++g_host.active_draw.widget_seq) + "." + (label ? label : "");
+    int flags = 0;
+    if (bridge->text_box) {
+        flags = bridge->text_box(bridge->user, key.c_str(), label, value, max_len, height,
+                                 multiline, read_only, placeholder.empty() ? nullptr : placeholder.c_str());
+    } else if (bridge->input_text && !multiline && !read_only) {
+        flags = bridge->input_text(bridge->user, key.c_str(), label, value, max_len);
+    }
+    lua_pushlstring(L, value.data(), value.size());
+    lua_pushboolean(L, (flags & 1) != 0 ? 1 : 0);
+    lua_pushboolean(L, (flags & 2) != 0 ? 1 : 0);
+    return 3;
+}
+
+int lua_ui_combobox(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* label = lua_isstring(L, 1) ? lua_tostring(L, 1) : nullptr;
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const int selected_1 = static_cast<int>(luaL_optinteger(L, 3, 1));
+    float max_height = 156.0f;
+    bool searchable = false;
+    std::string placeholder;
+    if (lua_istable(L, 4)) {
+        lua_getfield(L, 4, "max_height");
+        if (lua_isnumber(L, -1)) max_height = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 4, "searchable");
+        if (lua_isboolean(L, -1)) searchable = (lua_toboolean(L, -1) != 0);
+        lua_pop(L, 1);
+        lua_getfield(L, 4, "placeholder");
+        if (lua_isstring(L, -1)) placeholder = lua_tostring(L, -1);
+        lua_pop(L, 1);
+    }
+    const int n = static_cast<int>(std::min<lua_Integer>(lua_rawlen(L, 2), 256));
+    std::vector<std::string> item_storage;
+    std::vector<std::string> right_storage;
+    std::vector<const char*> item_ptrs;
+    std::vector<const char*> right_ptrs;
+    item_storage.reserve(static_cast<size_t>(n));
+    right_storage.reserve(static_cast<size_t>(n));
+    item_ptrs.reserve(static_cast<size_t>(n));
+    right_ptrs.reserve(static_cast<size_t>(n));
+    for (int i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 2, i);
+        std::string txt;
+        std::string rtxt;
+        if (lua_isstring(L, -1)) {
+            txt = lua_tostring(L, -1);
+        } else if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "label");
+            if (lua_isstring(L, -1)) txt = lua_tostring(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "right");
+            if (lua_isstring(L, -1)) rtxt = lua_tostring(L, -1);
+            lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+        item_storage.push_back(std::move(txt));
+        right_storage.push_back(std::move(rtxt));
+    }
+    for (int i = 0; i < n; ++i) {
+        item_ptrs.push_back(item_storage[static_cast<size_t>(i)].c_str());
+        right_ptrs.push_back(right_storage[static_cast<size_t>(i)].empty()
+            ? nullptr : right_storage[static_cast<size_t>(i)].c_str());
+    }
+    const int clamped_0 = (n > 0) ? std::clamp(selected_1 - 1, 0, n - 1) : -1;
+    const std::string key = g_host.active_draw.panel_key + "##combo." +
+        std::to_string(++g_host.active_draw.widget_seq) + "." + (label ? label : "");
+    int picked_0 = -1;
+    if (bridge->combobox && n > 0) {
+        picked_0 = bridge->combobox(bridge->user, key.c_str(), label,
+                                    item_ptrs.data(), right_ptrs.data(), n, clamped_0,
+                                    max_height, searchable,
+                                    placeholder.empty() ? nullptr : placeholder.c_str());
+    }
+    if (picked_0 >= 0 && picked_0 < n && picked_0 != clamped_0) {
+        lua_pushinteger(L, picked_0 + 1);
+        lua_pushboolean(L, 1);
+    } else {
+        lua_pushinteger(L, n > 0 ? (clamped_0 + 1) : 0);
+        lua_pushboolean(L, 0);
+    }
+    return 2;
+}
+
+int lua_ui_begin_tab_view(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* id = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const int active_1 = static_cast<int>(luaL_optinteger(L, 3, 1));
+    const int n = static_cast<int>(std::min<lua_Integer>(lua_rawlen(L, 2), 24));
+    if (n <= 0) {
+        return luaL_error(L, "ui.begin_tab_view expects a non-empty tabs table");
+    }
+    std::vector<std::string> labels;
+    std::vector<std::string> badges;
+    std::vector<const char*> label_ptrs;
+    std::vector<const char*> badge_ptrs;
+    labels.reserve(static_cast<size_t>(n));
+    badges.reserve(static_cast<size_t>(n));
+    label_ptrs.reserve(static_cast<size_t>(n));
+    badge_ptrs.reserve(static_cast<size_t>(n));
+    for (int i = 1; i <= n; ++i) {
+        lua_rawgeti(L, 2, i);
+        std::string lbl;
+        std::string bdg;
+        if (lua_isstring(L, -1)) {
+            lbl = lua_tostring(L, -1);
+        } else if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "label");
+            if (lua_isstring(L, -1)) lbl = lua_tostring(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "badge");
+            if (lua_isstring(L, -1)) bdg = lua_tostring(L, -1);
+            lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+        labels.push_back(std::move(lbl));
+        badges.push_back(std::move(bdg));
+    }
+    for (int i = 0; i < n; ++i) {
+        label_ptrs.push_back(labels[static_cast<size_t>(i)].c_str());
+        badge_ptrs.push_back(badges[static_cast<size_t>(i)].empty()
+            ? nullptr : badges[static_cast<size_t>(i)].c_str());
+    }
+    const int clamped_0 = std::clamp(active_1 - 1, 0, n - 1);
+    int out_0 = clamped_0;
+    const std::string key = g_host.active_draw.panel_key + "##tabview." + id;
+    if (bridge->begin_tab_view && g_host.active_draw.tab_view_depth < 2) {
+        out_0 = bridge->begin_tab_view(bridge->user, key.c_str(),
+                                       label_ptrs.data(), badge_ptrs.data(), n, clamped_0);
+        out_0 = std::clamp(out_0, 0, n - 1);
+        ++g_host.active_draw.tab_view_depth;
+    }
+    lua_pushinteger(L, out_0 + 1);
+    lua_pushboolean(L, out_0 != clamped_0 ? 1 : 0);
+    return 2;
+}
+
+int lua_ui_end_tab_view(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    if (g_host.active_draw.tab_view_depth > 0) {
+        --g_host.active_draw.tab_view_depth;
+        if (bridge->end_tab_view) bridge->end_tab_view(bridge->user);
+    }
+    return 0;
+}
+
+int lua_ui_image(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    DynamicUiImage* img = resolve_dynamic_image_arg(L, 1);
+    if (!img || img->width <= 0 || img->height <= 0 || img->pixels.empty()) {
+        lua_pushboolean(L, 0);
+        lua_pushnumber(L, 0.0);
+        lua_pushnumber(L, 0.0);
+        lua_pushboolean(L, 0);
+        return 4;
+    }
+    std::string label;
+    float display_w = 0.0f;
+    float display_h = 0.0f;
+    std::vector<UiCanvasCmd> overlays;
+    if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "label");
+        if (lua_isstring(L, -1)) label = lua_tostring(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "width");
+        if (lua_isnumber(L, -1)) display_w = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "height");
+        if (lua_isnumber(L, -1)) display_h = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "overlays");
+        if (lua_istable(L, -1)) {
+            parse_lua_canvas_cmds(L, -1, overlays);
+        }
+        lua_pop(L, 1);
+    }
+    float rx = 0.0f, ry = 0.0f;
+    bool hovered = false;
+    bool clicked = false;
+    const std::string key = g_host.active_draw.panel_key + "##img." + img->key;
+    if (bridge->dynamic_image) {
+        clicked = bridge->dynamic_image(bridge->user, key.c_str(),
+                                        label.empty() ? nullptr : label.c_str(),
+                                        img->width, img->height, img->pixels.data(),
+                                        display_w, display_h,
+                                        overlays.empty() ? nullptr : overlays.data(), overlays.size(),
+                                        &rx, &ry, &hovered);
+    } else if (bridge->pixel_image) {
+        const float scale = (display_w > 0.0f && img->width > 0) ? (display_w / static_cast<float>(img->width)) : 0.0f;
+        bridge->pixel_image(bridge->user, label.empty() ? nullptr : label.c_str(),
+                            img->width, img->height, img->pixels.data(), scale);
+    }
+    lua_pushboolean(L, clicked ? 1 : 0);
+    lua_pushnumber(L, rx);
+    lua_pushnumber(L, ry);
+    lua_pushboolean(L, hovered ? 1 : 0);
+    return 4;
+}
+
 int lua_ui_spacer(lua_State* L) {
     const UiDrawBridge* bridge = require_active_ui_bridge(L);
     const float height = lua_isnumber(L, 1) ? std::clamp(static_cast<float>(lua_tonumber(L, 1)), 0.0f, 128.0f) : 6.0f;
@@ -2626,13 +2901,18 @@ void push_scoped_ui_table(lua_State* L) {
     lua_pushcfunction(L, &lua_ui_slider_int);    lua_setfield(L, -2, "slider_int");
     lua_pushcfunction(L, &lua_ui_stepper);       lua_setfield(L, -2, "stepper");
     lua_pushcfunction(L, &lua_ui_tabs);          lua_setfield(L, -2, "tabs");
+    lua_pushcfunction(L, &lua_ui_begin_tab_view);lua_setfield(L, -2, "begin_tab_view");
+    lua_pushcfunction(L, &lua_ui_end_tab_view);  lua_setfield(L, -2, "end_tab_view");
     lua_pushcfunction(L, &lua_ui_combo);         lua_setfield(L, -2, "combo");
+    lua_pushcfunction(L, &lua_ui_combobox);      lua_setfield(L, -2, "combobox");
     lua_pushcfunction(L, &lua_ui_selectable);    lua_setfield(L, -2, "selectable");
     lua_pushcfunction(L, &lua_ui_listbox);       lua_setfield(L, -2, "listbox");
     lua_pushcfunction(L, &lua_ui_multi_select);  lua_setfield(L, -2, "multi_select");
     lua_pushcfunction(L, &lua_ui_segmented);     lua_setfield(L, -2, "segmented");
     lua_pushcfunction(L, &lua_ui_drag_number);   lua_setfield(L, -2, "drag_number");
     lua_pushcfunction(L, &lua_ui_input_text);    lua_setfield(L, -2, "input_text");
+    lua_pushcfunction(L, &lua_ui_text_box);      lua_setfield(L, -2, "text_box");
+    lua_pushcfunction(L, &lua_ui_text_box);      lua_setfield(L, -2, "textbox");
     lua_pushcfunction(L, &lua_ui_keybind);       lua_setfield(L, -2, "keybind");
     lua_pushcfunction(L, &lua_ui_table);         lua_setfield(L, -2, "table");
     lua_pushcfunction(L, &lua_ui_begin_card);    lua_setfield(L, -2, "begin_card");
@@ -2644,6 +2924,7 @@ void push_scoped_ui_table(lua_State* L) {
     lua_pushcfunction(L, &lua_ui_plot_bars);     lua_setfield(L, -2, "plot_bars");
     lua_pushcfunction(L, &lua_ui_canvas);        lua_setfield(L, -2, "canvas");
     lua_pushcfunction(L, &lua_ui_pixel_image);   lua_setfield(L, -2, "pixel_image");
+    lua_pushcfunction(L, &lua_ui_image);         lua_setfield(L, -2, "image");
     lua_pushcfunction(L, &lua_ui_presets);       lua_setfield(L, -2, "presets");
     lua_pushcfunction(L, &lua_ui_row);           lua_setfield(L, -2, "row");
     lua_pushcfunction(L, &lua_ui_badge);         lua_setfield(L, -2, "badge");
@@ -3898,6 +4179,320 @@ int lua_dt_ui_screen_size(lua_State* L) {
     lua_pushnumber(L, g_host.last_viewport_w);
     lua_pushnumber(L, g_host.last_viewport_h);
     return 2;
+}
+
+DynamicUiImage* check_ui_image_ud(lua_State* L, int idx) {
+    auto* ud = static_cast<LuaUiImageHandle*>(luaL_checkudata(L, idx, kUiImageMetatable));
+    auto it = g_host.dynamic_images.find(ud->handle);
+    if (it == g_host.dynamic_images.end()) {
+        luaL_error(L, "DtUiImage has been destroyed");
+        return nullptr;
+    }
+    return &it->second;
+}
+
+int lua_ui_image_size(lua_State* L) {
+    auto* ud = static_cast<LuaUiImageHandle*>(luaL_checkudata(L, 1, kUiImageMetatable));
+    auto it = g_host.dynamic_images.find(ud->handle);
+    if (it == g_host.dynamic_images.end()) {
+        lua_pushinteger(L, 0);
+        lua_pushinteger(L, 0);
+        return 2;
+    }
+    lua_pushinteger(L, it->second.width);
+    lua_pushinteger(L, it->second.height);
+    return 2;
+}
+
+int lua_ui_image_clear(lua_State* L) {
+    DynamicUiImage* img = check_ui_image_ud(L, 1);
+    const uint32_t col = lua_isnoneornil(L, 2) ? 0u : parse_lua_ui_color(L, 2);
+    std::fill(img->pixels.begin(), img->pixels.end(), col);
+    return 0;
+}
+
+int lua_ui_image_set_pixel(lua_State* L) {
+    DynamicUiImage* img = check_ui_image_ud(L, 1);
+    const int x = static_cast<int>(luaL_checkinteger(L, 2));
+    const int y = static_cast<int>(luaL_checkinteger(L, 3));
+    const uint32_t col = parse_lua_ui_color(L, 4);
+    if (x >= 0 && x < img->width && y >= 0 && y < img->height) {
+        img->pixels[static_cast<size_t>(y) * static_cast<size_t>(img->width) + static_cast<size_t>(x)] = col;
+    }
+    return 0;
+}
+
+int lua_ui_image_fill_rect(lua_State* L) {
+    DynamicUiImage* img = check_ui_image_ud(L, 1);
+    const int rx = static_cast<int>(luaL_checkinteger(L, 2));
+    const int ry = static_cast<int>(luaL_checkinteger(L, 3));
+    const int rw = static_cast<int>(luaL_checkinteger(L, 4));
+    const int rh = static_cast<int>(luaL_checkinteger(L, 5));
+    const uint32_t col = parse_lua_ui_color(L, 6);
+    if (rw <= 0 || rh <= 0) return 0;
+    const int x0 = std::max(0, rx);
+    const int y0 = std::max(0, ry);
+    const int x1 = std::min(img->width, rx + rw);
+    const int y1 = std::min(img->height, ry + rh);
+    for (int y = y0; y < y1; ++y) {
+        uint32_t* row = img->pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(img->width);
+        for (int x = x0; x < x1; ++x) row[x] = col;
+    }
+    return 0;
+}
+
+int lua_ui_image_draw_line(lua_State* L) {
+    DynamicUiImage* img = check_ui_image_ud(L, 1);
+    int x0 = static_cast<int>(luaL_checkinteger(L, 2));
+    int y0 = static_cast<int>(luaL_checkinteger(L, 3));
+    const int x1 = static_cast<int>(luaL_checkinteger(L, 4));
+    const int y1 = static_cast<int>(luaL_checkinteger(L, 5));
+    const uint32_t col = parse_lua_ui_color(L, 6);
+    const int dx = std::abs(x1 - x0);
+    const int dy = -std::abs(y1 - y0);
+    const int sx = (x0 < x1) ? 1 : -1;
+    const int sy = (y0 < y1) ? 1 : -1;
+    int err = dx + dy;
+    for (int step = 0; step < 512; ++step) {
+        if (x0 >= 0 && x0 < img->width && y0 >= 0 && y0 < img->height) {
+            img->pixels[static_cast<size_t>(y0) * static_cast<size_t>(img->width) + static_cast<size_t>(x0)] = col;
+        }
+        if (x0 == x1 && y0 == y1) break;
+        const int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+    return 0;
+}
+
+int lua_ui_image_draw_circle(lua_State* L) {
+    DynamicUiImage* img = check_ui_image_ud(L, 1);
+    const int cx = static_cast<int>(luaL_checkinteger(L, 2));
+    const int cy = static_cast<int>(luaL_checkinteger(L, 3));
+    const int r = std::clamp<int>(static_cast<int>(luaL_checkinteger(L, 4)), 0, kMaxDynamicUiImageDim);
+    const uint32_t col = parse_lua_ui_color(L, 5);
+    const bool filled = lua_isnoneornil(L, 6) ? true : (lua_toboolean(L, 6) != 0);
+    const int r2 = r * r;
+    const int inner2 = std::max(0, (r - 1) * (r - 1));
+    const int y0 = std::max(0, cy - r);
+    const int y1 = std::min(img->height - 1, cy + r);
+    const int x0 = std::max(0, cx - r);
+    const int x1 = std::min(img->width - 1, cx + r);
+    for (int y = y0; y <= y1; ++y) {
+        const int dy = y - cy;
+        for (int x = x0; x <= x1; ++x) {
+            const int dx = x - cx;
+            const int d2 = dx * dx + dy * dy;
+            if (d2 <= r2 && (filled || d2 >= inner2)) {
+                img->pixels[static_cast<size_t>(y) * static_cast<size_t>(img->width) + static_cast<size_t>(x)] = col;
+            }
+        }
+    }
+    return 0;
+}
+
+int lua_ui_image_blit_heightmap(lua_State* L) {
+    DynamicUiImage* img = check_ui_image_ud(L, 1);
+    const double min_x = luaL_checknumber(L, 2);
+    const double min_z = luaL_checknumber(L, 3);
+    const double max_x = luaL_checknumber(L, 4);
+    const double max_z = luaL_checknumber(L, 5);
+    if (!std::isfinite(min_x) || !std::isfinite(min_z) || !std::isfinite(max_x) || !std::isfinite(max_z) ||
+        max_x <= min_x || max_z <= min_z) {
+        return luaL_error(L, "blit_heightmap expects finite bounds with max_x > min_x and max_z > min_z");
+    }
+    bool has_min_y = false, has_max_y = false, has_water_y = false;
+    float fixed_min_y = 0.0f, fixed_max_y = 0.0f, water_y = 0.0f;
+    bool contours = true;
+    float contour_step = 4.0f;
+    if (lua_istable(L, 6)) {
+        lua_getfield(L, 6, "min_y");
+        if (lua_isnumber(L, -1)) { has_min_y = true; fixed_min_y = static_cast<float>(lua_tonumber(L, -1)); }
+        lua_pop(L, 1);
+        lua_getfield(L, 6, "max_y");
+        if (lua_isnumber(L, -1)) { has_max_y = true; fixed_max_y = static_cast<float>(lua_tonumber(L, -1)); }
+        lua_pop(L, 1);
+        lua_getfield(L, 6, "water_y");
+        if (lua_isnumber(L, -1)) { has_water_y = true; water_y = static_cast<float>(lua_tonumber(L, -1)); }
+        lua_pop(L, 1);
+        lua_getfield(L, 6, "contours");
+        if (lua_isboolean(L, -1)) contours = (lua_toboolean(L, -1) != 0);
+        lua_pop(L, 1);
+        lua_getfield(L, 6, "contour_step");
+        if (lua_isnumber(L, -1)) contour_step = std::clamp(static_cast<float>(lua_tonumber(L, -1)), 0.5f, 100.0f);
+        lua_pop(L, 1);
+    }
+    const int w = img->width;
+    const int h = img->height;
+    const size_t total = static_cast<size_t>(w) * static_cast<size_t>(h);
+    std::vector<float> heights(total, 0.0f);
+    std::vector<uint8_t> valid(total, 0u);
+    float min_h = 1.0e9f;
+    float max_h = -1.0e9f;
+    size_t valid_count = 0;
+    for (int py = 0; py < h; ++py) {
+        const float tz = (h > 1) ? (static_cast<float>(py) / static_cast<float>(h - 1)) : 0.5f;
+        const float wz = static_cast<float>(min_z + (max_z - min_z) * static_cast<double>(tz));
+        for (int px = 0; px < w; ++px) {
+            const float tx = (w > 1) ? (static_cast<float>(px) / static_cast<float>(w - 1)) : 0.5f;
+            const float wx = static_cast<float>(min_x + (max_x - min_x) * static_cast<double>(tx));
+            float y_val = 0.0f;
+            if (world_hud_query_height_at(wx, wz, y_val) && std::isfinite(y_val)) {
+                const size_t idx = static_cast<size_t>(py) * static_cast<size_t>(w) + static_cast<size_t>(px);
+                heights[idx] = y_val;
+                valid[idx] = 1u;
+                if (y_val < min_h) min_h = y_val;
+                if (y_val > max_h) max_h = y_val;
+                ++valid_count;
+            }
+        }
+    }
+    if (valid_count == 0) {
+        lua_pushboolean(L, 0);
+        lua_pushnumber(L, 0.0);
+        lua_pushnumber(L, 0.0);
+        return 3;
+    }
+    const float lo = has_min_y ? fixed_min_y : min_h;
+    const float hi = has_max_y ? fixed_max_y : max_h;
+    const float span = std::max(1.0f, hi - lo);
+    const float cell_world = std::max(0.5f, static_cast<float>((max_x - min_x) / std::max(1, w - 1)));
+    for (int py = 0; py < h; ++py) {
+        for (int px = 0; px < w; ++px) {
+            const size_t idx = static_cast<size_t>(py) * static_cast<size_t>(w) + static_cast<size_t>(px);
+            if (!valid[idx]) {
+                img->pixels[idx] = rgba_col32(28, 34, 42);
+                continue;
+            }
+            const float yv = heights[idx];
+            const float t = std::clamp((yv - lo) / span, 0.0f, 1.0f);
+            // Directional NW hillshading from neighbors
+            const int xl = std::max(0, px - 1);
+            const int xr = std::min(w - 1, px + 1);
+            const int yu = std::max(0, py - 1);
+            const int yd = std::min(h - 1, py + 1);
+            const size_t il = static_cast<size_t>(py) * static_cast<size_t>(w) + static_cast<size_t>(xl);
+            const size_t ir = static_cast<size_t>(py) * static_cast<size_t>(w) + static_cast<size_t>(xr);
+            const size_t iu = static_cast<size_t>(yu) * static_cast<size_t>(w) + static_cast<size_t>(px);
+            const size_t id = static_cast<size_t>(yd) * static_cast<size_t>(w) + static_cast<size_t>(px);
+            const float hl = valid[il] ? heights[il] : yv;
+            const float hr = valid[ir] ? heights[ir] : yv;
+            const float hu = valid[iu] ? heights[iu] : yv;
+            const float hd = valid[id] ? heights[id] : yv;
+            const float dx = (hr - hl) / (2.0f * cell_world);
+            const float dz = (hd - hu) / (2.0f * cell_world);
+            const float shade = std::clamp(1.0f - (dx * 0.45f + dz * 0.45f), 0.70f, 1.24f);
+
+            float r = 0.0f, g = 0.0f, b = 0.0f;
+            if (has_water_y && yv < water_y) {
+                r = 56.0f; g = 104.0f; b = 138.0f;
+            } else if (t < 0.35f) {
+                const float k = t / 0.35f;
+                r = 68.0f + k * 42.0f;
+                g = 94.0f + k * 34.0f;
+                b = 64.0f + k * 14.0f;
+            } else if (t < 0.72f) {
+                const float k = (t - 0.35f) / 0.37f;
+                r = 110.0f + k * 66.0f;
+                g = 128.0f + k * 24.0f;
+                b = 78.0f + k * 16.0f;
+            } else {
+                const float k = (t - 0.72f) / 0.28f;
+                r = 176.0f + k * 48.0f;
+                g = 152.0f + k * 56.0f;
+                b = 94.0f + k * 82.0f;
+            }
+            r *= shade; g *= shade; b *= shade;
+            if (contours && contour_step > 0.0f) {
+                const int band = static_cast<int>(std::floor(yv / contour_step));
+                const int band_r = static_cast<int>(std::floor(hr / contour_step));
+                const int band_d = static_cast<int>(std::floor(hd / contour_step));
+                if (band != band_r || band != band_d) {
+                    r *= 0.80f; g *= 0.80f; b *= 0.80f;
+                }
+            }
+            img->pixels[idx] = rgba_col32(
+                static_cast<uint8_t>(std::clamp(r, 0.0f, 255.0f)),
+                static_cast<uint8_t>(std::clamp(g, 0.0f, 255.0f)),
+                static_cast<uint8_t>(std::clamp(b, 0.0f, 255.0f)));
+        }
+    }
+    lua_pushboolean(L, 1);
+    lua_pushnumber(L, min_h);
+    lua_pushnumber(L, max_h);
+    return 3;
+}
+
+int lua_ui_image_destroy(lua_State* L) {
+    auto* ud = static_cast<LuaUiImageHandle*>(luaL_checkudata(L, 1, kUiImageMetatable));
+    auto it = g_host.dynamic_images.find(ud->handle);
+    if (it != g_host.dynamic_images.end()) {
+        g_host.dynamic_image_keys.erase(it->second.key);
+        auto cnt = g_host.dynamic_images_per_mod.find(it->second.mod_id);
+        if (cnt != g_host.dynamic_images_per_mod.end() && cnt->second > 0) --cnt->second;
+        g_host.dynamic_images.erase(it);
+    }
+    ud->handle = 0;
+    return 0;
+}
+
+int lua_dt_ui_create_image(lua_State* L) {
+    const char* raw_id = luaL_checkstring(L, 1);
+    const int width = static_cast<int>(luaL_checkinteger(L, 2));
+    const int height = static_cast<int>(luaL_checkinteger(L, 3));
+    if (!raw_id || !*raw_id) {
+        return luaL_error(L, "dt.ui.create_image expects a non-empty string id");
+    }
+    if (width < 1 || width > kMaxDynamicUiImageDim || height < 1 || height > kMaxDynamicUiImageDim) {
+        return luaL_error(L, "dt.ui.create_image expects width and height between 1 and 128");
+    }
+    const std::string key = g_host.active_lua_mod_id_utf8 + ":" + raw_id;
+    uint64_t handle = 0;
+    auto kit = g_host.dynamic_image_keys.find(key);
+    if (kit != g_host.dynamic_image_keys.end()) {
+        handle = kit->second;
+        DynamicUiImage& existing = g_host.dynamic_images[handle];
+        existing.width = width;
+        existing.height = height;
+        existing.pixels.assign(static_cast<size_t>(width) * static_cast<size_t>(height), rgba_col32(28, 34, 42));
+    } else {
+        size_t& count = g_host.dynamic_images_per_mod[g_host.current_mod_id];
+        if (count >= kMaxDynamicUiImagesPerMod) {
+            return luaL_error(L, "dt.ui.create_image limit exceeded (max 16 images per mod)");
+        }
+        handle = g_host.next_handle++;
+        DynamicUiImage img{};
+        img.handle = handle;
+        img.mod_id = g_host.current_mod_id;
+        img.key = key;
+        img.width = width;
+        img.height = height;
+        img.pixels.assign(static_cast<size_t>(width) * static_cast<size_t>(height), rgba_col32(28, 34, 42));
+        g_host.dynamic_images.emplace(handle, std::move(img));
+        g_host.dynamic_image_keys[key] = handle;
+        ++count;
+    }
+    auto* ud = static_cast<LuaUiImageHandle*>(lua_newuserdata(L, sizeof(LuaUiImageHandle)));
+    ud->handle = handle;
+    luaL_getmetatable(L, kUiImageMetatable);
+    lua_setmetatable(L, -2);
+    return 1;
+}
+
+int lua_dt_ui_get_image(lua_State* L) {
+    const char* raw_id = luaL_checkstring(L, 1);
+    const std::string key = g_host.active_lua_mod_id_utf8 + ":" + raw_id;
+    auto kit = g_host.dynamic_image_keys.find(key);
+    if (kit == g_host.dynamic_image_keys.end() ||
+        g_host.dynamic_images.find(kit->second) == g_host.dynamic_images.end()) {
+        lua_pushnil(L);
+        return 1;
+    }
+    auto* ud = static_cast<LuaUiImageHandle*>(lua_newuserdata(L, sizeof(LuaUiImageHandle)));
+    ud->handle = kit->second;
+    luaL_getmetatable(L, kUiImageMetatable);
+    lua_setmetatable(L, -2);
+    return 1;
 }
 
 // --- dt.world / dt.camera / dt.map / dt.hud bindings (v0.8.8) ---
@@ -5201,6 +5796,10 @@ bool invoke_hud_callback_locked(lua_State* L, std::vector<RegisteredHudCallback>
         --g_host.active_draw.card_depth;
         if (bridge.end_card) bridge.end_card(bridge.user);
     }
+    while (g_host.active_draw.tab_view_depth > 0) {
+        --g_host.active_draw.tab_view_depth;
+        if (bridge.end_tab_view) bridge.end_tab_view(bridge.user);
+    }
     while (g_host.active_draw.scroll_depth > 0) {
         --g_host.active_draw.scroll_depth;
         if (bridge.end_scroll) bridge.end_scroll(bridge.user);
@@ -5490,6 +6089,10 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "remove_toolbar_button");
     lua_pushcfunction(L, &lua_dt_ui_screen_size);
     lua_setfield(L, -2, "screen_size");
+    lua_pushcfunction(L, &lua_dt_ui_create_image);
+    lua_setfield(L, -2, "create_image");
+    lua_pushcfunction(L, &lua_dt_ui_get_image);
+    lua_setfield(L, -2, "get_image");
     lua_setfield(L, -2, "ui");
 
     // Pre-allocate reusable `dt.mod`, `frame`, and scoped `ui` tables to avoid per-frame GC churn.
@@ -5524,6 +6127,24 @@ bool ensure_lua_vm_locked() {
     // Register metatable for lazy `ctx.text` / `ctx.size` on `dt.on_resource`.
     if (luaL_newmetatable(L, kResourceCtxMetatable)) {
         lua_pushcfunction(L, &lua_resource_ctx_index);
+        lua_setfield(L, -2, "__index");
+    }
+    lua_pop(L, 1);
+
+    // Register metatable for retained dynamic UI images (`dt.ui.create_image`).
+    if (luaL_newmetatable(L, kUiImageMetatable)) {
+        static const luaL_Reg ui_image_methods[] = {
+            {"size", lua_ui_image_size},
+            {"clear", lua_ui_image_clear},
+            {"set_pixel", lua_ui_image_set_pixel},
+            {"fill_rect", lua_ui_image_fill_rect},
+            {"draw_line", lua_ui_image_draw_line},
+            {"draw_circle", lua_ui_image_draw_circle},
+            {"blit_heightmap", lua_ui_image_blit_heightmap},
+            {"destroy", lua_ui_image_destroy},
+            {nullptr, nullptr},
+        };
+        luaL_newlib(L, ui_image_methods);
         lua_setfield(L, -2, "__index");
     }
     lua_pop(L, 1);
@@ -6545,6 +7166,10 @@ void script_host_render_ui_panels(const UiDrawBridge& bridge) {
         while (g_host.active_draw.card_depth > 0) {
             --g_host.active_draw.card_depth;
             if (bridge.end_card) bridge.end_card(bridge.user);
+        }
+        while (g_host.active_draw.tab_view_depth > 0) {
+            --g_host.active_draw.tab_view_depth;
+            if (bridge.end_tab_view) bridge.end_tab_view(bridge.user);
         }
         while (g_host.active_draw.scroll_depth > 0) {
             --g_host.active_draw.scroll_depth;

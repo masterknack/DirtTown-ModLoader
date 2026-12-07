@@ -299,6 +299,7 @@ local function clear_session()
     session_start_time, session_distance_m, session_last_pos, session_start_credits = nil, 0, nil, nil
     speed_history, speed_tick_accum = {}, 0
     heightmap_cache_site, heightmap_cache_pixels, heightmap_cache_range = nil, nil, nil
+    site_map_site, site_map_range = nil, nil
     teleport_x, teleport_z, waypoint_index = nil, nil, 1
     pending_paint = nil
     target_vehicle_index = 1
@@ -324,6 +325,11 @@ local fly_hotkey_handle = nil
 local speed_history = {}
 local speed_tick_accum = 0
 local paint_part_filter = ""
+local waypoint_note_draft = ""
+local waypoint_note_slot = 0
+local site_map_img = nil
+local site_map_site = nil
+local site_map_range = nil
 local heightmap_cache_site = nil
 local heightmap_cache_pixels = nil
 local heightmap_cache_range = nil
@@ -587,12 +593,39 @@ local function draw_teleport_options(ui, map, player)
         if ui.button("Teleport to coordinates") then queue_teleport({x = teleport_x, z = teleport_z}) end
         if dt.has("storage") and type(map.id) == "string" and #map.id <= 64
             and map.id:match("^[%w_%-]+$") then
-            if ui.button("Next waypoint slot") then waypoint_index = waypoint_index % 3 + 1 end
+            local slot_items = {}
+            for s = 1, 3 do
+                local sk = "teleport_waypoint_" .. map.id .. "_" .. s
+                local sw = dt.storage.get(sk)
+                local sv = type(sw) == "table" and type(sw.x) == "number" and type(sw.z) == "number"
+                    and sw.x >= bounds.min_x and sw.x <= bounds.max_x
+                    and sw.z >= bounds.min_z and sw.z <= bounds.max_z
+                local lbl = (sv and type(sw.note) == "string" and sw.note ~= "")
+                    and string.format("Slot %d: %s", s, sw.note)
+                    or ("Slot " .. s)
+                local rgt = sv and string.format("%.0f, %.0f", sw.x, sw.z) or "empty"
+                slot_items[s] = {label = lbl, right = rgt}
+            end
+            if type(ui.combobox) == "function" then
+                waypoint_index = ui.combobox("Waypoint slot", slot_items, waypoint_index, {max_height = 110})
+            else
+                if ui.button("Next waypoint slot") then waypoint_index = waypoint_index % 3 + 1 end
+            end
             local key = "teleport_waypoint_" .. map.id .. "_" .. waypoint_index
             local waypoint = dt.storage.get(key)
             local valid = type(waypoint) == "table" and type(waypoint.x) == "number"
                 and type(waypoint.z) == "number" and waypoint.x >= bounds.min_x and waypoint.x <= bounds.max_x
                 and waypoint.z >= bounds.min_z and waypoint.z <= bounds.max_z
+            if waypoint_note_slot ~= waypoint_index then
+                waypoint_note_slot = waypoint_index
+                waypoint_note_draft = (valid and type(waypoint.note) == "string") and waypoint.note or ""
+            end
+            if type(ui.text_box) == "function" then
+                waypoint_note_draft = ui.text_box("Waypoint note", waypoint_note_draft, {
+                    max_len = 36,
+                    placeholder = "Optional label (e.g. Quarry)...",
+                })
+            end
             local dist_text = ""
             if valid and player and player.pos then
                 local dx, dz = waypoint.x - player.pos.x, waypoint.z - player.pos.z
@@ -602,11 +635,21 @@ local function draw_teleport_options(ui, map, player)
                 waypoint_index, waypoint.x, waypoint.z, dist_text)
                 or ("Waypoint " .. waypoint_index .. " is empty or outside this site's bounds."), "muted")
             local save = ui.button("Save current position to slot")
-            local clear = valid and ui.button("Clear waypoint slot")
+            local clear = false
+            if valid then
+                ui.same_line()
+                clear = ui.button("Clear waypoint slot")
+            end
             if save or clear then
-                local value = not clear and {x = player.pos.x, z = player.pos.z} or nil
+                local note_val = (type(waypoint_note_draft) == "string" and waypoint_note_draft ~= "")
+                    and waypoint_note_draft or nil
+                local value = not clear and {x = player.pos.x, z = player.pos.z, note = note_val} or nil
                 local ok = dt.storage.set(key, value) and dt.storage.save()
-                if not ok then dt.storage.set(key, waypoint) end
+                if not ok then
+                    dt.storage.set(key, waypoint)
+                elseif clear then
+                    waypoint_note_draft = ""
+                end
                 report(ok and (clear and "Waypoint cleared." or "Waypoint saved.") or "Could not save waypoint.", ok)
             elseif valid and ui.button("Teleport to waypoint slot") then
                 queue_teleport({x = waypoint.x, z = waypoint.z})
@@ -686,31 +729,149 @@ local function ui_tooltip(ui, text)
     if type(ui.tooltip) == "function" then ui.tooltip(text) end
 end
 
-local function ui_combo(ui, label, items, index, prev_lbl, next_lbl)
+local function ui_begin_card(ui, title, subtitle, kind)
+    if type(ui.begin_card) == "function" then
+        ui.begin_card(title, subtitle, kind)
+        return true
+    end
+    return false
+end
+
+local function ui_end_card(ui, opened)
+    if opened and type(ui.end_card) == "function" then ui.end_card() end
+end
+
+local function ui_begin_cols(ui, count)
+    if type(ui.begin_columns) == "function" then
+        ui.begin_columns(count)
+        return true
+    end
+    return false
+end
+
+local function ui_next_col(ui, opened)
+    if opened and type(ui.next_column) == "function" then ui.next_column() end
+end
+
+local function ui_end_cols(ui, opened)
+    if opened and type(ui.end_columns) == "function" then ui.end_columns() end
+end
+
+local function ui_combo(ui, label, items, index, prev_lbl, next_lbl, opts)
+    if type(ui.combobox) == "function" then return ui.combobox(label, items, index, opts) end
     if type(ui.combo) == "function" then return ui.combo(label, items, index) end
     local next_idx, changed = index, false
     if ui.button(prev_lbl) then next_idx = (index - 2) % #items + 1; changed = true end
     ui.same_line()
     if ui.button(next_lbl) then next_idx = index % #items + 1; changed = true end
-    ui.text(string.format("%s: %s (%d / %d)", label, items[next_idx], next_idx, #items))
+    local item_lbl = type(items[next_idx]) == "table" and items[next_idx].label or items[next_idx]
+    ui.text(string.format("%s: %s (%d / %d)", label, tostring(item_lbl), next_idx, #items))
     return next_idx, changed
+end
+
+local function draw_dynamic_site_map(ui, map, player, session)
+    local b = map and map.bounds
+    if not b then return end
+    local has_dyn_img = type(dt.ui.create_image) == "function" and type(ui.image) == "function"
+    local has_canvas = type(ui.canvas) == "function"
+    if not (has_dyn_img or has_canvas) then return end
+    if type(ui.section) == "function" and not ui.section("Dynamic site map & radar", false) then return end
+
+    local span_x = math.max(1, b.max_x - b.min_x)
+    local span_z = math.max(1, b.max_z - b.min_z)
+    local cw, ch = 412, 186
+    local pad = 6
+    local function to_px(wx, wz)
+        return pad + ((wx - b.min_x) / span_x) * (cw - pad * 2),
+               pad + ((wz - b.min_z) / span_z) * (ch - pad * 2)
+    end
+
+    local overlays = {
+        {"border", 1, 1, cw - 2, ch - 2, {0.82, 0.76, 0.62, 0.72}, 1.5},
+        {"line", cw * 0.5, 4, cw * 0.5, ch - 4, {0.95, 0.92, 0.84, 0.25}, 1},
+        {"line", 4, ch * 0.5, cw - 4, ch * 0.5, {0.95, 0.92, 0.84, 0.25}, 1},
+        {"text", cw * 0.5 - 4, 4, "N", {0.96, 0.92, 0.82, 0.9}},
+    }
+    if dt.has("vehicle_api") then
+        for _, v in ipairs(dt.vehicle.list()) do
+            if v.name ~= "walker" and v.pos then
+                local vx, vy = to_px(v.pos.x, v.pos.z)
+                overlays[#overlays + 1] = {"dot", vx, vy, v.active and 4.5 or 3.2,
+                    v.active and {0.22, 0.92, 0.50, 1} or {0.96, 0.70, 0.22, 0.96}}
+            end
+        end
+    end
+    if marker_position then
+        local mx, my = to_px(marker_position.x, marker_position.z)
+        overlays[#overlays + 1] = {"dot", mx, my, 4.2, {0.96, 0.30, 0.28, 1}}
+        overlays[#overlays + 1] = {"text", mx + 6, my - 6, "M", {1.0, 0.88, 0.86, 1}}
+    end
+    local px, py = to_px(player.pos.x, player.pos.z)
+    local hy = player.yaw or 0
+    overlays[#overlays + 1] = {"line", px, py, px + math.sin(hy) * 14, py - math.cos(hy) * 14, {0.32, 0.94, 1.0, 1}, 2.2}
+    overlays[#overlays + 1] = {"dot", px, py, 4.4, {0.22, 0.82, 1.0, 1}}
+    overlays[#overlays + 1] = {"text", 6, ch - 18, "Click terrain to teleport", {0.95, 0.93, 0.88, 0.92}}
+
+    local clicked, rx, ry = false, 0, 0
+    if has_dyn_img then
+        if not site_map_img then
+            site_map_img = dt.ui.create_image("trainer_site_map", 64, 64)
+        end
+        local need_refresh = (site_map_site ~= map.id)
+        if not need_refresh and type(ui.small_button) == "function"
+            and ui.small_button("Refresh terrain heightmap") then
+            need_refresh = true
+        end
+        if need_refresh and site_map_img then
+            local ok_hm, lo, hi = site_map_img:blit_heightmap(b.min_x, b.min_z, b.max_x, b.max_z, {
+                contours = true, contour_step = 4.0,
+            })
+            if ok_hm then
+                site_map_site = map.id
+                site_map_range = string.format("Topography %.0f..%.0f m  |  %.0f x %.0f m", lo, hi, span_x, span_z)
+            else
+                site_map_img:clear({0.14, 0.17, 0.21, 1})
+                site_map_site = map.id
+                site_map_range = string.format("Site bounds  %.0f x %.0f m", span_x, span_z)
+            end
+        end
+        clicked, rx, ry = ui.image(site_map_img, {
+            label = site_map_range,
+            width = cw,
+            height = ch,
+            overlays = overlays,
+        })
+        ui_tooltip(ui, "Live hillshaded terrain + contours. Cyan=player, Green=active, Amber=vehicles, Red=marker. Click to teleport.")
+    else
+        clicked, rx, ry = ui.canvas("site_radar", cw, ch, overlays)
+        ui_tooltip(ui, "Cyan=player, Amber=vehicles, Red=marker. Click anywhere on the radar to teleport there.")
+    end
+    if clicked and has_teleport and (player.mode == "on_foot" or has_vehicle_teleport)
+        and (not session or session.local_mutations) then
+        local wx = b.min_x + math.max(0, math.min(1, (rx - pad) / (cw - pad * 2))) * span_x
+        local wz = b.min_z + math.max(0, math.min(1, (ry - pad) / (ch - pad * 2))) * span_z
+        queue_teleport({x = wx, z = wz})
+    end
 end
 
 local function draw_player(ui)
     local map = dt.has("map_api") and dt.map.current()
+    local session = dt.has("game_session") and dt.game.session()
+    local player = local_player()
+    local map_sub = map and string.format("%s (%s)", map.name, map.id) or "Map unavailable"
+    local c1 = ui_begin_card(ui, "Telemetry", map_sub, "info")
     if map then
         ui_row(ui, "Map", string.format("%s (%s)", map.name, map.id))
     else
         ui.text("Current map unavailable.", "muted")
     end
-    local session = dt.has("game_session") and dt.game.session()
     if session then
         local label = session.role and (session.mode .. " (" .. session.role .. ")") or session.mode
         ui_row(ui, "Session", label, session.local_mutations and "ok" or "warn")
     end
-    local player = local_player()
     if not player then
         ui.text("Local player snapshot unavailable.", "muted")
+        ui_end_card(ui, c1)
         return
     end
     if type(ui.badge) == "function" then
@@ -724,28 +885,50 @@ local function draw_player(ui)
     else
         ui.text(player.mode == "seated" and ("Driving " .. player.name) or "On foot")
     end
-    ui_row(ui, "Position (m)", string.format("X %.1f  Y %.1f  Z %.1f", player.pos.x, player.pos.y, player.pos.z))
-    ui_row(ui, "Speed / Heading", string.format("%.1f km/h  |  %.0f deg",
+    local cols = ui_begin_cols(ui, 2)
+    ui_row(ui, "Position", string.format("%.1f, %.1f, %.1f", player.pos.x, player.pos.y, player.pos.z))
+    ui_row(ui, "Speed", string.format("%.1f km/h  |  %.0f deg",
         player.speed_kmh, math.deg(player.yaw) % 360))
-    ui_row(ui, "Velocity (m/s)", string.format("X %.1f  Y %.1f  Z %.1f", player.vel.x, player.vel.y, player.vel.z))
+    ui_next_col(ui, cols)
+    ui_row(ui, "Velocity", string.format("%.1f, %.1f, %.1f m/s", player.vel.x, player.vel.y, player.vel.z))
     if player.mode == "seated" then
         ui_row(ui, "Engine", player.rpm and string.format("%.0f RPM", player.rpm) or "Unavailable",
             player.rpm and nil or "muted")
     end
+    ui_end_cols(ui, cols)
     local stats_line = format_session_stats()
     if stats_line then ui.text(stats_line, "muted") end
+    if dt.has("map_api") then
+        local mcols = ui_begin_cols(ui, 2)
+        if ui.button("Mark current position") then
+            local ok = dt.map.set_marker("trainer_position", {
+                x = player.pos.x, z = player.pos.z, label = "Trainer position",
+            })
+            if ok then marker_position = {x = player.pos.x, z = player.pos.z} end
+            report(ok and "Position marked on the map." or "Map marker unavailable.", ok)
+        end
+        if not mcols then ui.same_line() else ui_next_col(ui, mcols) end
+        if ui.button("Remove position marker") then
+            dt.map.remove_marker("trainer_position")
+            marker_position = nil
+            report("Trainer position marker removed.", true)
+        end
+        ui_end_cols(ui, mcols)
+    end
+    ui_end_card(ui, c1)
+
+    draw_dynamic_site_map(ui, map, player, session)
+
     if has_fly then
-        ui.separator()
         local fly_state = dt.player.fly and dt.player.fly() or nil
         local fly_active = fly_state and fly_state.active == true or false
         if fly_state then
             fly_noclip = fly_state.noclip
             fly_speed = fly_state.speed or fly_speed
         end
-        if type(ui.badge) == "function" and fly_active then
-            ui_badge(ui, fly_noclip and "NOCLIP" or "FLY", "live")
-            ui.same_line()
-        end
+        local cfly = ui_begin_card(ui, "Fly & No Clip",
+            fly_active and (fly_noclip and "Active (No Clip)" or "Active (Terrain Clamp)") or "On-foot free flight",
+            fly_active and "ok" or "muted")
         if player.mode ~= "on_foot" then
             ui.text("Fly / No Clip requires being on foot.", "muted")
         elseif session and not session.local_mutations then
@@ -803,104 +986,13 @@ local function draw_player(ui)
                 end
             end
         end
+        ui_end_card(ui, cfly)
     end
-    if type(ui.canvas) == "function" and map and map.bounds and type(ui.section) == "function"
-        and ui.section("Site radar & terrain map", false) then
-        local b = map.bounds
-        local span_x = math.max(1, b.max_x - b.min_x)
-        local span_z = math.max(1, b.max_z - b.min_z)
-        local cw, ch = 260, 150
-        local function to_px(wx, wz)
-            return 6 + ((wx - b.min_x) / span_x) * (cw - 12),
-                   6 + ((wz - b.min_z) / span_z) * (ch - 12)
-        end
-        local cmds = {
-            {"border", 1, 1, cw - 2, ch - 2, {0.48, 0.54, 0.62, 0.85}, 1.5},
-            {"line", cw * 0.5, 4, cw * 0.5, ch - 4, {0.32, 0.38, 0.46, 0.55}, 1},
-            {"line", 4, ch * 0.5, cw - 4, ch * 0.5, {0.32, 0.38, 0.46, 0.55}, 1},
-        }
-        if dt.has("vehicle_api") then
-            for _, v in ipairs(dt.vehicle.list()) do
-                if v.name ~= "walker" and v.pos then
-                    local vx, vy = to_px(v.pos.x, v.pos.z)
-                    cmds[#cmds + 1] = {"dot", vx, vy, v.active and 4.5 or 3.0,
-                        v.active and {0.22, 0.85, 0.48, 1} or {0.88, 0.66, 0.24, 0.95}}
-                end
-            end
-        end
-        if marker_position then
-            local mx, my = to_px(marker_position.x, marker_position.z)
-            cmds[#cmds + 1] = {"dot", mx, my, 4.0, {0.95, 0.32, 0.32, 1}}
-            cmds[#cmds + 1] = {"text", mx + 5, my - 6, "M", {0.98, 0.85, 0.85, 1}}
-        end
-        local px, py = to_px(player.pos.x, player.pos.z)
-        local hy = player.yaw or 0
-        cmds[#cmds + 1] = {"line", px, py, px + math.sin(hy) * 12, py - math.cos(hy) * 12, {0.35, 0.92, 1.0, 1}, 2}
-        cmds[#cmds + 1] = {"dot", px, py, 4.2, {0.25, 0.78, 1.0, 1}}
-        cmds[#cmds + 1] = {"text", 6, 4, "Click to teleport", {0.82, 0.86, 0.92, 0.9}}
-        local clicked, rx, ry = ui.canvas("site_radar", cw, ch, cmds)
-        ui_tooltip(ui, "Blue=player, Orange=vehicles, Red=marker. Click anywhere on the radar to teleport there.")
-        if clicked and has_teleport and (player.mode == "on_foot" or has_vehicle_teleport)
-            and (not session or session.local_mutations) then
-            local wx = b.min_x + math.max(0, math.min(1, (rx - 6) / (cw - 12))) * span_x
-            local wz = b.min_z + math.max(0, math.min(1, (ry - 6) / (ch - 12))) * span_z
-            queue_teleport({x = wx, z = wz})
-        end
-        if type(ui.pixel_image) == "function" and dt.has("world_api") and type(dt.world.height_at) == "function" then
-            if heightmap_cache_site ~= map.id then
-                if ui.small_button("Generate terrain heightmap") then
-                    local grid_n = 24
-                    local hs, lo, hi = {}, math.huge, -math.huge
-                    for gz = 0, grid_n - 1 do
-                        for gx = 0, grid_n - 1 do
-                            local wx = b.min_x + (gx + 0.5) / grid_n * span_x
-                            local wz = b.min_z + (gz + 0.5) / grid_n * span_z
-                            local h = dt.world.height_at(wx, wz) or 0
-                            hs[#hs + 1] = h
-                            if h < lo then lo = h end
-                            if h > hi then hi = h end
-                        end
-                    end
-                    local span_h = math.max(0.5, hi - lo)
-                    local pix = {}
-                    for i, h in ipairs(hs) do
-                        local t = (h - lo) / span_h
-                        if t < 0.45 then
-                            local u = t / 0.45
-                            pix[i] = {0.16 + 0.24 * u, 0.36 + 0.28 * u, 0.20 + 0.08 * u, 1}
-                        elseif t < 0.82 then
-                            local u = (t - 0.45) / 0.37
-                            pix[i] = {0.40 + 0.32 * u, 0.64 - 0.08 * u, 0.28 + 0.14 * u, 1}
-                        else
-                            local u = (t - 0.82) / 0.18
-                            pix[i] = {0.72 + 0.24 * u, 0.56 + 0.38 * u, 0.42 + 0.52 * u, 1}
-                        end
-                    end
-                    heightmap_cache_site = map.id
-                    heightmap_cache_pixels = pix
-                    heightmap_cache_range = string.format("Elevation %.0f..%.0f m", lo, hi)
-                end
-            elseif heightmap_cache_pixels then
-                ui.pixel_image(heightmap_cache_range, 24, 24, heightmap_cache_pixels, 6)
-            end
-        end
-    end
-    if dt.has("map_api") then
-        if ui.button("Mark current position") then
-            local ok = dt.map.set_marker("trainer_position", {
-                x = player.pos.x, z = player.pos.z, label = "Trainer position",
-            })
-            if ok then marker_position = {x = player.pos.x, z = player.pos.z} end
-            report(ok and "Position marked on the map." or "Map marker unavailable.", ok)
-        end
-        ui.same_line()
-        if ui.button("Remove position marker") then
-            dt.map.remove_marker("trainer_position")
-            marker_position = nil
-            report("Trainer position marker removed.", true)
-        end
-    end
+
     if has_teleport then
+        local ctp = ui_begin_card(ui, "Teleport & Fleet",
+            (player.mode == "seated" and has_vehicle_teleport) and "Seated mode moves your vehicle with you" or "Safe ground-snapped relocation",
+            "info")
         local can_teleport_here = player.mode == "on_foot" or (has_vehicle_teleport and player.mode == "seated")
         if not can_teleport_here then
             ui.text("Leave the vehicle to teleport.", "muted")
@@ -931,29 +1023,31 @@ local function draw_player(ui)
                 end
                 if #targets > 0 then
                     target_vehicle_index = math.min(target_vehicle_index, #targets)
-                    if ui.button("Previous teleport vehicle") then
-                        target_vehicle_index = (target_vehicle_index - 2) % #targets + 1
+                    local target_items = {}
+                    for i, v in ipairs(targets) do
+                        local dx = (v.pos and v.pos.x or 0) - player.pos.x
+                        local dz = (v.pos and v.pos.z or 0) - player.pos.z
+                        target_items[i] = {
+                            label = delivery_labels[v.name] or v.name,
+                            right = string.format("%.0f m", math.sqrt(dx * dx + dz * dz)),
+                        }
                     end
-                    ui.same_line()
-                    if ui.button("Next teleport vehicle") then
-                        target_vehicle_index = target_vehicle_index % #targets + 1
-                    end
+                    target_vehicle_index = ui_combo(ui, "Target vehicle", target_items, target_vehicle_index,
+                        "Previous teleport vehicle", "Next teleport vehicle",
+                        {searchable = #targets > 5, max_height = 150})
                     local target = targets[target_vehicle_index]
-                    local tdx = (target.pos and target.pos.x or 0) - player.pos.x
-                    local tdz = (target.pos and target.pos.z or 0) - player.pos.z
-                    local tdist = math.sqrt(tdx * tdx + tdz * tdz)
-                    ui.text(string.format("Target: %s (%d / %d) — %.0f m",
-                        target.name, target_vehicle_index, #targets, tdist))
+                    local vcols = ui_begin_cols(ui, (has_vehicle_teleport and player.mode == "on_foot") and 2 or 1)
                     if ui.button("Teleport next to vehicle") then
                         queue_teleport({vehicle = target.id, attempt = 1})
                     end
                     if has_vehicle_teleport and player.mode == "on_foot" then
-                        ui.same_line()
+                        if not vcols then ui.same_line() else ui_next_col(ui, vcols) end
                         if ui.button("Bring vehicle here") then
                             queue_teleport({bring_vehicle = target.id, attempt = 1})
                         end
                         ui_tooltip(ui, "Relocates the selected vehicle to a clear spot near you.")
                     end
+                    ui_end_cols(ui, vcols)
                     if type(ui.section) == "function"
                         and ui.section(string.format("Vehicle roster (%d)", #targets), false) then
                         if type(ui.table) == "function" then
@@ -998,6 +1092,7 @@ local function draw_player(ui)
                 end
             end
         end
+        ui_end_card(ui, ctp)
     end
 end
 
@@ -1017,68 +1112,105 @@ local function draw_credits(ui)
         ui.text("Credit controls require a supported local game.", "muted")
         return
     end
+    local c1 = ui_begin_card(ui, "Site Economy", string.format("Balance: %.2f credits", balance), "ok")
     ui.text(string.format("Balance: %.2f credits", balance))
     if type(dt.economy.stats) == "function" then
         local econ = dt.economy.stats()
         if econ then
+            local cols = ui_begin_cols(ui, 2)
             ui_row(ui, "Starting balance", string.format("%.2f", econ.starting_balance), "muted")
             ui_row(ui, "Total sales", string.format("+%.2f", econ.total_sales), "ok")
+            ui_next_col(ui, cols)
             ui_row(ui, "Recovery paid", string.format("-%.2f", econ.recovery_paid),
                 econ.recovery_paid > 0 and "warn" or "muted")
             ui_row(ui, "Net change", string.format("%+.2f", econ.net_change),
                 econ.net_change >= 0 and "ok" or "warn")
+            ui_end_cols(ui, cols)
             if type(ui.plot_bars) == "function" then
                 ui.plot_bars("Balance / Start / Sales / Recovery",
                     {econ.balance, econ.starting_balance, econ.total_sales, econ.recovery_paid},
-                    {min = 0, height = 52, color = "info"})
+                    {min = 0, height = 56, color = "info"})
             end
         end
     end
-    ui.text("Credit changes can persist in your save.", "muted")
-    for i, step in ipairs(amount_steps) do
-        if i > 1 then ui.same_line() end
-        if ui.button("Step " .. step, step == amount_step) then amount_step = step end
+    ui_end_card(ui, c1)
+
+    local c2 = ui_begin_card(ui, "Adjust Credits", "Credit changes can persist in your save.", "info")
+    if type(ui.segmented) == "function" then
+        local step_labels = {}
+        local active_s = 1
+        for i, step in ipairs(amount_steps) do
+            step_labels[i] = tostring(step)
+            if step == amount_step then active_s = i end
+        end
+        local next_s, s_ch = ui.segmented("Amount step", step_labels, active_s)
+        if s_ch then amount_step = amount_steps[next_s] end
+    else
+        for i, step in ipairs(amount_steps) do
+            if i > 1 then ui.same_line() end
+            if ui.button("Step " .. step, step == amount_step) then amount_step = step end
+        end
     end
     amount = ui.slider("Amount", amount, 0, 1000000000, amount_step)
+    local qcols = ui_begin_cols(ui, 2)
     if ui.button("Use current balance") then
         amount = balance
         if balance % 1 ~= 0 then amount_step = 0.01 end
     end
-    ui.same_line()
+    if not qcols then ui.same_line() else ui_next_col(ui, qcols) end
     if ui.button("Zero amount") then amount = 0 end
-    if pending_credits then return end
-    if ui.button("Set balance") then queue_credits(dt.economy.set_balance, true) end
-    ui.same_line()
-    if ui.button("Add credits") then queue_credits(dt.economy.add, false) end
-    ui.same_line()
-    if ui.button("Spend credits") then queue_credits(dt.economy.spend, false) end
+    ui_end_cols(ui, qcols)
+    if not pending_credits then
+        local acols = ui_begin_cols(ui, 3)
+        if ui.button("Set balance") then queue_credits(dt.economy.set_balance, true) end
+        if not acols then ui.same_line() else ui_next_col(ui, acols) end
+        if ui.button("Add credits") then queue_credits(dt.economy.add, false) end
+        if not acols then ui.same_line() else ui_next_col(ui, acols) end
+        if ui.button("Spend credits") then queue_credits(dt.economy.spend, false) end
+        ui_end_cols(ui, acols)
+    end
+    ui_end_card(ui, c2)
 end
 
 local function draw_time_of_day(ui)
     local env = dt.has("env_control") and dt.world.env()
     if not (env and local_player()) then return end
-    ui.separator()
     local minutes = math.floor(env.sun_hour * 60) % 1440
-    ui.text(string.format("Sun time: %02d:%02d", minutes // 60, minutes % 60))
-    for i, preset in ipairs(daylight_presets) do
-        if i > 1 then ui.same_line() end
-        if ui.button(preset.label) then
-            sun_hour = preset.hour
+    local csun = ui_begin_card(ui, "Sun & Sky",
+        string.format("Current sun time: %02d:%02d", minutes // 60, minutes % 60), "warn")
+    if type(ui.presets) == "function" then
+        local preset_opts = {}
+        for i, p in ipairs(daylight_presets) do preset_opts[i] = {label = p.label, value = p.hour} end
+        local p_hr, p_ch = ui.presets(nil, preset_opts, math.floor((sun_hour or env.sun_hour % 24) + 0.5))
+        if p_ch then
+            sun_hour = p_hr
             local ok, reason = dt.world.set_env({sun_hour = sun_hour})
-            report(ok and ("Sun time requested: " .. preset.label) or tostring(reason), ok)
+            report(ok and "Sun time requested." or tostring(reason), ok)
+        end
+    else
+        for i, preset in ipairs(daylight_presets) do
+            if i > 1 then ui.same_line() end
+            if ui.button(preset.label) then
+                sun_hour = preset.hour
+                local ok, reason = dt.world.set_env({sun_hour = sun_hour})
+                report(ok and ("Sun time requested: " .. preset.label) or tostring(reason), ok)
+            end
         end
     end
     sun_hour = ui.slider("Sun hour", sun_hour or env.sun_hour % 24, 0, 23.75, 0.25)
+    local scols = ui_begin_cols(ui, 2)
     if ui.button("Set sun time") then
         local ok, reason = dt.world.set_env({sun_hour = sun_hour})
         report(ok and "Sun time requested." or tostring(reason), ok)
     end
-    ui.same_line()
+    if not scols then ui.same_line() else ui_next_col(ui, scols) end
     if ui.button("Restore sun time") then
         dt.world.clear_env()
         sun_hour = nil
         report("Trainer sun override released.", true)
     end
+    ui_end_cols(ui, scols)
+    ui_end_card(ui, csun)
 end
 
 local function apply_weather(amounts, temp)
@@ -1095,6 +1227,9 @@ end
 
 local function draw_weather(ui)
     local weather = dt.has("world_api") and dt.world.weather()
+    local w_sub = weather and string.format("%.1f C  |  Rain %.1f mm/h  |  Snow %.1f mm/h",
+        weather.temp_c, weather.rain_mm_h, weather.snow_m_h * 1000) or "Live weather readout"
+    local cw = ui_begin_card(ui, "Weather & Temperature", w_sub, "info")
     if weather then
         ui.text(string.format("%.1f °C  |  Rain %.1f mm/h  |  Snow %.1f mm/h",
             weather.temp_c, weather.rain_mm_h, weather.snow_m_h * 1000))
@@ -1137,31 +1272,36 @@ local function draw_weather(ui)
         end
         rain_draft = ui.slider("Rain intensity (mm/h)", rain_draft or weather.rain_mm_h, 0, 200, 1)
         snow_draft = ui.slider("Snow intensity (mm/h)", snow_draft or weather.snow_m_h * 1000, 0, 200, 1)
+        local pcols = ui_begin_cols(ui, 2)
         if ui.button("Set precipitation") then
             local amounts = {rain_mm_h = rain_draft, snow_m_h = snow_draft / 1000}
             local ok, reason = apply_weather(amounts, temperature)
             if ok then precipitation = amounts end
             report(ok and "Precipitation intensity requested." or tostring(reason), ok)
         end
-        ui.same_line()
+        if not pcols then ui.same_line() else ui_next_col(ui, pcols) end
         if ui.button("Restore precipitation") then
             local ok, reason = apply_weather(nil, temperature)
             if ok then precipitation, rain_draft, snow_draft = nil, nil, nil end
             report(ok and "Trainer precipitation override released." or tostring(reason), ok)
         end
+        ui_end_cols(ui, pcols)
         temperature_draft = ui.slider("Air temperature (°C)", temperature_draft or weather.temp_c, -50, 60, 1)
+        local tcols = ui_begin_cols(ui, 2)
         if ui.button("Set temperature") then
             local ok, reason = apply_weather(precipitation, temperature_draft)
             if ok then temperature = temperature_draft end
             report(ok and "Temperature requested." or tostring(reason), ok)
         end
-        ui.same_line()
+        if not tcols then ui.same_line() else ui_next_col(ui, tcols) end
         if ui.button("Restore temperature") then
             local ok, reason = apply_weather(precipitation, nil)
             if ok then temperature, temperature_draft = nil, nil end
             report(ok and "Trainer temperature override released." or tostring(reason), ok)
         end
+        ui_end_cols(ui, tcols)
     end
+    ui_end_card(ui, cw)
     draw_time_of_day(ui)
 end
 
@@ -1169,26 +1309,26 @@ local setup_labels = {}
 for i, s in ipairs(setups) do setup_labels[i] = s.label end
 
 local function draw_setup(ui)
-    ui.separator()
+    local cs = ui_begin_card(ui, "Model Setup (Restart-Applied)", "Applies across all instances after restarting ModLoader.", "warn")
     ui_badge(ui, "RESTART", "restart")
-    ui.text("Model-wide setup applies after restarting ModLoader.", "muted")
     if not local_player() then
         ui.text("Open a supported local game to edit a setup.", "muted")
+        ui_end_card(ui, cs)
         return
     end
-    if type(ui.listbox) == "function" then
-        setup_index = ui.listbox("Model", setup_labels, setup_index, 130)
-    else
-        setup_index = ui_combo(ui, "Model", setup_labels, setup_index, "Previous model", "Next model")
-    end
+    setup_index = ui_combo(ui, "Model", setup_labels, setup_index, "Previous model", "Next model",
+        {searchable = true, max_height = 170})
     local setup = setups[setup_index]
     ui.text("100% leaves the current configuration unchanged.", "muted")
     for _, field in ipairs(setup.fields) do
         setup.draft[field.key] = ui.slider(field.label .. " (%)", setup.draft[field.key],
             min_percent, max_percent, 5, "%")
     end
+    local cols = ui_begin_cols(ui, 2)
     local save = ui.button("Save setup for next restart")
+    if cols then ui_next_col(ui, cols) end
     local reset = ui.button("Restore model defaults after restart")
+    ui_end_cols(ui, cols)
     if reset or save then
         local values
         if save and not reset then values = setup.draft end
@@ -1203,6 +1343,7 @@ local function draw_setup(ui)
         end
     end
     if setup.feedback then ui.text(setup.feedback, "muted") end
+    ui_end_card(ui, cs)
 end
 
 local function set_vehicle(vehicle, property, value)
@@ -1231,13 +1372,25 @@ end
 local vehicle_section = "Live"
 
 local function draw_vehicle(ui)
-    if ui.button("Live", vehicle_section == "Live") then vehicle_section = "Live" end
-    ui.same_line()
-    if ui.button("Model setup", vehicle_section == "Setup") then vehicle_section = "Setup" end
-    ui.same_line()
-    if ui.button("Open Delivery") then
-        page, status = "Delivery", nil
-        return
+    if type(ui.segmented) == "function" then
+        local seg_idx = vehicle_section == "Setup" and 2 or 1
+        local next_seg, seg_ch = ui.segmented(nil, {"Live", "Model setup", "Delivery"}, seg_idx)
+        if seg_ch then
+            if next_seg == 3 then
+                page, status = "Delivery", nil
+                return
+            end
+            vehicle_section = next_seg == 2 and "Setup" or "Live"
+        end
+    else
+        if ui.button("Live", vehicle_section == "Live") then vehicle_section = "Live" end
+        ui.same_line()
+        if ui.button("Model setup", vehicle_section == "Setup") then vehicle_section = "Setup" end
+        ui.same_line()
+        if ui.button("Open Delivery") then
+            page, status = "Delivery", nil
+            return
+        end
     end
     if vehicle_section == "Setup" then
         if has_setup then
@@ -1264,16 +1417,11 @@ local function draw_vehicle(ui)
         ui.text("Take the controls of a vehicle for live settings.", "muted")
         return
     end
-    ui.text(string.format("%s  |  %.1f km/h", vehicle.name, vehicle.speed_kmh))
-    if vehicle.rpm then ui.text(string.format("Engine: %.0f RPM", vehicle.rpm)) end
-    if type(ui.plot_lines) == "function" and #speed_history >= 2 then
-        ui.plot_lines("Speed history", speed_history, {
-            min = 0, height = 50, color = "ok",
-            overlay = string.format("%.1f km/h", vehicle.speed_kmh or 0),
-        })
-    end
     local has_live_top_speed = dt.has("vehicle_top_speed") and vehicle.top_speed
         and vehicle.stock_top_speed and vehicle.stock_top_speed > 0
+    local c1 = ui_begin_card(ui, delivery_labels[vehicle.name] or vehicle.name,
+        string.format("%.1f km/h%s", vehicle.speed_kmh, vehicle.rpm and string.format("  |  %.0f RPM", vehicle.rpm) or ""),
+        has_live_top_speed and "ok" or "info")
     if type(ui.badge) == "function" then
         ui_badge(ui, has_live_top_speed and "LIVE" or "READ-ONLY", has_live_top_speed and "live" or "muted")
     end
@@ -1285,10 +1433,18 @@ local function draw_vehicle(ui)
             ui.text(string.format("Configured speed: %.1f km/h (read-only)", vehicle.top_speed * 3.6))
         end
     end
+    if type(ui.plot_lines) == "function" and #speed_history >= 2 then
+        ui.plot_lines("Speed history", speed_history, {
+            min = 0, height = 52, color = "ok",
+            overlay = string.format("%.1f km/h", vehicle.speed_kmh or 0),
+        })
+    end
+    ui_end_card(ui, c1)
     if not local_player() then
         ui.text("Vehicle tuning requires local gameplay.", "muted")
         return
     end
+    local c2 = ui_begin_card(ui, "Live Drivetrain Tuning", "Session-only overrides; auto-restores on seat exit or unload.", "info")
     local has_range = dt.has("vehicle_tuning") and vehicle.range and vehicle.range >= 1
         and vehicle.range_count and vehicle.range_count > 1
     if has_range then
@@ -1409,6 +1565,7 @@ local function draw_vehicle(ui)
         end
         ui_tooltip(ui, "Releases drive range, live top speed, engine, and traction overrides for this vehicle.")
     end
+    ui_end_card(ui, c2)
 end
 
 local delivery_errors = {
@@ -1514,45 +1671,47 @@ local function draw_delivery(ui)
     end
     refresh_delivery_classes()
     if #delivered_vehicles > 0 then
+        local cdel = ui_begin_card(ui, "Delivered Fleet",
+            string.format("%d Trainer vehicle(s) active this session", #delivered_vehicles), "ok")
+        local del_items = {}
+        for i, vid in ipairs(delivered_vehicles) do
+            local v = dt.vehicle.get(vid)
+            del_items[i] = {
+                label = v and (delivery_labels[v.name] or v.name) or ("Vehicle #" .. i),
+                right = v and string.format("%.0f, %.0f", v.pos.x, v.pos.z) or "pending",
+            }
+        end
+        delivered_index = ui_combo(ui, "Trainer vehicle", del_items, delivered_index,
+            "Previous Trainer vehicle", "Next Trainer vehicle", {max_height = 120})
         local delivered_vehicle = delivered_vehicles[delivered_index]
         local vehicle = dt.vehicle.get(delivered_vehicle)
-        ui.text(string.format("Trainer vehicles: %d / %d", delivered_index, #delivered_vehicles))
-        if #delivered_vehicles > 1 then
-            if ui.button("Previous Trainer vehicle") then
-                delivered_index = (delivered_index - 2) % #delivered_vehicles + 1
-            end
-            ui.same_line()
-            if ui.button("Next Trainer vehicle") then
-                delivered_index = delivered_index % #delivered_vehicles + 1
-            end
+        if vehicle and vehicle.active then
+            ui.text("Leave the driver's seat before returning the vehicle.", "muted")
         end
-        if vehicle then
-            ui.text(string.format("%s at X %.1f  Z %.1f", vehicle.name, vehicle.pos.x, vehicle.pos.z))
-            if vehicle.active then
-                ui.text("Leave the driver's seat before returning the vehicle.", "muted")
-            end
-        else
-            ui.text("Waiting for the vehicle readout.", "muted")
-        end
+        local rcols = ui_begin_cols(ui, #delivered_vehicles > 1 and 2 or 1)
         if ui.button("Return Trainer vehicle") then
             return_delivery(delivered_vehicle)
         end
-        if #delivered_vehicles > 1 and ui.button("Return all Trainer vehicles") then
-            returning_all = true
-            return_delivery(delivered_vehicles[1])
+        if #delivered_vehicles > 1 then
+            if rcols then ui_next_col(ui, rcols) end
+            if ui.button("Return all Trainer vehicles") then
+                returning_all = true
+                return_delivery(delivered_vehicles[1])
+            end
         end
-        ui.separator()
+        ui_end_cols(ui, rcols)
+        ui_end_card(ui, cdel)
     end
     local player = local_player()
     if not player then
         ui.text("Vehicle delivery requires supported local gameplay.", "muted")
         return
     end
-    ui.text("The game handles saving. Trainer return controls apply to this map session.", "muted")
+    local ccat = ui_begin_card(ui, "Catalogue & Spawner", "The game handles saving. Return controls apply to this session.", "info")
     if has_setup then
-        ui.text("Extra model registration applies after restart. Use it in local games.", "muted")
         local changed
-        extra_delivery_draft, changed = ui.checkbox("Enable extra delivery models", extra_delivery_draft)
+        extra_delivery_draft, changed = ui_toggle(ui, "Enable extra delivery models (restart)", extra_delivery_draft)
+        ui_tooltip(ui, "Registers medium_loader, tractor, bandvagn, and snowmobile in ship.toml on next restart.")
         if changed then
             local ok = dt.storage.set(extra_delivery_key, extra_delivery_draft) and dt.storage.save()
             report(ok and "Extra model choice saved. Restart ModLoader to apply."
@@ -1561,17 +1720,21 @@ local function draw_delivery(ui)
     end
     if #delivery_classes == 0 then
         ui.text("No vehicle classes are available on this build.", "muted")
+        ui_end_card(ui, ccat)
         return
     end
+    local list_items = {}
+    for i, c in ipairs(delivery_classes) do
+        local tag = c.delivery ~= false and (c.placement ~= false and "Deliver / Place" or "Deliver")
+            or "Place only"
+        list_items[i] = {label = c.label, right = tag}
+    end
+    if type(ui.combobox) == "function" then
+        delivery_class = ui.combobox("Quick pick", list_items, delivery_class, {searchable = true, max_height = 175})
+    end
     if type(ui.listbox) == "function" then
-        local list_items = {}
-        for i, c in ipairs(delivery_classes) do
-            local tag = c.delivery ~= false and (c.placement ~= false and "Deliver / Place" or "Deliver")
-                or "Place only"
-            list_items[i] = {label = c.label, right = tag}
-        end
-        delivery_class = ui.listbox("Vehicle catalogue", list_items, delivery_class, 150)
-    else
+        delivery_class = ui.listbox("Vehicle catalogue", list_items, delivery_class, 145)
+    elseif type(ui.combobox) ~= "function" then
         local page_count = math.ceil(#delivery_classes / 3)
         if ui.button("Previous vehicles") then delivery_page = (delivery_page - 2) % page_count + 1 end
         ui.same_line()
@@ -1584,37 +1747,53 @@ local function draw_delivery(ui)
         end
     end
     local class = delivery_classes[delivery_class]
-    ui.text("Selected: " .. class.label)
+    local scols = ui_begin_cols(ui, (class.delivery ~= false and dt.has("vehicle_placement") and class.placement ~= false) and 2 or 1)
     if class.delivery ~= false and ui.button("Deliver to site") then
+        ui_end_cols(ui, scols)
+        ui_end_card(ui, ccat)
         queue_delivery("spawn", dt.vehicle.spawn(class.id))
         return
     end
     if dt.has("vehicle_placement") and class.placement ~= false then
-        if class.delivery ~= false then ui.same_line() end
+        if class.delivery ~= false then
+            if not scols then ui.same_line() else ui_next_col(ui, scols) end
+        end
         if ui.button("Spawn 6 m ahead") then
+            ui_end_cols(ui, scols)
+            ui_end_card(ui, ccat)
             queue_delivery("spawn", dt.vehicle.spawn(class.id, "in_front"))
             return
         end
+        ui_end_cols(ui, scols)
         local bounds = dt.has("map_api") and dt.map.bounds()
         if bounds then
             placement_x = placement_x or player.pos.x
             placement_z = placement_z or player.pos.z
+            local dcols = ui_begin_cols(ui, 2)
             if type(ui.drag_number) == "function" then
                 placement_x = ui.drag_number("Spawn X", placement_x, 1, bounds.min_x, bounds.max_x, "m")
+                if dcols then ui_next_col(ui, dcols) end
                 placement_z = ui.drag_number("Spawn Z", placement_z, 1, bounds.min_z, bounds.max_z, "m")
             else
                 placement_x = ui.slider("Spawn X (m)", placement_x, bounds.min_x, bounds.max_x, 1)
+                if dcols then ui_next_col(ui, dcols) end
                 placement_z = ui.slider("Spawn Z (m)", placement_z, bounds.min_z, bounds.max_z, 1)
             end
+            ui_end_cols(ui, dcols)
+            local pcols = ui_begin_cols(ui, 2)
             if ui.button("Use player position") then
                 placement_x, placement_z = player.pos.x, player.pos.z
             end
-            ui.same_line()
+            if not pcols then ui.same_line() else ui_next_col(ui, pcols) end
             if ui.button("Spawn at X / Z") then
                 queue_delivery("spawn", dt.vehicle.spawn(class.id, {x = placement_x, z = placement_z}))
             end
+            ui_end_cols(ui, pcols)
         end
+    else
+        ui_end_cols(ui, scols)
     end
+    ui_end_card(ui, ccat)
 end
 
 local function set_hud_hidden(slot, hide)
@@ -1693,6 +1872,7 @@ local function toggle_compact_opt(key)
 end
 
 local function draw_hud(ui)
+    local ch1 = ui_begin_card(ui, "Compact Telemetry HUD", "Floating top-right speed, position, heading, and Fly status.", compact_hud_enabled and "ok" or "muted")
     local show_compact, changed = ui.checkbox("Show compact speed and position", compact_hud_enabled)
     if changed then
         if dt.ui.set_open(compact_hud_id, show_compact) then
@@ -1724,7 +1904,9 @@ local function draw_hud(ui)
         end
     end
     if not dt.has("storage") then ui.text("Compact HUD preference lasts for this session.", "muted") end
-    ui.separator()
+    ui_end_card(ui, ch1)
+
+    local ch2 = ui_begin_card(ui, "Native Game HUD", "Hide or restore individual native HUD widgets.", "info")
     local whole_hud = dt.has("game_features") and dt.game.feature(native_hud_feature)
     if whole_hud then
         if ui.button("Hide all native HUD") then
@@ -1735,17 +1917,21 @@ local function draw_hud(ui)
     end
     if #slots == 0 and not whole_hud then
         ui.text("Native HUD controls unavailable on this build.", "muted")
+        ui_end_card(ui, ch2)
         return
     end
+    local hcols = ui_begin_cols(ui, #slots > 0 and 2 or 1)
     if #slots > 0 and ui.button("Hide supported HUD") then
         for _, slot in ipairs(slots) do set_hud_hidden(slot, true) end
     end
-    if #slots > 0 then ui.same_line() end
+    if #slots > 0 then
+        if not hcols then ui.same_line() else ui_next_col(ui, hcols) end
+    end
     if ui.button("Restore HUD") then
         local ok = release_hud()
         report(ok and "Trainer HUD overrides released." or "Some Trainer HUD overrides could not be released.", ok)
     end
-    ui.text("Hide rules apply only to the listed native elements.", "muted")
+    ui_end_cols(ui, hcols)
     if type(ui.multi_select) == "function" and #slots > 0 then
         local hud_items = {}
         local hud_map = {}
@@ -1767,6 +1953,7 @@ local function draw_hud(ui)
         end
         if scrolled then ui.end_scroll() end
     end
+    ui_end_card(ui, ch2)
 end
 
 local function save_bandvagn_color(part, color)
@@ -1800,11 +1987,12 @@ local function draw_paint(ui)
             paint_models[#paint_models + 1] = {model = "bandvagn", parts = bandvagn_parts, restart = true}
         end
     end
+    local cp1 = ui_begin_card(ui, "Target Machine & Part", "Pick a vehicle model and filter its paintable parts.", "info")
     local previous_model, previous_part = paint_model_index, paint_part_index
     local model_labels = {}
     for i, m in ipairs(paint_models) do model_labels[i] = delivery_labels[m.model] or m.model end
     local next_model, model_changed = ui_combo(ui, "Model", model_labels, paint_model_index,
-        "Previous paint model", "Next paint model")
+        "Previous paint model", "Next paint model", {searchable = true, max_height = 170})
     if model_changed then
         paint_model_index = next_model
         paint_part_index = 1
@@ -1813,8 +2001,15 @@ local function draw_paint(ui)
 
     local part_labels = {}
     local filtered_indices = {}
-    if type(ui.input_text) == "function" and #entry.parts > 6 then
-        paint_part_filter = ui.input_text("Filter parts", paint_part_filter, 32)
+    if #entry.parts > 6 then
+        if type(ui.text_box) == "function" then
+            paint_part_filter = ui.text_box("Filter parts", paint_part_filter, {
+                max_len = 32,
+                placeholder = "Type to filter parts...",
+            })
+        elseif type(ui.input_text) == "function" then
+            paint_part_filter = ui.input_text("Filter parts", paint_part_filter, 32)
+        end
     end
     local needle = paint_part_filter:lower()
     for i, p in ipairs(entry.parts) do
@@ -1840,10 +2035,14 @@ local function draw_paint(ui)
         local next_fi = ui_combo(ui, "Part", part_labels, sel_in_filtered, "Previous part", "Next part")
         paint_part_index = filtered_indices[next_fi] or paint_part_index
     end
+    ui_end_card(ui, cp1)
+
     local part = entry.parts[paint_part_index]
+    local cp2 = ui_begin_card(ui, "Color & Apply",
+        entry.restart and "Bandvagn override applies after restarting ModLoader." or "Applies to matching vehicles using your local palette.",
+        entry.restart and "warn" or "ok")
     if entry.restart then
         ui_badge(ui, "RESTART", "restart")
-        ui.text("Changes all Bandvagns after restarting ModLoader. Use in local play.", "muted")
         if previous_model ~= paint_model_index or previous_part ~= paint_part_index then
             local color = dt.storage.get(bandvagn_paint_key .. part)
             if is_rgb(color) then
@@ -1852,7 +2051,6 @@ local function draw_paint(ui)
         end
     else
         ui_badge(ui, "LIVE PALETTE", "live")
-        ui.text("Applies to matching vehicles using your local palette.", "muted")
     end
     if type(ui.color_picker) == "function" then
         local nr, ng, nb, c_changed = ui.color_picker("Selected color",
@@ -1872,18 +2070,26 @@ local function draw_paint(ui)
         paint_rgb[3] = ui.slider("Blue", paint_rgb[3], 0, 255, 1)
     end
     if entry.restart then
+        local bcols = ui_begin_cols(ui, 2)
         if ui.button("Save Bandvagn color for restart") then
             save_bandvagn_color(part, {paint_rgb[1] / 255, paint_rgb[2] / 255, paint_rgb[3] / 255})
         end
+        if bcols then ui_next_col(ui, bcols) end
         if ui.button("Clear Bandvagn color for restart") then save_bandvagn_color(part, nil) end
+        ui_end_cols(ui, bcols)
         if bandvagn_paint_feedback then ui.text(bandvagn_paint_feedback, "muted") end
+        ui_end_card(ui, cp2)
         return
     end
+    local acols = ui_begin_cols(ui, dt.has("vehicle_model_paint_profile") and 2 or 1)
     local apply = ui.button("Apply color")
     local remember = false
     if dt.has("vehicle_model_paint_profile") then
-        ui.same_line()
+        if not acols then ui.same_line() else ui_next_col(ui, acols) end
         remember = ui.button("Apply and remember")
+    end
+    ui_end_cols(ui, acols)
+    if dt.has("vehicle_model_paint_profile") then
         ui.text("The game saves remembered colors in your profile, shared across your worlds.", "muted")
     end
     if apply or remember then
@@ -1891,6 +2097,7 @@ local function draw_paint(ui)
             r = paint_rgb[1] / 255, g = paint_rgb[2] / 255, b = paint_rgb[3] / 255}
         report("Paint queued for the next gameplay tick.", true)
     end
+    ui_end_card(ui, cp2)
 end
 
 local page_index = 1
@@ -1898,7 +2105,23 @@ local draw = {Player = draw_player, Credits = draw_credits, Weather = draw_weath
     Delivery = draw_delivery, Paint = draw_paint, HUD = draw_hud}
 dt.ui.panel("trainer", "Dirt Town Trainer", function(ui)
     for i, name in ipairs(pages) do if name == page then page_index = i; break end end
-    if type(ui.tabs) == "function" then
+    local used_tab_view = false
+    if type(ui.begin_tab_view) == "function" then
+        local fly_on = has_fly and type(dt.player.fly) == "function" and (dt.player.fly() or {}).active == true
+        local seated = dt.has("vehicle_api") and dt.vehicle.active() ~= nil
+        local tab_defs = {
+            {label = "Player", badge = fly_on and "FLY" or nil},
+            {label = "Credits"},
+            {label = "Weather"},
+            {label = "Vehicle", badge = seated and "LIVE" or nil},
+            {label = "Delivery", badge = #delivered_vehicles > 0 and tostring(#delivered_vehicles) or nil},
+            {label = "Paint"},
+            {label = "HUD", badge = compact_hud_enabled and "ON" or nil},
+        }
+        local next_idx, changed = ui.begin_tab_view("trainer_tabs", tab_defs, page_index)
+        if changed then page_index, page, status = next_idx, pages[next_idx], nil end
+        used_tab_view = true
+    elseif type(ui.tabs) == "function" then
         local next_idx, changed = ui.tabs(pages, page_index, 4)
         if changed then page_index, page, status = next_idx, pages[next_idx], nil end
     else
@@ -1911,8 +2134,9 @@ dt.ui.panel("trainer", "Dirt Town Trainer", function(ui)
         ui.separator()
     end
     draw[page](ui)
+    if used_tab_view and type(ui.end_tab_view) == "function" then ui.end_tab_view() end
     if status then ui_banner(ui, status, status_color) end
-end, {open = true, auto_cursor = true, hotkey = "Ctrl+Shift+J", toolbar = "Trainer", width = 460, show_in = "gameplay"})
+end, {open = true, auto_cursor = true, hotkey = "Ctrl+Shift+J", toolbar = "Trainer", width = 480, show_in = "gameplay"})
 
 dt.ui.panel(compact_hud_id, "TRAINER", draw_compact_hud, {
     open = compact_hud_enabled, hud = true, anchor = "top_right", width = 230, show_in = "gameplay",

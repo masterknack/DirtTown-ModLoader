@@ -251,6 +251,17 @@ struct UiDrawBridge {
                         double speed, double min_v, double max_v, const char* formatted_value) = nullptr;
     int (*input_text)(void* user, const char* id_key, const char* label,
                       std::string& text_inout, size_t max_len) = nullptr;
+    int (*text_box)(void* user, const char* id_key, const char* label,
+                    std::string& text_inout, size_t max_len, float height,
+                    bool multiline, bool read_only, const char* placeholder) = nullptr;
+    int (*combobox)(void* user, const char* id_key, const char* label,
+                    const char* const* items, const char* const* rights,
+                    int count, int selected, float max_height, bool searchable,
+                    const char* placeholder) = nullptr;
+    int (*begin_tab_view)(void* user, const char* id_key,
+                          const char* const* labels, const char* const* badges,
+                          int count, int active_idx) = nullptr;
+    void (*end_tab_view)(void* user) = nullptr;
     bool (*keybind)(void* user, const char* id_key, const char* label, std::string& combo_inout) = nullptr;
     int (*table)(void* user, const char* id_key, const char* const* headers, int col_count,
                  const float* col_weights, const char* const* cells, int row_count,
@@ -267,6 +278,11 @@ struct UiDrawBridge {
                    float* rel_x_out, float* rel_y_out, bool* hovered_out) = nullptr;
     void (*pixel_image)(void* user, const char* label, int width, int height,
                         const uint32_t* pixels, float pixel_scale) = nullptr;
+    bool (*dynamic_image)(void* user, const char* id_key, const char* label,
+                          int img_w, int img_h, const uint32_t* pixels,
+                          float display_w, float display_h,
+                          const UiCanvasCmd* overlays, size_t overlay_count,
+                          float* rel_x_out, float* rel_y_out, bool* hovered_out) = nullptr;
     void (*row)(void* user, const char* label, const char* value, uint32_t value_rgba) = nullptr;
     void (*badge)(void* user, const char* text, uint32_t bg_rgba, uint32_t fg_rgba) = nullptr;
     void (*banner)(void* user, const char* message, int kind) = nullptr;

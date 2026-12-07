@@ -277,4 +277,47 @@ frame("Teleport to coordinates", 55, 65)
 tick()
 assert(#calls == calls_before + 1 and calls[#calls].with_vehicle == true and player.pos.x == 55 and player.pos.z == 65)
 
-print("Trainer Lua: undo, map change, capture, waypoints, stats, economy stats, live top_speed, bulk restore, Fly/NoClip, vehicle teleport, Bandvagn paint, and compact HUD passed")
+-- Exercise Trainer 1.0.0 rebuilt UI path: TabView + Cards + Columns + ComboBox + TextBox + Dynamic Image click-to-teleport.
+local created_images, blitted_heightmap, tab_view_ended, seen_badges = {}, false, 0, {}
+dt.ui.create_image = function(id, w, h)
+    local img = {
+        id = id, w = w, h = h,
+        blit_heightmap = function() blitted_heightmap = true; return true, 12.0, 48.0 end,
+        clear = noop,
+    }
+    created_images[id] = img
+    return img
+end
+player.mode = "on_foot"
+local calls_v10 = #calls
+panels.trainer.draw({
+    begin_tab_view = function(_, tab_defs, cur)
+        for _, t in ipairs(tab_defs) do if t.badge then seen_badges[t.label] = t.badge end end
+        return cur, false
+    end,
+    end_tab_view = function() tab_view_ended = tab_view_ended + 1 end,
+    begin_card = noop, end_card = noop,
+    begin_columns = noop, next_column = noop, end_columns = noop,
+    combobox = function(_, _, cur) return cur, false end,
+    text_box = function(_, text) return text, false, false end,
+    section = function(title) return title == "Dynamic site map & radar" end,
+    image = function(img, opts)
+        assert(img == created_images.trainer_site_map and opts and opts.overlays and #opts.overlays >= 4)
+        return true, 206, 93, true -- center click -> (50, 50)
+    end,
+    button = function() return false end,
+    small_button = function() return false end,
+    slider = function(_, v) return v, false end,
+    toggle = function(_, v) return v, false end,
+    presets = function(_, _, v) return v, false end,
+    keybind = function(_, v) return v, false end,
+    text = noop, row = noop, badge = noop, banner = noop, tooltip = noop,
+    is_hovered = function() return false end, separator = noop, same_line = noop,
+    checkbox = function(_, v) return v, false end,
+})
+tick()
+assert(tab_view_ended == 1 and blitted_heightmap == true)
+assert(seen_badges.Vehicle == "LIVE")
+assert(#calls == calls_v10 + 1 and math.abs(player.pos.x - 50) < 1 and math.abs(player.pos.z - 50) < 1)
+
+print("Trainer Lua: undo, map change, capture, waypoints, stats, economy stats, live top_speed, bulk restore, Fly/NoClip, vehicle teleport, Bandvagn paint, compact HUD, and Trainer 1.0.0 TabView/ComboBox/TextBox/DynamicImage passed")

@@ -1,7 +1,13 @@
 """Data-driven preflight TOML validation for DirtTown ModLoader."""
 import difflib
 import math
+import re
 import tomllib
+
+KNOWN_MANIFEST_TOP_KEYS = frozenset({
+    'mod',
+    'compatibility',
+})
 
 KNOWN_MANIFEST_MOD_KEYS = frozenset({
     'id',
@@ -12,6 +18,25 @@ KNOWN_MANIFEST_MOD_KEYS = frozenset({
     'author',
     'description',
 })
+
+KNOWN_MANIFEST_COMPAT_KEYS = frozenset({
+    'min_loader_version',
+    'max_loader_version',
+    'required_capabilities',
+    'tested_game_builds',
+})
+
+_SEMVER_CORE_RE = re.compile(r'^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$')
+
+
+def parse_semver_core(value):
+    """Parse X.Y.Z (with optional -prerelease) into a (major, minor, patch) tuple, or None."""
+    if not isinstance(value, str):
+        return None
+    match = _SEMVER_CORE_RE.fullmatch(value.strip())
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
 def _type_family(value):
@@ -48,15 +73,18 @@ def validate_toml_finite_values(document):
     return errors
 
 
-def validate_mod_manifest_toml(document, mod_name):
-    """Validate optional/unknown keys in mod.toml, returning (errors, warnings)."""
+def validate_mod_manifest_toml(document, mod_name, loader_version=None):
+    """Validate optional/unknown keys and [compatibility] bounds in mod.toml, returning (errors, warnings)."""
     errors = []
     warnings = []
     if not isinstance(document, dict):
         return [f'Invalid TOML root in {mod_name}/mod.toml'], warnings
     for top_key in document:
-        if top_key != 'mod':
-            warnings.append(f'{mod_name}/mod.toml: unexpected top-level key {top_key!r} (expected only [mod])')
+        if top_key not in KNOWN_MANIFEST_TOP_KEYS:
+            warnings.append(
+                f'{mod_name}/mod.toml: unexpected top-level key {top_key!r} '
+                f'(expected [mod] and optional [compatibility])'
+            )
     mod_table = document.get('mod')
     if isinstance(mod_table, dict):
         for key in mod_table:
@@ -64,6 +92,61 @@ def validate_mod_manifest_toml(document, mod_name):
                 suggestion = difflib.get_close_matches(key, sorted(KNOWN_MANIFEST_MOD_KEYS), n=1, cutoff=0.6)
                 hint = f'; did you mean {suggestion[0]!r}?' if suggestion else ''
                 warnings.append(f'{mod_name}/mod.toml: unknown [mod] key {key!r}{hint}')
+
+    if 'compatibility' in document:
+        compat = document.get('compatibility')
+        if not isinstance(compat, dict):
+            errors.append(f'Invalid [compatibility] table in {mod_name}/mod.toml')
+        else:
+            for key in compat:
+                if key not in KNOWN_MANIFEST_COMPAT_KEYS:
+                    suggestion = difflib.get_close_matches(
+                        key, sorted(KNOWN_MANIFEST_COMPAT_KEYS), n=1, cutoff=0.6)
+                    hint = f'; did you mean {suggestion[0]!r}?' if suggestion else ''
+                    warnings.append(f'{mod_name}/mod.toml: unknown [compatibility] key {key!r}{hint}')
+
+            loader_core = parse_semver_core(loader_version) if loader_version else None
+            min_core = None
+            max_core = None
+            if 'min_loader_version' in compat:
+                min_raw = compat['min_loader_version']
+                min_core = parse_semver_core(min_raw)
+                if min_core is None:
+                    errors.append(
+                        f'{mod_name}/mod.toml: invalid [compatibility].min_loader_version {min_raw!r} '
+                        f'(expected X.Y.Z)'
+                    )
+                elif loader_core is not None and loader_core < min_core:
+                    warnings.append(
+                        f'{mod_name}/mod.toml: requires ModLoader >= {min_raw} '
+                        f'(current loader is {loader_version})'
+                    )
+            if 'max_loader_version' in compat:
+                max_raw = compat['max_loader_version']
+                max_core = parse_semver_core(max_raw)
+                if max_core is None:
+                    errors.append(
+                        f'{mod_name}/mod.toml: invalid [compatibility].max_loader_version {max_raw!r} '
+                        f'(expected X.Y.Z)'
+                    )
+                elif loader_core is not None and loader_core > max_core:
+                    warnings.append(
+                        f'{mod_name}/mod.toml: tested up to ModLoader {max_raw} '
+                        f'(current loader is {loader_version})'
+                    )
+            if min_core is not None and max_core is not None and min_core > max_core:
+                errors.append(
+                    f'{mod_name}/mod.toml: [compatibility].min_loader_version '
+                    f'({compat["min_loader_version"]}) exceeds max_loader_version '
+                    f'({compat["max_loader_version"]})'
+                )
+            for list_key in ('required_capabilities', 'tested_game_builds'):
+                if list_key in compat:
+                    val = compat[list_key]
+                    if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
+                        errors.append(
+                            f'{mod_name}/mod.toml: [compatibility].{list_key} must be a list of non-empty strings'
+                        )
     return errors, warnings
 
 

@@ -1873,6 +1873,11 @@ int main() {
             int plots = 0;
             int canvases = 0;
             int pixel_images = 0;
+            int text_boxes = 0;
+            int comboboxes = 0;
+            int tab_views_begin = 0;
+            int tab_views_end = 0;
+            int dynamic_images = 0;
             bool hover_on = true;
             bool drag_first_slider = true;
             std::string click_prefix;
@@ -1960,6 +1965,32 @@ int main() {
         rich_bridge.pixel_image = [](void* u, const char*, int, int, const uint32_t*, float) {
             ++static_cast<RichUiState*>(u)->pixel_images;
         };
+        rich_bridge.text_box = [](void* u, const char*, const char*, std::string& txt, size_t, float, bool ml, bool ro, const char*) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->text_boxes;
+            if (s->text_boxes == 1 && ml && !ro) { txt = "line1\nline2"; return 3; }
+            return 0;
+        };
+        rich_bridge.combobox = [](void* u, const char*, const char*, const char* const*, const char* const*, int count, int sel, float, bool, const char*) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->comboboxes;
+            return (s->comboboxes == 1 && count > 1) ? ((sel + 1) % count) : -1;
+        };
+        rich_bridge.begin_tab_view = [](void* u, const char*, const char* const*, const char* const*, int count, int active) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->tab_views_begin;
+            return (s->tab_views_begin == 1 && count > 1) ? ((active + 1) % count) : active;
+        };
+        rich_bridge.end_tab_view = [](void* u) { ++static_cast<RichUiState*>(u)->tab_views_end; };
+        rich_bridge.dynamic_image = [](void* u, const char*, const char*, int iw, int ih, const uint32_t*, float, float,
+                                       const UiCanvasCmd*, size_t oc, float* rx, float* ry, bool* hov) {
+            auto* s = static_cast<RichUiState*>(u);
+            ++s->dynamic_images;
+            if (rx) *rx = static_cast<float>(iw);
+            if (ry) *ry = static_cast<float>(ih + static_cast<int>(oc));
+            if (hov) *hov = true;
+            return s->dynamic_images == 1;
+        };
         rich_bridge.separator = [](void*) {};
         rich_bridge.same_line = [](void*, float) {};
         rich_bridge.spacer = [](void*, float) {};
@@ -1972,9 +2003,22 @@ int main() {
             local ms_map = {a = true, b = false}
             local saw_drag, saw_tab, saw_combo, saw_preset, saw_sec = false, false, false, false, false
             local saw_seg, saw_drag_num, saw_inp, saw_kb, saw_tbl, saw_cvs = false, false, false, false, false, false
+            local saw_tb, saw_cb, saw_tv, saw_dyn_img = false, false, false, false
+            local tv_idx, cb_idx, tb_s = 1, 1, ""
+            local dyn_img = dt.ui.create_image("mini", 16, 12)
+            local iw, ih = dyn_img:size()
+            assert(iw == 16 and ih == 12)
+            assert(dt.ui.get_image("mini") ~= nil)
+            dyn_img:clear("#182028")
+            dyn_img:set_pixel(2, 3, "ok")
+            dyn_img:fill_rect(4, 4, 4, 3, "info")
+            dyn_img:draw_line(0, 0, 15, 11, "warn")
+            dyn_img:draw_circle(8, 6, 3, "error", true)
             dt.ui.panel("rich_ui", "Rich UI", function(ui)
                 local w, h = dt.ui.screen_size()
                 assert(w == 1920 and h == 1080)
+                local ntv, tvc = ui.begin_tab_view("main_tv", {{label = "A", badge = "FLY"}, {label = "B"}}, tv_idx)
+                if tvc and ntv == 2 then tv_idx = ntv; saw_tv = true end
                 local nt, tc = ui.tabs({"One", "Two"}, tab, 2)
                 if tc then tab = nt; saw_tab = true end
                 ui.row("Speed", "42 km/h", "ok")
@@ -2025,9 +2069,17 @@ int main() {
                 })
                 if c_click and c_hov and cx == 50 and cy == 25 then saw_cvs = true end
                 ui.pixel_image("Heightmap", 2, 2, {"ok", "info", "warn", "error"}, 8)
+                local ntb, tb_ch, tb_sub = ui.text_box("Notes", tb_s, {multiline = true, height = 64, placeholder = "Write..."})
+                if tb_ch and tb_sub and ntb == "line1\nline2" then tb_s = ntb; saw_tb = true end
+                local ncb, cb_ch = ui.combobox("Site", {{label = "Alpha", right = "OK"}, {label = "Beta"}}, cb_idx, {searchable = true})
+                if cb_ch and ncb == 2 then cb_idx = ncb; saw_cb = true end
+                local iclk, irx, iry, ihov = ui.image(dyn_img, {label = "Minimap", width = 128, height = 96, overlays = {{"dot", 64, 48, 3, "ok"}}})
+                if iclk and ihov and irx == 16 and iry == 13 then saw_dyn_img = true end
                 ui.end_card()
+                ui.end_tab_view()
             end, { open = true, show_in = "all" })
             dt.ui.panel("scroll_err", "ScrollErr", function(ui)
+                ui.begin_tab_view("err_tv", {"Err"}, 1)
                 ui.begin_card("ErrCard", nil, "error")
                 ui.begin_columns(2)
                 if ui.begin_scroll("leak", 80) then
@@ -2046,6 +2098,13 @@ int main() {
                 assert(saw_kb and kb_s == "Alt+F")
                 assert(saw_tbl)
                 assert(saw_cvs)
+                assert(saw_tb and tb_s == "line1\nline2")
+                assert(saw_cb and cb_idx == 2)
+                assert(saw_tv and tv_idx == 2)
+                assert(saw_dyn_img)
+                dyn_img:destroy()
+                local dw, dh = dyn_img:size()
+                assert(dw == 0 and dh == 0 and dt.ui.get_image("mini") == nil)
             end)
         )LUA";
         if (!script_host_load_source(L"rich-ui-test", L"RichUiTest", L"RichUiTest/scripts/init.lua", rich_lua, lua_err)) return 204;
@@ -2078,6 +2137,9 @@ int main() {
             rich.cards_begin != rich.cards_end || rich.cards_begin < 6 ||
             rich.cols_begin != rich.cols_end || rich.cols_begin < 6 ||
             rich.plots < 10 || rich.canvases < 5 || rich.pixel_images < 5 ||
+            rich.text_boxes < 5 || rich.comboboxes < 5 ||
+            rich.tab_views_begin != rich.tab_views_end || rich.tab_views_begin < 6 ||
+            rich.dynamic_images < 5 ||
             rich.scroll_begins != rich.scroll_ends || rich.scroll_begins < 16) {
             return 205;
         }

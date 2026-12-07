@@ -86,6 +86,37 @@ class TestPreflightTomlValidator(unittest.TestCase):
         self.assertEqual(errs, [])
         self.assertTrue(any("did you mean 'priority'" in w for w in warns))
 
+    def test_manifest_compatibility_contract(self):
+        doc = {
+            'mod': {'id': 'trainer', 'name': 'Trainer', 'version': '1.0.0'},
+            'compatibility': {
+                'min_loader_version': '0.8.12',
+                'max_loader_version': '0.9.99',
+                'required_capabilities': ['in_game_ui', 'ui_widgets'],
+                'tested_game_builds': ['27140130', '27184849'],
+            },
+        }
+        errs, warns = validate_mod_manifest_toml(doc, 'Trainer', loader_version='0.8.12-dev7')
+        self.assertEqual(errs, [])
+        self.assertEqual(warns, [])
+
+        # Out-of-range loader warns without hard-rejecting.
+        errs_lo, warns_lo = validate_mod_manifest_toml(doc, 'Trainer', loader_version='0.8.11')
+        self.assertEqual(errs_lo, [])
+        self.assertTrue(any('requires ModLoader >= 0.8.12' in w for w in warns_lo))
+
+        # Invalid semver or inverted bounds return clear errors.
+        bad_doc = {'mod': {'id': 'bad'}, 'compatibility': {'min_loader_version': 'not-a-ver'}}
+        errs_bad, _ = validate_mod_manifest_toml(bad_doc, 'Bad', loader_version='0.8.12')
+        self.assertTrue(any('min_loader_version' in e for e in errs_bad))
+
+        inv_doc = {
+            'mod': {'id': 'inv'},
+            'compatibility': {'min_loader_version': '0.9.0', 'max_loader_version': '0.8.12'},
+        }
+        errs_inv, _ = validate_mod_manifest_toml(inv_doc, 'Inv', loader_version='0.8.12')
+        self.assertTrue(any('exceeds max_loader_version' in e for e in errs_inv))
+
 
 class TestDirectZipMods(unittest.TestCase):
     def test_direct_zip_mod_archive_and_dynamic_staging(self):

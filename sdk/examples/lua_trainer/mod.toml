@@ -1,8 +1,14 @@
 [mod]
 id = "lua-trainer"
 name = "Dirt Town Trainer"
-version = "0.9.0"
+version = "1.0.0"
 author = "MasterKnack"
-description = "Adjust local credits, weather, sun time, vehicle setup and paint. Deliver and return vehicles and control supported HUD elements."
+description = "Reference 0.8.12 trainer: interactive dynamic heightmap teleport, Fly/No Clip, credits & economy analytics, weather/sky, live & restart vehicle tuning, delivery, paint, and HUD controls."
 enabled = true
 priority = 0
+
+[compatibility]
+min_loader_version = "0.8.12"
+max_loader_version = "0.9.99"
+required_capabilities = ["in_game_ui", "ui_widgets"]
+tested_game_builds = ["27140130", "27184849"]
