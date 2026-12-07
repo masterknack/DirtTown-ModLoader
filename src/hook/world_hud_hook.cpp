@@ -3355,68 +3355,7 @@ void capture_vehicle_spawn_catalog(const void* sim) {
     g_ship_classes_ready.store(true, std::memory_order_release);
 }
 
-const char* execute_seat_command_on_sim(void* sim, const PendingSeatCommand& cmd) {
-    if (!sim || !world_hud_vehicle_seat_available()) return "unsupported_build";
-    const auto& profile = active_full_profile();
-    const auto* bytes = static_cast<const uint8_t*>(sim);
-    if (!check_live_local_gameplay_flags(bytes, profile)) {
-        return "local_gameplay_required";
-    }
-    if (world_hud_player_fly_available()) {
-        PlayerFlySnapshot fly{};
-        if (world_hud_get_player_fly(fly) && fly.active) {
-            world_hud_set_player_fly(false, false, false, false, 0.0f);
-        }
-    }
-    if (cmd.kind == PendingSeatCommand::Kind::Exit) {
-        reinterpret_cast<FullExitSeatFn>(g_layout.module_base + profile.exit_seat_rva)(sim, 0);
-        return nullptr;
-    }
-    if (cmd.kind != PendingSeatCommand::Kind::Enter || cmd.vehicle_id == 0) {
-        return "vehicle_not_found";
-    }
-    const void* target_machine = nullptr;
-    {
-        std::lock_guard<std::mutex> guard(g_world_mutex);
-        if (!g_local_gameplay || !g_map_current.loaded || sim != g_active_sim_ptr ||
-            sim != g_vehicle_sim_ptr) {
-            return "local_gameplay_required";
-        }
-        const auto snapshot = std::find_if(g_vehicles.begin(), g_vehicles.end(),
-            [&](const VehicleSnapshot& vehicle) { return vehicle.id == cmd.vehicle_id; });
-        if (snapshot == g_vehicles.end()) return "vehicle_not_found";
-        if (snapshot->name == "walker") return "invalid_vehicle";
-        if (snapshot->seat_count == 0) return "not_drivable";
-        for (const auto& entry : g_vehicle_ptr_to_id) {
-            if (entry.second == cmd.vehicle_id) {
-                target_machine = entry.first;
-                break;
-            }
-        }
-    }
-    if (!target_machine) return "vehicle_not_found";
-
-    const void* const* machines_begin = nullptr;
-    const void* const* machines_end = nullptr;
-    if (!try_read_sim_field(bytes, g_layout.machines_begin_off, machines_begin) ||
-        !try_read_sim_field(bytes, g_layout.machines_end_off, machines_end) ||
-        !machines_begin || machines_end <= machines_begin) {
-        return "vehicle_not_found";
-    }
-    const size_t count = std::min<size_t>(static_cast<size_t>(machines_end - machines_begin), kMaxTrackedMachines);
-    size_t target_slot = kMaxTrackedMachines;
-    for (size_t i = 0; i < count; ++i) {
-        if (full_machine_at(sim, i) == target_machine) {
-            target_slot = i;
-            break;
-        }
-    }
-    if (target_slot >= count) return "vehicle_not_found";
-
-    reinterpret_cast<FullEnterSeatFn>(g_layout.module_base + profile.enter_seat_rva)(
-        sim, target_slot, std::clamp(cmd.seat_index, 0, 15));
-    return nullptr;
-}
+const char* execute_seat_command_on_sim(void* sim, const PendingSeatCommand& cmd);
 
 void world_hud_process_vehicle_commands(void* sim) {
     if (world_hud_vehicle_seat_available()) {
@@ -3721,6 +3660,69 @@ bool check_live_local_gameplay_flags(const uint8_t* bytes, const FullWorldBuildP
         try_read_sim_field(bytes, profile.replay_off, replay) && !replay &&
         try_read_sim_field(bytes, profile.restricted_off, restricted) && !restricted &&
         try_read_sim_field(bytes, profile.recording_off, recording) && !recording;
+}
+
+const char* execute_seat_command_on_sim(void* sim, const PendingSeatCommand& cmd) {
+    if (!sim || !world_hud_vehicle_seat_available()) return "unsupported_build";
+    const auto& profile = active_full_profile();
+    const auto* bytes = static_cast<const uint8_t*>(sim);
+    if (!check_live_local_gameplay_flags(bytes, profile)) {
+        return "local_gameplay_required";
+    }
+    if (world_hud_player_fly_available()) {
+        PlayerFlySnapshot fly{};
+        if (world_hud_get_player_fly(fly) && fly.active) {
+            world_hud_set_player_fly(false, false, false, false, 0.0f);
+        }
+    }
+    if (cmd.kind == PendingSeatCommand::Kind::Exit) {
+        reinterpret_cast<FullExitSeatFn>(g_layout.module_base + profile.exit_seat_rva)(sim, 0);
+        return nullptr;
+    }
+    if (cmd.kind != PendingSeatCommand::Kind::Enter || cmd.vehicle_id == 0) {
+        return "vehicle_not_found";
+    }
+    const void* target_machine = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        if (!g_local_gameplay || !g_map_current.loaded || sim != g_active_sim_ptr ||
+            sim != g_vehicle_sim_ptr) {
+            return "local_gameplay_required";
+        }
+        const auto snapshot = std::find_if(g_vehicles.begin(), g_vehicles.end(),
+            [&](const VehicleSnapshot& vehicle) { return vehicle.id == cmd.vehicle_id; });
+        if (snapshot == g_vehicles.end()) return "vehicle_not_found";
+        if (snapshot->name == "walker") return "invalid_vehicle";
+        if (snapshot->seat_count == 0) return "not_drivable";
+        for (const auto& entry : g_vehicle_ptr_to_id) {
+            if (entry.second == cmd.vehicle_id) {
+                target_machine = entry.first;
+                break;
+            }
+        }
+    }
+    if (!target_machine) return "vehicle_not_found";
+
+    const void* const* machines_begin = nullptr;
+    const void* const* machines_end = nullptr;
+    if (!try_read_sim_field(bytes, g_layout.machines_begin_off, machines_begin) ||
+        !try_read_sim_field(bytes, g_layout.machines_end_off, machines_end) ||
+        !machines_begin || machines_end <= machines_begin) {
+        return "vehicle_not_found";
+    }
+    const size_t count = std::min<size_t>(static_cast<size_t>(machines_end - machines_begin), kMaxTrackedMachines);
+    size_t target_slot = kMaxTrackedMachines;
+    for (size_t i = 0; i < count; ++i) {
+        if (full_machine_at(sim, i) == target_machine) {
+            target_slot = i;
+            break;
+        }
+    }
+    if (target_slot >= count) return "vehicle_not_found";
+
+    reinterpret_cast<FullEnterSeatFn>(g_layout.module_base + profile.enter_seat_rva)(
+        sim, target_slot, std::clamp(cmd.seat_index, 0, 15));
+    return nullptr;
 }
 
 } // namespace
