@@ -2281,6 +2281,38 @@ int main() {
     }
     script_host_shutdown();
 
+    {
+        // Verify vehicle_seat capability defaults, seat_count/drivable fields, and fail-closed enter/exit outside gameplay.
+        VehicleSnapshot drivable_v{};
+        drivable_v.id = 10; drivable_v.slot = 1; drivable_v.name = "excavator"; drivable_v.active = false;
+        drivable_v.seat_count = 1;
+        VehicleSnapshot trailer_v{};
+        trailer_v.id = 11; trailer_v.slot = 2; trailer_v.name = "trailer"; trailer_v.active = false;
+        trailer_v.seat_count = 0;
+        world_hud_set_test_vehicles({drivable_v, trailer_v});
+        g_vehicle_api_active.store(true, std::memory_order_release);
+
+        const std::string seat_lua = R"LUA(
+            assert(not dt.has("vehicle_seat"))
+            local list = dt.vehicle.list()
+            assert(#list == 2)
+            assert(list[1].seats == 1 and list[1].drivable == true)
+            assert(list[2].seats == 0 and list[2].drivable == false)
+            local ok1, r1 = dt.vehicle.enter(list[1].id)
+            assert(ok1 == false and r1 == "unsupported_build")
+            local ok2, r2 = dt.vehicle.enter(0)
+            assert(ok2 == false and r2 == "vehicle_not_found")
+            local ok3, r3 = dt.vehicle.enter(list[1].id, 99)
+            assert(ok3 == false and r3 == "invalid_seat")
+            local ok4, r4 = dt.vehicle.exit()
+            assert(ok4 == false and r4 == "unsupported_build")
+        )LUA";
+        if (!run_lua_snippet(L"vehicle-seat-mod", seat_lua)) return 213;
+        world_hud_reset_test_state();
+        g_vehicle_api_active.store(false, std::memory_order_release);
+    }
+    script_host_shutdown();
+
     // Clean up test storage file & folder.
     script_host_shutdown();
     const std::wstring storage_dir = test_dir + L"\\mod-data";

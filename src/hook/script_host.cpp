@@ -866,6 +866,8 @@ int lua_dt_has(lua_State* L) {
         supported = world_hud_player_teleport_available();
     } else if (!supported && std::strcmp(cap, "vehicle_teleport") == 0) {
         supported = world_hud_vehicle_teleport_available();
+    } else if (!supported && std::strcmp(cap, "vehicle_seat") == 0) {
+        supported = world_hud_vehicle_seat_available();
     } else if (!supported && std::strcmp(cap, "player_fly") == 0) {
         supported = world_hud_player_fly_available();
     } else if (!supported && std::strcmp(cap, "vehicle_model_paint") == 0) {
@@ -5506,6 +5508,12 @@ void push_vehicle_table(lua_State* L, const VehicleSnapshot& v) {
     lua_setfield(L, -2, "name");
     lua_pushboolean(L, v.active ? 1 : 0);
     lua_setfield(L, -2, "active");
+    if (v.seat_count >= 0) {
+        lua_pushinteger(L, static_cast<lua_Integer>(v.seat_count));
+        lua_setfield(L, -2, "seats");
+        lua_pushboolean(L, v.seat_count > 0 ? 1 : 0);
+        lua_setfield(L, -2, "drivable");
+    }
     push_vec3_table(L, v.pos_x, v.pos_y, v.pos_z);
     lua_setfield(L, -2, "pos");
     push_vec3_table(L, v.dir_x, v.dir_y, v.dir_z);
@@ -5772,6 +5780,48 @@ int lua_dt_vehicle_teleport(lua_State* L) {
         lua_pushstring(L, detail);
         return 3;
     }
+    return 2;
+}
+
+int lua_dt_vehicle_enter(lua_State* L) {
+    const lua_Integer raw_id = lua_type(L, 1) == LUA_TNUMBER ? lua_tointeger(L, 1) : 0;
+    int32_t seat_idx = 0;
+    if (lua_isnumber(L, 2)) {
+        seat_idx = static_cast<int32_t>(lua_tointeger(L, 2));
+        if (seat_idx < 0 || seat_idx > 15) {
+            lua_pushboolean(L, 0);
+            lua_pushstring(L, "invalid_seat");
+            return 2;
+        }
+    }
+    const char* reason = nullptr;
+    if (raw_id <= 0) {
+        reason = "vehicle_not_found";
+    } else if (!world_hud_vehicle_seat_available()) {
+        reason = "unsupported_build";
+    } else if (g_host.game_state != GameState::Gameplay) {
+        reason = "local_gameplay_required";
+    } else {
+        reason = world_hud_enter_vehicle(static_cast<uint32_t>(raw_id), seat_idx);
+    }
+    lua_pushboolean(L, reason == nullptr);
+    if (!reason) return 1;
+    lua_pushstring(L, reason);
+    return 2;
+}
+
+int lua_dt_vehicle_exit(lua_State* L) {
+    const char* reason = nullptr;
+    if (!world_hud_vehicle_seat_available()) {
+        reason = "unsupported_build";
+    } else if (g_host.game_state != GameState::Gameplay) {
+        reason = "local_gameplay_required";
+    } else {
+        reason = world_hud_exit_vehicle();
+    }
+    lua_pushboolean(L, reason == nullptr);
+    if (!reason) return 1;
+    lua_pushstring(L, reason);
     return 2;
 }
 
@@ -6744,6 +6794,7 @@ bool ensure_lua_vm_locked() {
         {"list", lua_dt_vehicle_list}, {"active", lua_dt_vehicle_active},
         {"get", lua_dt_vehicle_get}, {"count", lua_dt_vehicle_count},
         {"set", lua_dt_vehicle_set}, {"teleport", lua_dt_vehicle_teleport},
+        {"enter", lua_dt_vehicle_enter}, {"exit", lua_dt_vehicle_exit},
         {"spawn", lua_dt_vehicle_spawn},
         {"spawn_options", lua_dt_vehicle_spawn_options},
         {"remove", lua_dt_vehicle_remove}, {"result", lua_dt_vehicle_result},

@@ -147,6 +147,10 @@ struct FullWorldBuildProfile {
     uintptr_t reason_solid_rva;
     std::array<std::pair<uintptr_t, uintptr_t>, 6> teleport_calls;
     std::array<std::pair<uintptr_t, uintptr_t>, 3> fly_calls;
+    uintptr_t enter_seat_rva;
+    uintptr_t exit_seat_rva;
+    uint32_t machine_meta_begin_off;
+    std::array<std::pair<uintptr_t, uintptr_t>, 4> seat_calls;
 };
 
 // The full builds store the player's selected range outside the drive config.
@@ -274,6 +278,10 @@ constexpr FullWorldBuildProfile kFullWorld27140130{
         {0x00C747AC, 0x00E81E90},
     }},
     .fly_calls = {{{0, 0}, {0, 0}, {0, 0}}},
+    .enter_seat_rva = 0,
+    .exit_seat_rva = 0,
+    .machine_meta_begin_off = 0,
+    .seat_calls = {{{0, 0}, {0, 0}, {0, 0}, {0, 0}}},
 };
 
 constexpr FullWorldBuildProfile kFullWorld27184849{
@@ -403,6 +411,15 @@ constexpr FullWorldBuildProfile kFullWorld27184849{
         {0x00ED9099, 0x00ED7E50},
         {0x00CBDB73, 0x002FFFA0},
         {0x00CBE28C, 0x002FFFA0},
+    }},
+    .enter_seat_rva = 0x00D21980,
+    .exit_seat_rva = 0x00CBD8F0,
+    .machine_meta_begin_off = 0x14EF8,
+    .seat_calls = {{
+        {0x00EE4EF9, 0x00D21980},
+        {0x011F4B3B, 0x00D21980},
+        {0x00EE5798, 0x00CBD8F0},
+        {0x01029C59, 0x00CBD8F0},
     }},
 };
 
@@ -822,6 +839,19 @@ thread_local const void* tl_live_sim_ptr = nullptr;
 thread_local bool tl_player_teleport_attempted = false;
 std::atomic<bool> g_player_teleport_active{false};
 std::atomic<bool> g_player_fly_active{false};
+std::atomic<bool> g_vehicle_seat_active{false};
+
+using FullEnterSeatFn = void(__fastcall*)(void* sim, size_t slot, int32_t seat_index);
+using FullExitSeatFn = void(__fastcall*)(void* sim, uint8_t force_snap);
+using MachineSeatCountFn = int32_t(__fastcall*)(const void* machine);
+
+struct PendingSeatCommand {
+    enum class Kind { None, Enter, Exit };
+    Kind kind = Kind::None;
+    uint32_t vehicle_id = 0;
+    int32_t seat_index = 0;
+};
+PendingSeatCommand g_pending_seat_cmd{};
 
 struct PlayerFlyState {
     bool active = false;
@@ -2333,6 +2363,25 @@ bool install_world_camera_hooks() {
                         g_player_fly_active.store(true, std::memory_order_release);
                         log_line("INFO", "player_fly active (full build, verified 3D walker relocation and Jolt body toggle)");
                     }
+                    const bool seat_verified =
+                        profile.enter_seat_rva != 0 &&
+                        profile.enter_seat_rva < image_size &&
+                        profile.exit_seat_rva != 0 &&
+                        profile.exit_seat_rva < image_size &&
+                        profile.machine_meta_begin_off != 0 &&
+                        std::all_of(profile.seat_calls.begin(), profile.seat_calls.end(),
+                        [base, image_size](const auto& call) {
+                            const auto [site, expected] = call;
+                            uintptr_t resolved = 0;
+                            return site != 0 && expected != 0 && site + 5 <= image_size &&
+                                expected < image_size && base[site] == 0xE8 &&
+                                decode_rip_relative_rva(base, image_size, site, 1, 5, resolved) &&
+                                resolved == expected;
+                        });
+                    if (seat_verified) {
+                        g_vehicle_seat_active.store(true, std::memory_order_release);
+                        log_line("INFO", "vehicle_seat active (full build, verified native seat enter/exit)");
+                    }
                 }
                 g_game_features_active.store(true, std::memory_order_release);
                 g_weather_control_active.store(true, std::memory_order_release);
@@ -2891,6 +2940,7 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                 g_drive_range_override = {};
                 clear_vehicle_drive_locked();
                 g_vehicle_commands.clear();
+                g_pending_seat_cmd = {};
                 g_spawned_machines.clear();
                 g_vehicle_sim_ptr = sim;
             }
@@ -2906,6 +2956,34 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                 const size_t count = std::min<size_t>((vec_end - vec_begin) / sizeof(void*), kMaxTrackedMachines);
                 const auto* ptr_array = reinterpret_cast<const void* const*>(vec_begin);
                 if (count > 0 && memory_readable(ptr_array, count * sizeof(void*))) {
+                    int32_t effective_active_idx = (player_mode == 2) ? active_idx : -1;
+                    const bool seat_info_ready = g_layout.full_build &&
+                        g_vehicle_seat_active.load(std::memory_order_acquire);
+                    const auto& full_snap_profile = active_full_profile();
+                    const void* const* meta_array = nullptr;
+                    if (seat_info_ready && full_snap_profile.machine_meta_begin_off != 0) {
+                        uintptr_t meta_begin = 0;
+                        if (try_read_sim_field(bytes, full_snap_profile.machine_meta_begin_off, meta_begin) &&
+                            meta_begin != 0 &&
+                            memory_readable(reinterpret_cast<const void*>(meta_begin), count * sizeof(void*))) {
+                            meta_array = reinterpret_cast<const void* const*>(meta_begin);
+                        }
+                    }
+                    if (g_layout.full_build && effective_active_idx >= 0 &&
+                        static_cast<size_t>(effective_active_idx) < count) {
+                        const void* active_m = ptr_array[effective_active_idx];
+                        uintptr_t act_vt = 0;
+                        if (active_m && memory_readable(active_m, full_snap_profile.walker_seated_slot_off + sizeof(int32_t)) &&
+                            try_read_sim_field(static_cast<const uint8_t*>(active_m), 0, act_vt) &&
+                            act_vt == g_layout.module_base + full_snap_profile.walker_vtable_rva) {
+                            int32_t seated_slot = -1;
+                            if (try_read_sim_field(static_cast<const uint8_t*>(active_m),
+                                                   full_snap_profile.walker_seated_slot_off, seated_slot) &&
+                                seated_slot >= 0 && static_cast<size_t>(seated_slot) < count) {
+                                effective_active_idx = seated_slot;
+                            }
+                        }
+                    }
                     std::unordered_map<const void*, PrevVehiclePos> next_prev_pos;
                     std::unordered_map<const void*, uint32_t> next_id_map;
                     g_vehicles.reserve(count);
@@ -2948,7 +3026,25 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                         if (!try_read_sim_string(static_cast<const uint8_t*>(m_ptr), 0x08, vs.name) || vs.name.empty()) {
                             vs.name = "machine_" + std::to_string(vs.slot);
                         }
-                        vs.active = player_mode == 2 && active_idx == static_cast<int32_t>(i) && vs.name != "walker";
+                        vs.active = player_mode == 2 && effective_active_idx == static_cast<int32_t>(i) && vs.name != "walker";
+                        if (seat_info_ready) {
+                            if (vs.name == "walker" || vtable_addr == g_layout.module_base + full_snap_profile.walker_vtable_rva) {
+                                vs.seat_count = 0;
+                            } else {
+                                uint64_t meta_flag = 0;
+                                if (meta_array && meta_array[i] &&
+                                    try_read_sim_field(static_cast<const uint8_t*>(meta_array[i]), 0x1F0, meta_flag) &&
+                                    meta_flag != 0) {
+                                    vs.seat_count = 0;
+                                } else if (memory_readable(reinterpret_cast<const void*>(vtable_addr), 0x140 + sizeof(uintptr_t))) {
+                                    const uintptr_t seat_fn_addr = vtable[0x140 / sizeof(uintptr_t)];
+                                    if (is_module_ptr(seat_fn_addr)) {
+                                        const int32_t cnt = reinterpret_cast<MachineSeatCountFn>(seat_fn_addr)(m_ptr);
+                                        vs.seat_count = std::clamp(cnt, 0, 16);
+                                    }
+                                }
+                            }
+                        }
                         vs.pos_x = pos_buf[0];
                         vs.pos_y = pos_buf[1];
                         vs.pos_z = pos_buf[2];
@@ -3183,6 +3279,7 @@ void world_hud_on_frame_begin(bool in_menu, float view_w, float view_h) {
             g_vehicle_drive_sample = {};
             g_vehicle_top_speed_sample = {};
             g_vehicle_commands.clear();
+            g_pending_seat_cmd = {};
             g_spawned_machines.clear();
             forget_sim_game_feature_baselines_locked();
             if (g_map_current.valid) {
@@ -3258,7 +3355,84 @@ void capture_vehicle_spawn_catalog(const void* sim) {
     g_ship_classes_ready.store(true, std::memory_order_release);
 }
 
+const char* execute_seat_command_on_sim(void* sim, const PendingSeatCommand& cmd) {
+    if (!sim || !world_hud_vehicle_seat_available()) return "unsupported_build";
+    const auto& profile = active_full_profile();
+    const auto* bytes = static_cast<const uint8_t*>(sim);
+    if (!check_live_local_gameplay_flags(bytes, profile)) {
+        return "local_gameplay_required";
+    }
+    if (world_hud_player_fly_available()) {
+        PlayerFlySnapshot fly{};
+        if (world_hud_get_player_fly(fly) && fly.active) {
+            world_hud_set_player_fly(false, false, false, false, 0.0f);
+        }
+    }
+    if (cmd.kind == PendingSeatCommand::Kind::Exit) {
+        reinterpret_cast<FullExitSeatFn>(g_layout.module_base + profile.exit_seat_rva)(sim, 0);
+        return nullptr;
+    }
+    if (cmd.kind != PendingSeatCommand::Kind::Enter || cmd.vehicle_id == 0) {
+        return "vehicle_not_found";
+    }
+    const void* target_machine = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        if (!g_local_gameplay || !g_map_current.loaded || sim != g_active_sim_ptr ||
+            sim != g_vehicle_sim_ptr) {
+            return "local_gameplay_required";
+        }
+        const auto snapshot = std::find_if(g_vehicles.begin(), g_vehicles.end(),
+            [&](const VehicleSnapshot& vehicle) { return vehicle.id == cmd.vehicle_id; });
+        if (snapshot == g_vehicles.end()) return "vehicle_not_found";
+        if (snapshot->name == "walker") return "invalid_vehicle";
+        if (snapshot->seat_count == 0) return "not_drivable";
+        for (const auto& entry : g_vehicle_ptr_to_id) {
+            if (entry.second == cmd.vehicle_id) {
+                target_machine = entry.first;
+                break;
+            }
+        }
+    }
+    if (!target_machine) return "vehicle_not_found";
+
+    const void* const* machines_begin = nullptr;
+    const void* const* machines_end = nullptr;
+    if (!try_read_sim_field(bytes, g_layout.machines_begin_off, machines_begin) ||
+        !try_read_sim_field(bytes, g_layout.machines_end_off, machines_end) ||
+        !machines_begin || machines_end <= machines_begin) {
+        return "vehicle_not_found";
+    }
+    const size_t count = std::min<size_t>(static_cast<size_t>(machines_end - machines_begin), kMaxTrackedMachines);
+    size_t target_slot = kMaxTrackedMachines;
+    for (size_t i = 0; i < count; ++i) {
+        if (full_machine_at(sim, i) == target_machine) {
+            target_slot = i;
+            break;
+        }
+    }
+    if (target_slot >= count) return "vehicle_not_found";
+
+    reinterpret_cast<FullEnterSeatFn>(g_layout.module_base + profile.enter_seat_rva)(
+        sim, target_slot, std::clamp(cmd.seat_index, 0, 15));
+    return nullptr;
+}
+
 void world_hud_process_vehicle_commands(void* sim) {
+    if (world_hud_vehicle_seat_available()) {
+        PendingSeatCommand seat_cmd{};
+        {
+            std::lock_guard<std::mutex> guard(g_world_mutex);
+            if (g_pending_seat_cmd.kind != PendingSeatCommand::Kind::None &&
+                sim == g_vehicle_sim_ptr && g_map_current.loaded) {
+                seat_cmd = g_pending_seat_cmd;
+                g_pending_seat_cmd = {};
+            }
+        }
+        if (seat_cmd.kind != PendingSeatCommand::Kind::None) {
+            execute_seat_command_on_sim(sim, seat_cmd);
+        }
+    }
     if (!world_hud_vehicle_lifecycle_available()) return;
     capture_vehicle_spawn_catalog(sim);
 
@@ -3421,6 +3595,46 @@ bool world_hud_player_teleport_available() {
 
 bool world_hud_vehicle_teleport_available() {
     return world_hud_player_teleport_available();
+}
+
+bool world_hud_vehicle_seat_available() {
+    return g_layout.full_build && g_vehicle_seat_active.load(std::memory_order_acquire);
+}
+
+const char* world_hud_enter_vehicle(uint32_t id, int32_t seat_index) {
+    if (!world_hud_vehicle_seat_available()) return "unsupported_build";
+    if (id == 0) return "vehicle_not_found";
+    {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        if (!g_local_gameplay || !g_map_current.loaded) return "local_gameplay_required";
+        const auto snapshot = std::find_if(g_vehicles.begin(), g_vehicles.end(),
+            [id](const VehicleSnapshot& vehicle) { return vehicle.id == id; });
+        if (snapshot == g_vehicles.end()) return "vehicle_not_found";
+        if (snapshot->name == "walker") return "invalid_vehicle";
+        if (snapshot->seat_count == 0) return "not_drivable";
+        if (!tl_live_sim_ptr) {
+            g_pending_seat_cmd = {PendingSeatCommand::Kind::Enter, id, std::clamp(seat_index, 0, 15)};
+            return nullptr;
+        }
+    }
+    return execute_seat_command_on_sim(
+        const_cast<void*>(tl_live_sim_ptr),
+        {PendingSeatCommand::Kind::Enter, id, std::clamp(seat_index, 0, 15)});
+}
+
+const char* world_hud_exit_vehicle() {
+    if (!world_hud_vehicle_seat_available()) return "unsupported_build";
+    {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        if (!g_local_gameplay || !g_map_current.loaded) return "local_gameplay_required";
+        if (!tl_live_sim_ptr) {
+            g_pending_seat_cmd = {PendingSeatCommand::Kind::Exit, 0, 0};
+            return nullptr;
+        }
+    }
+    return execute_seat_command_on_sim(
+        const_cast<void*>(tl_live_sim_ptr),
+        {PendingSeatCommand::Kind::Exit, 0, 0});
 }
 
 bool world_hud_player_fly_available() {
@@ -4939,6 +5153,7 @@ void world_hud_reset_test_state() {
     g_vehicles.clear();
     g_vehicle_ptr_to_id.clear();
     g_prev_vehicle_pos.clear();
+    g_pending_seat_cmd = {};
     g_next_vehicle_id = 1;
     for (int i = 0; i < kGameFeatureCount; ++i) {
         g_features[i] = GameFeatureState{};

@@ -187,6 +187,7 @@ struct VehicleSnapshot {
     float stock_engine_power = 0.0f;
     float engine_power = 0.0f;
     float drive_force = 0.0f;
+    int32_t seat_count = -1;
 };
 
 struct GameFeatureSnapshot {

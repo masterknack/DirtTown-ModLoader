@@ -1,0 +1,14 @@
+[mod]
+id = "quick-switch"
+name = "Quick Switch (Tab Vehicles)"
+version = "1.0.0"
+author = "MasterKnack"
+description = "Farming Simulator style quick switching between drivable vehicles with Tab / Shift+Tab, custom ordering, optional on-foot exit, and a subtle switch toast."
+enabled = true
+priority = 0
+
+[compatibility]
+min_loader_version = "0.8.13"
+max_loader_version = "0.9.99"
+required_capabilities = ["vehicle_api", "vehicle_seat", "input_api", "mod_config"]
+tested_game_builds = ["27140130", "27184849"]

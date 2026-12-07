@@ -6,6 +6,10 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ### Added
 
+- **Native Vehicle Seat Switching (`vehicle_seat`):**
+  - Added `dt.vehicle.enter(id, seat?)` and `dt.vehicle.exit()` for instant Farming-Simulator-style switching between live drivable vehicles from hotkeys, UI panels, or simulation ticks (verified against native `enter_seat` / `exit_seat` on Steam build `27184849`).
+  - Added `seats` and `drivable` fields on `dt.vehicle.list()` / `active()` / `get()` snapshots, and fixed `active` vehicle detection when the local walker is seated in another vehicle slot.
+- **New `Quick Switch (Tab Vehicles)` Mod (`sdk/examples/lua_quick_switch/`):** Standalone mod letting players press `Tab` / `Shift+Tab` (rebindable via gear-icon settings) to cycle through live drivable vehicles on the map with a subtle bottom-center switch toast.
 - **Circular Site Map HUD API (`site_minimap`):**
   - Added native live map texture capture from gameplay frame 1 (auto-building the ESC `site_map` texture cleanly on map entry without requiring opening ESC, plus reading `minimap` from `look_sync_detour`, even when the vanilla minimap is hidden via `dt.hud.set_visible("minimap", false)`), guarded by destructor & `SDL_ReleaseGPUTexture` invalidation hooks.
   - Added `frameless = true` option on HUD `dt.ui.panel(...)` overlays so circular or custom-shaped HUD mods can render with no rectangular warm-paper background or header bar.

@@ -1,5 +1,5 @@
 ---@meta
---- DirtTown ModLoader SDK 0.8.13-dev4 — Lua 5.4 type definitions (LuaLS / EmmyLua).
+--- DirtTown ModLoader SDK 0.8.13-dev5 — Lua 5.4 type definitions (LuaLS / EmmyLua).
 --- Add this folder to your workspace library settings for IDE autocomplete.
 
 ---@class DtModInfo
@@ -1147,6 +1147,8 @@ function dt_hud.clear(name) end
 ---@field slot integer 1-based slot index in Sim.machines
 ---@field name string Machine name / class from engine memory (e.g. "dozer", "truck")
 ---@field active boolean True when the local player is currently seated in / driving this vehicle
+---@field seats? integer Total seats reported for this machine (`>= 1` = drivable, `0` = non-drivable / walker / stored)
+---@field drivable? boolean True when `seats > 0` and the machine is ready to enter
 ---@field pos DtVec3 World position in meters
 ---@field dir DtVec3 Unit forward direction vector
 ---@field yaw number Heading angle in radians (`atan2(dir.x, dir.z)`)
@@ -1206,6 +1208,20 @@ function dt_vehicle.set(id, property, value) end
 ---@return string? reason
 ---@return ("map_edge"|"water"|"slope"|"solid")? detail Native clearance detail when recognized.
 function dt_vehicle.teleport(id, destination, z, yaw) end
+
+---Enter the specified live drivable vehicle seat (default seat index `0`, driver seat) during local gameplay.
+---Requires capability `"vehicle_seat"`. Safe to invoke from hotkey, UI, or tick callbacks.
+---@param id integer Live vehicle snapshot ID
+---@param seat? integer 0-based seat index (default `0`, clamped to `0..15`)
+---@return boolean entered
+---@return string? reason
+function dt_vehicle.enter(id, seat) end
+
+---Exit the currently seated vehicle back on foot during local gameplay.
+---Requires capability `"vehicle_seat"`. Safe to invoke from hotkey, UI, or tick callbacks.
+---@return boolean exited
+---@return string? reason
+function dt_vehicle.exit() end
 
 ---Return allowlisted entries from the game's current ship catalogue.
 ---Returns an empty list until the catalogue is ready or outside local gameplay.
@@ -1428,7 +1444,7 @@ function dt_paint.set_model_part(model, part, r, g, b, save_in_profile) end
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"mod_config"|"in_game_ui"|"hud_api"|"ui_widgets"|"site_minimap"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_top_speed"|"vehicle_teleport"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"player_fly"|"economy_api"|"paint_shop_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"mod_config"|"in_game_ui"|"hud_api"|"ui_widgets"|"site_minimap"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_top_speed"|"vehicle_teleport"|"vehicle_seat"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"player_fly"|"economy_api"|"paint_shop_api"|string
 ---@return boolean
 function dt.has(capability) end
 
