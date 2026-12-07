@@ -42,6 +42,7 @@ local ANCHOR_MAP = {
 local EDGE_BG_MAP = {
     ["Dark Translucent"] = { 0.08, 0.10, 0.13, 0.72 },
     ["Dark Solid"] = { 0.09, 0.11, 0.14, 1.00 },
+    ["Game Paper (Native)"] = { 0.925, 0.824, 0.580, 1.00 },
     ["Transparent"] = { 0.0, 0.0, 0.0, 0.0 },
 }
 
@@ -185,7 +186,7 @@ if dt.has("mod_config") then
             key = "edge_bg",
             label = "Out-of-Bounds Edge",
             type = "choice",
-            options = { "Dark Translucent", "Dark Solid", "Transparent" },
+            options = { "Dark Translucent", "Dark Solid", "Game Paper (Native)", "Transparent" },
             default = "Dark Translucent",
             section = "Display",
         },
