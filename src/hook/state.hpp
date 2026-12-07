@@ -180,6 +180,20 @@ constexpr char kSupportedGameSha256[] =
     "d8fddd701778b9c4e19ffeedc68243d49bac983c87e6900cc6d14f6997c0e898";
 constexpr char kFullGame27140130Sha256[] =
     "2c00bcf74f0c00ba3afa26fb5290cf8ffe9e77e64d12885ad0e3b2d5cff731ee";
+constexpr char kFullGame27184849Sha256[] =
+    "7de2c8575898322ab337147cba25dfff372b83295862123b93fe945a0c8ca140";
+
+inline bool is_full_game_27140130(std::string_view hash) {
+    return hash == kFullGame27140130Sha256;
+}
+
+inline bool is_full_game_27184849(std::string_view hash) {
+    return hash == kFullGame27184849Sha256;
+}
+
+inline bool is_supported_full_game_hash(std::string_view hash) {
+    return is_full_game_27140130(hash) || is_full_game_27184849(hash);
+}
 constexpr char kModListAction[] = "modloader.mod_list";
 constexpr char kPendingConfigMagic[] = "DIRTTOWN_PENDING_CONFIG_V1";
 constexpr char kOnboardingChoiceMagic[] = "DIRTTOWN_ONBOARDING_V1";
@@ -420,9 +434,10 @@ size_t world_hud_vehicle_count();
 bool world_hud_vehicle_tuning_available();
 bool world_hud_vehicle_physics_available();
 bool world_hud_vehicle_traction_available();
+bool world_hud_vehicle_top_speed_available();
 void world_hud_begin_vehicle_physics(const void* sim);
 void world_hud_end_vehicle_physics();
-enum class VehiclePhysicsProperty { EngineTorque, EngineMaxRpm, GearRatioScale, Rimpull, EnginePower };
+enum class VehiclePhysicsProperty { EngineTorque, EngineMaxRpm, GearRatioScale, Rimpull, EnginePower, TopSpeed };
 const char* world_hud_set_vehicle_physics(const std::wstring& owner, uint32_t id,
                                          VehiclePhysicsProperty property, float value);
 bool world_hud_vehicle_lifecycle_available();

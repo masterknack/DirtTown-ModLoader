@@ -8,7 +8,9 @@ from unittest.mock import patch
 from loader.pe_scan import (
     CAMERA_DUMP_AOB,
     FULL_GAME_RESOURCE_OPEN_AOB,
+    FULL_SIM_STEP_27184849_AOB,
     FULL_SIM_STEP_AOB,
+    FULL_SIM_STEP_CALLSITE_27184849_AOB,
     FULL_SIM_STEP_CALLSITE_AOB,
     HEIGHT_AT_GRID_AOB,
     IMGUI_RENDER_AOB,
@@ -386,6 +388,53 @@ class PeScanTests(unittest.TestCase):
                     self.assertEqual(info['camera_api_supported'], cam)
                     self.assertFalse(info['map_api_supported'])
                     self.assertFalse(info['native_hud_api_supported'])
+
+    def test_full_game_27184849_top_speed_requires_verified_calls_and_fails_closed_on_27140130(self):
+        resource = _materialize_pattern(FULL_GAME_RESOURCE_OPEN_AOB)
+        step = _materialize_pattern(FULL_SIM_STEP_27184849_AOB)
+        callsite = bytearray(_materialize_pattern(FULL_SIM_STEP_CALLSITE_27184849_AOB))
+        site_offset = len(resource) + len(step)
+        struct.pack_into('<i', callsite, 17, len(resource) - (site_offset + 21))
+        struct.pack_into('<i', callsite, 86, len(callsite) - 90)
+        render = _materialize_pattern(IMGUI_RENDER_AOB)
+        height = bytearray(_materialize_pattern(HEIGHT_AT_GRID_AOB).ljust(112, b'\x90'))
+        height[68:70] = bytes.fromhex('39 91')
+        height[82:85] = bytes.fromhex('48 8B 81')
+        height[104:108] = bytes.fromhex('C5 FA 10 81')
+        section_rva = 0x1000
+        prefix = resource + step + callsite + struct.pack('<f', 1 / 60) + render + height
+        getters = (0x1650, 0x1660, 0x1670)
+        getter_calls = (0x1600, 0x1610)
+        top_speed_calls = (0x1620, 0x1630, 0x1640)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'dirttown.exe'
+            for case in ('valid_27184849', 'bad_top_speed_call', 'missing_getters', 'build_27140130'):
+                with self.subTest(case=case):
+                    text = bytearray(prefix.ljust(0x700, b'\x90'))
+                    if case != 'missing_getters':
+                        for site in getter_calls:
+                            text[site - section_rva:site - section_rva + 3] = bytes.fromhex('FF 50 28')
+                    for site in top_speed_calls:
+                        text[site - section_rva:site - section_rva + 3] = bytes.fromhex('FF 50 28')
+                    if case == 'bad_top_speed_call':
+                        text[top_speed_calls[1] - section_rva + 2] = 0x30
+                    image = _build_synthetic_pe64(text)
+                    exe.write_bytes(image)
+                    img_hash = hashlib.sha256(image).hexdigest()
+                    if case == 'build_27140130':
+                        with patch('loader.pe_scan.FULL_GAME_27140130_SHA256', img_hash):
+                            info = probe_game_executable(exe)
+                        self.assertFalse(info['vehicle_top_speed_supported'])
+                    else:
+                        with patch('loader.pe_scan.FULL_GAME_27184849_SHA256', img_hash), \
+                             patch('loader.pe_scan.FULL_WHEEL_DRIVE_27184849_GETTERS', getters), \
+                             patch('loader.pe_scan.FULL_WHEEL_DRIVE_27184849_GETTER_CALLS', getter_calls), \
+                             patch('loader.pe_scan.FULL_TRACTION_DRIVE_27184849_GETTERS', ()), \
+                             patch('loader.pe_scan.FULL_TRACTION_DRIVE_27184849_GETTER_CALLS', ()), \
+                             patch('loader.pe_scan.FULL_TOP_SPEED_27184849_CALLS', top_speed_calls):
+                            info = probe_game_executable(exe)
+                        self.assertEqual(info['vehicle_top_speed_supported'], case == 'valid_27184849')
 
 
 if __name__ == '__main__':

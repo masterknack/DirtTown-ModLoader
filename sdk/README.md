@@ -1,6 +1,6 @@
 # DirtTown ModLoader SDK
 
-Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.12-dev1` uses the full Windows x64 game (App ID `5275590`) through Dynamic Overlay. Build `27140130` is the established gameplay API target. The newer public build `27184849` is pending compatibility verification. Check optional capabilities with `dt.has(...)` before using them.
+Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.12-dev1` supports the full Windows x64 game (App ID `5275590`) on verified builds `27140130` and `27184849` through Dynamic Overlay. Build `27184849` adds live per-vehicle top-speed tuning (`vehicle_top_speed`); in-game acceptance testing on `27184849` is pending. Check optional capabilities with `dt.has(...)` before using them.
 
 ## Start Here
 
@@ -32,7 +32,9 @@ Stable releases ship two SDK archives:
 
 ## What's new in 0.8.12-dev1
 
-[Trainer 0.7.0](examples/lua_trainer/) adds a one-step teleport undo, coordinates and persistent site waypoint slots, a configurable undo shortcut, an optional compact HUD, and separate live and restart tuning views. Bandvagn colors can be saved through model configuration and applied on restart. These changes use the existing Lua API.
+- **Full Steam build `27184849` port**: adds verified AOB signatures, input action table (`105` actions), UI/HUD/paint/world/vehicle hook profiles, and pre-launch PE probing for Steam public build `27184849` alongside `27140130` (runtime in-game testing pending).
+- **Live vehicle top-speed API (`vehicle_top_speed`)**: `dt.vehicle.set(id, "top_speed", value)` (50–150% of `stock_top_speed`, m/s) for supported wheel and traction drives on build `27184849`, using an instance-local shadow copy with automatic rollback on seat exit, map unload, or mod unload.
+- **[Trainer 0.7.0](examples/lua_trainer/)**: adds live top-speed tuning, read-only session stats (elapsed simulation time, distance traveled, credit delta), one-step teleport undo, coordinates and persistent site waypoint slots, a configurable undo shortcut, an optional compact HUD, separate live and restart tuning views, and restart-applied Bandvagn colors.
 
 ## What's new in 0.8.11
 

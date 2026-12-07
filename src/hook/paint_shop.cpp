@@ -8,9 +8,14 @@
 namespace dt_hook {
 namespace {
 
-constexpr uintptr_t kSwatchRva = 0x01277B80;
-constexpr uintptr_t kSwatchLoopReturnRva = 0x0127D3C5;
-constexpr uintptr_t kNativePaletteRva = 0x01C25B60;
+struct PaintShopProfile {
+    uintptr_t swatch_rva;
+    uintptr_t swatch_loop_return_rva;
+    uintptr_t native_palette_rva;
+};
+
+constexpr PaintShopProfile kPaintShop27140130{0x01277B80, 0x0127D3C5, 0x01C25B60};
+constexpr PaintShopProfile kPaintShop27184849{0x012EA210, 0x012EFFD1, 0x01CA70A0};
 constexpr size_t kStockCount = 24;
 constexpr size_t kCustomCount = 2;
 
@@ -79,14 +84,18 @@ uintptr_t draw_swatch(void* context, const char* label, uint64_t position,
 } // namespace
 
 bool install_paint_shop_hook() {
-    if (g_game_executable_hash != kFullGame27140130Sha256 || g_overlay_mode != "DYNAMIC") return false;
+    if (g_overlay_mode != "DYNAMIC") return false;
+    const PaintShopProfile* profile = nullptr;
+    if (is_full_game_27140130(g_game_executable_hash)) profile = &kPaintShop27140130;
+    else if (is_full_game_27184849(g_game_executable_hash)) profile = &kPaintShop27184849;
+    if (!profile) return false;
     const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     if (!base) return false;
-    const auto target = reinterpret_cast<void*>(base + kSwatchRva);
+    const auto target = reinterpret_cast<void*>(base + profile->swatch_rva);
     constexpr uint8_t expected[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x55, 0x57, 0x56, 0x53};
     if (std::memcmp(target, expected, sizeof(expected)) != 0) return false;
-    g_loop_return = base + kSwatchLoopReturnRva;
-    g_palette = base + kNativePaletteRva;
+    g_loop_return = base + profile->swatch_loop_return_rva;
+    g_palette = base + profile->native_palette_rva;
     void* original = nullptr;
     if (MH_CreateHook(target, reinterpret_cast<void*>(&draw_swatch), &original) != MH_OK) return false;
     g_draw_swatch = reinterpret_cast<Swatch>(original);

@@ -1529,7 +1529,7 @@ int main() {
         v1.vel_x = 3.0f; v1.vel_y = 0.0f; v1.vel_z = 4.0f;
         v1.speed = 5.0f; v1.speed_kmh = 18.0f;
         v1.rpm = 0.0f; v1.rpm_max = 2200.0f;
-        v1.has_drive_info = true; v1.top_speed = 9.5f; v1.range = 2; v1.range_count = 3;
+        v1.has_drive_info = true; v1.has_top_speed = true; v1.stock_top_speed = 9.5f; v1.top_speed = 11.5f; v1.range = 2; v1.range_count = 3;
         v1.has_physics = true; v1.has_gear_ratios = true;
         v1.stock_engine_torque = 650.0f; v1.engine_torque = 780.0f;
         v1.stock_engine_max_rpm = 2000.0f; v1.engine_max_rpm = 2200.0f;
@@ -1560,10 +1560,10 @@ int main() {
             assert(act.physics.idle_rpm == 700 and act.physics.gear_ratio_scale == 1.125)
             assert(act.physics.drive_force == 100)
             assert(act.traction == nil)
-            assert(act.top_speed == 9.5 and act.range == 2 and act.range_count == 3)
+            assert(act.top_speed == 11.5 and act.stock_top_speed == 9.5 and act.range == 2 and act.range_count == 3)
             local got = dt.vehicle.get(2)
             assert(got ~= nil and got.name == "truck" and got.pos.x == -20)
-            assert(got.rpm == nil and got.rpm_max == nil and got.physics == nil)
+            assert(got.rpm == nil and got.rpm_max == nil and got.physics == nil and got.stock_top_speed == nil)
             assert(dt.vehicle.get(999) == nil)
             assert(not dt.has("vehicle_lifecycle") and not dt.has("entity_api"))
             assert(dt.entity.count() == 0 and #dt.entity.list() == 0 and dt.entity.get(act.id) == nil)
@@ -1585,7 +1585,14 @@ int main() {
             assert(not accepted and reason == "unsupported_build")
             assert(not pcall(dt.vehicle.set, act.id, "range", 0))
             assert(not pcall(dt.vehicle.set, act.id, "range\0x", 1))
-            assert(not pcall(dt.vehicle.set, act.id, "top_speed", 100))
+            assert(not pcall(dt.vehicle.set, act.id, "unknown_property", 100))
+            assert(not dt.has("vehicle_top_speed"))
+            accepted, reason = dt.vehicle.set(act.id, "top_speed", 12.0)
+            assert(not accepted and reason == "unsupported_build")
+            accepted, reason = dt.vehicle.set(act.id, "top_speed", nil)
+            assert(not accepted and reason == "unsupported_build")
+            assert(not pcall(dt.vehicle.set, act.id, "top_speed", 0))
+            assert(not pcall(dt.vehicle.set, act.id, "top_speed", math.huge))
             assert(not dt.has("vehicle_physics"))
             accepted, reason = dt.vehicle.set(act.id, "engine_torque", 780)
             assert(not accepted and reason == "unsupported_build")

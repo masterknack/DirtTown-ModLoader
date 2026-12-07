@@ -765,6 +765,8 @@ int lua_dt_has(lua_State* L) {
         supported = world_hud_vehicle_physics_available();
     } else if (!supported && std::strcmp(cap, "vehicle_traction") == 0) {
         supported = world_hud_vehicle_traction_available();
+    } else if (!supported && std::strcmp(cap, "vehicle_top_speed") == 0) {
+        supported = world_hud_vehicle_top_speed_available();
     } else if (!supported && std::strcmp(cap, "vehicle_placement") == 0) {
         supported = world_hud_vehicle_placement_available();
     } else if (!supported && std::strcmp(cap, "vehicle_spawn_catalog") == 0) {
@@ -2966,8 +2968,9 @@ void push_vehicle_table(lua_State* L, const VehicleSnapshot& v) {
     set_number_field(L, "speed_kmh", v.speed_kmh);
     if (v.rpm >= 0.0f) set_number_field(L, "rpm", v.rpm);
     if (v.rpm_max > 0.0f) set_number_field(L, "rpm_max", v.rpm_max);
-    if (v.has_drive_info) {
+    if (v.has_drive_info || v.has_top_speed) {
         if (v.top_speed > 0.0f) set_number_field(L, "top_speed", v.top_speed);
+        if (v.has_top_speed && v.stock_top_speed > 0.0f) set_number_field(L, "stock_top_speed", v.stock_top_speed);
         if (v.range_count > 0) {
             lua_pushinteger(L, static_cast<lua_Integer>(v.range_count));
             lua_setfield(L, -2, "range_count");
@@ -3045,6 +3048,7 @@ int lua_dt_vehicle_set(lua_State* L) {
         else if (name == "gear_ratio_scale") setting = VehiclePhysicsProperty::GearRatioScale;
         else if (name == "rimpull") setting = VehiclePhysicsProperty::Rimpull;
         else if (name == "engine_power") setting = VehiclePhysicsProperty::EnginePower;
+        else if (name == "top_speed") setting = VehiclePhysicsProperty::TopSpeed;
         else luaL_argcheck(L, name == "engine_torque", 2, "unsupported vehicle property");
         double value = 0.0;
         if (!lua_isnoneornil(L, 3)) {

@@ -5,7 +5,11 @@ import hashlib
 import struct
 from pathlib import Path
 
-from .config import FULL_GAME_27140130_SHA256, SUPPORTED_HOOK_GAME_SHA256
+from .config import (
+    FULL_GAME_27140130_SHA256,
+    FULL_GAME_27184849_SHA256,
+    SUPPORTED_HOOK_GAME_SHA256,
+)
 
 # Must stay synchronized with kResourceOpenAobPattern in src/hook/scanner.cpp.
 RESOURCE_OPEN_AOB = (
@@ -104,6 +108,79 @@ VERIFIED_SIM_STEP_RVA = 0x00BA9A70
 FULL_SHIP_CLASS_CALL_RVA = 0x00FBF1C8
 FULL_SHIP_CLASS_RVA = 0x00C77D60
 VERIFIED_INPUT_ACTIVE_RVA = 0x0029AC30
+
+# Full Steam build 27184849 (App ID 5275590). Keep in sync with scanner.cpp and C++ hook profiles.
+FULL_SIM_STEP_27184849_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC A8 06 00 00 '
+    'C5 F8 11 B4 24 00 06 00 00 C5 F8 11 BC 24 10 06 00 00 C5 78 11 84 24 20 06 00 00 '
+    'C5 78 11 8C 24 30 06 00 00 C5 78 11 94 24 40 06 00 00 C5 78 11 9C 24 50 06 00 00 '
+    'C5 78 11 A4 24 60 06 00 00 C5 78 11 AC 24 70 06 00 00 C5 78 11 B4 24 80 06 00 00 '
+    'C5 78 11 BC 24 90 06 00 00 48 8D 84'
+)
+FULL_SIM_STEP_CALLSITE_27184849_AOB = (
+    'E8 ?? ?? ?? ?? 48 89 D9 48 89 84 24 08 0B 00 00 E8 ?? ?? ?? ?? '
+    'E8 ?? ?? ?? ?? 48 2B 84 24 08 0B 00 00 78 ?? C4 E1 C3 2A C0 '
+    'C4 E2 B9 AB 83 20 6B 01 00 C5 FB 58 84 24 C0 21 00 00 C5 FB 11 84 24 C0 21 00 00 '
+    'E8 ?? ?? ?? ?? C5 FB 10 8C 24 60 1F 00 00 C5 C2 5A 05 ?? ?? ?? ??'
+)
+FULL_HUD_SEAT_27184849_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC C8 06 00 00 '
+    'C5 F8 11 B4 24 50 06 00 00 C5 F8 11 BC 24 60 06 00 00'
+)
+FULL_CAMERA_DUMP_27184849_AOB = (
+    'C5 7A 10 AB A0 4A 03 00 C5 7A 10 A3 A4 4A 03 00 48 8D 8C 24 80 09 00 00 '
+    'C5 78 11 E2 C5 78 11 E9 E8 ?? ?? ?? ?? 8B 83 C0 45 03 00'
+)
+FULL_MOUSE_FOCUS_27184849_AOB = (
+    '48 8B 8C 24 68 F8 04 00 E8 ?? ?? ?? ?? 48 C1 E8 09 48 89 C6 83 E6 01 E9 ?? ?? ?? ??'
+)
+FULL_MOUSE_GRAB_27184849_AOB = (
+    '40 3A B4 24 00 01 00 00 74 ?? 48 8B 8C 24 68 F8 04 00 '
+    '40 0F B6 D6 E8 ?? ?? ?? ?? 40 88 B4 24 00 01 00 00'
+)
+FULL_LOOK_SYNC_27184849_AOB = (
+    '41 57 41 56 41 55 41 54 55 57 56 53 48 81 EC A8 04 00 00 '
+    'C5 F8 11 B4 24 ?? ?? ?? ?? 48 89 CB 4C'
+)
+FULL_LOOK_SYNC_27184849_RVA = 0x00A162E0
+FULL_PLAYER_TELEPORT_27184849_CALLS = (
+    (0x00CC893A, 0x00CC5B40),
+    (0x00CC776F, 0x00CC6DC0),
+    (0x00CD966B, 0x00ED7E50),
+    (0x00CC8967, 0x01B43BE0),
+    (0x00ED81E7, 0x00ED44C0),
+    (0x01035F96, 0x00ED44C0),
+)
+FULL_VEHICLE_PLACEMENT_27184849_CALLS = (
+    (0x00B1DF6E, 0x01031780),
+    (0x0103DF44, 0x01035550),
+    (0x0103B86A, 0x01029EF0),
+)
+FULL_VEHICLE_MODEL_PAINT_27184849_CALLS = (
+    (0x00D1D49C, 0x00C8E770),
+    (0x00D1D4CD, 0x00C8E2D0),
+)
+FULL_VEHICLE_MODEL_PAINT_PROFILE_27184849_CALLS = (
+    (0x00D1CBE2, 0x00C8E770),
+    (0x007CC897, 0x00A0E060),
+)
+FULL_ACTION_PRESSED_27184849_RVA = 0x0000B2D0
+FULL_ACTION_AXIS_27184849_RVA = 0x000096A0
+FULL_ACTION_PRESSED_AXIS_CALL_27184849_RVA = 0x0000B2FE
+FULL_GAMEPLAY_INPUT_CALL_27184849_RVA = 0x007C7382
+FULL_ACTION_EVENT_27184849_RVA = 0x0000A3B0
+FULL_ACTION_EVENT_27184849_CALLS = (0x007D1D84, 0x007D3AE0)
+FULL_ACTION_TABLE_27184849_RVA = 0x01B70520
+FULL_ACTION_TABLE_27184849_BYTES = 105 * 0x60
+FULL_WHEEL_DRIVE_27184849_GETTERS = (0x019FF600, 0x01A05D90, 0x01A07EB0)
+FULL_WHEEL_DRIVE_27184849_GETTER_CALLS = (0x002A5EB6, 0x002A65F5)
+FULL_TRACTION_DRIVE_27184849_GETTERS = (0x01A01FC0, 0x01A02CD0, 0x01A069B0, 0x01A08F20)
+FULL_TRACTION_DRIVE_27184849_GETTER_CALLS = (0x002B7710, 0x002B77D1)
+FULL_TOP_SPEED_27184849_CALLS = (0x002B78FC, 0x002B7A8D, 0x002BA2AE)
+FULL_SHIP_CLASS_CALL_27184849_RVA = 0x0101AEA8
+FULL_SHIP_CLASS_27184849_RVA = 0x00CC1E40
+FULL_SDL_WINDOW_FLAGS_27140130_RVA = 0x0135DDA0
+FULL_SDL_WINDOW_FLAGS_27184849_RVA = 0x013D0FA0
 
 # Must stay synchronized with src/hook/scanner.cpp.
 SIM_STEP_AOB = (
@@ -443,7 +520,9 @@ def _pe64_imported_names(data: bytes, sections, import_rva: int) -> set[str]:
 
 def _drive_getter_sites_present(text_bytes, text_va, getters, calls):
     return (
-        all(0 <= rva - text_va <= len(text_bytes) - 8 for rva in getters)
+        bool(getters)
+        and bool(calls)
+        and all(0 <= rva - text_va <= len(text_bytes) - 8 for rva in getters)
         and all(0 <= rva - text_va <= len(text_bytes) - 3
                 and text_bytes[rva - text_va:rva - text_va + 3] == b'\xff\x50\x28'
                 for rva in calls)
@@ -471,6 +550,7 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         'input_action_events_supported': False,
         'vehicle_physics_supported': False,
         'vehicle_traction_supported': False,
+        'vehicle_top_speed_supported': False,
         'vehicle_spawn_catalog_supported': False,
         'vehicle_placement_supported': False,
         'vehicle_model_paint_supported': False,
@@ -537,20 +617,81 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         return result
 
     text_bytes = data[text_raw:text_raw + text_rs]
-    resource_pattern = (
-        FULL_GAME_RESOURCE_OPEN_AOB if exe_hash == FULL_GAME_27140130_SHA256 else RESOURCE_OPEN_AOB
-    )
+    full_profiles = {
+        FULL_GAME_27140130_SHA256: {
+            'sim_step_aob': FULL_SIM_STEP_AOB,
+            'sim_step_callsite_aob': FULL_SIM_STEP_CALLSITE_AOB,
+            'hud_seat_aob': FULL_HUD_SEAT_AOB,
+            'camera_dump_aob': FULL_CAMERA_DUMP_AOB,
+            'mouse_focus_aob': FULL_MOUSE_FOCUS_AOB,
+            'mouse_grab_aob': FULL_MOUSE_GRAB_AOB,
+            'sdl_flags_rva': FULL_SDL_WINDOW_FLAGS_27140130_RVA,
+            'look_sync_aob': LOOK_SYNC_AOB,
+            'look_sync_rva': FULL_LOOK_SYNC_RVA,
+            'teleport_calls': FULL_PLAYER_TELEPORT_CALLS,
+            'placement_calls': FULL_VEHICLE_PLACEMENT_CALLS,
+            'model_paint_calls': FULL_VEHICLE_MODEL_PAINT_CALLS,
+            'model_paint_profile_calls': FULL_VEHICLE_MODEL_PAINT_PROFILE_CALLS,
+            'action_pressed_rva': FULL_ACTION_PRESSED_RVA,
+            'action_axis_rva': FULL_ACTION_AXIS_RVA,
+            'action_pressed_axis_call_rva': FULL_ACTION_PRESSED_AXIS_CALL_RVA,
+            'gameplay_input_call_rva': FULL_GAMEPLAY_INPUT_CALL_RVA,
+            'action_event_rva': FULL_ACTION_EVENT_RVA,
+            'action_event_calls': FULL_ACTION_EVENT_CALLS,
+            'action_table_rva': FULL_ACTION_TABLE_RVA,
+            'action_table_bytes': FULL_ACTION_TABLE_BYTES,
+            'wheel_drive_getters': FULL_WHEEL_DRIVE_GETTERS,
+            'wheel_drive_calls': FULL_WHEEL_DRIVE_GETTER_CALLS,
+            'traction_drive_getters': FULL_TRACTION_DRIVE_GETTERS,
+            'traction_drive_calls': FULL_TRACTION_DRIVE_GETTER_CALLS,
+            'top_speed_calls': (),
+            'ship_class_call_rva': FULL_SHIP_CLASS_CALL_RVA,
+            'ship_class_rva': FULL_SHIP_CLASS_RVA,
+        },
+        FULL_GAME_27184849_SHA256: {
+            'sim_step_aob': FULL_SIM_STEP_27184849_AOB,
+            'sim_step_callsite_aob': FULL_SIM_STEP_CALLSITE_27184849_AOB,
+            'hud_seat_aob': FULL_HUD_SEAT_27184849_AOB,
+            'camera_dump_aob': FULL_CAMERA_DUMP_27184849_AOB,
+            'mouse_focus_aob': FULL_MOUSE_FOCUS_27184849_AOB,
+            'mouse_grab_aob': FULL_MOUSE_GRAB_27184849_AOB,
+            'sdl_flags_rva': FULL_SDL_WINDOW_FLAGS_27184849_RVA,
+            'look_sync_aob': FULL_LOOK_SYNC_27184849_AOB,
+            'look_sync_rva': FULL_LOOK_SYNC_27184849_RVA,
+            'teleport_calls': FULL_PLAYER_TELEPORT_27184849_CALLS,
+            'placement_calls': FULL_VEHICLE_PLACEMENT_27184849_CALLS,
+            'model_paint_calls': FULL_VEHICLE_MODEL_PAINT_27184849_CALLS,
+            'model_paint_profile_calls': FULL_VEHICLE_MODEL_PAINT_PROFILE_27184849_CALLS,
+            'action_pressed_rva': FULL_ACTION_PRESSED_27184849_RVA,
+            'action_axis_rva': FULL_ACTION_AXIS_27184849_RVA,
+            'action_pressed_axis_call_rva': FULL_ACTION_PRESSED_AXIS_CALL_27184849_RVA,
+            'gameplay_input_call_rva': FULL_GAMEPLAY_INPUT_CALL_27184849_RVA,
+            'action_event_rva': FULL_ACTION_EVENT_27184849_RVA,
+            'action_event_calls': FULL_ACTION_EVENT_27184849_CALLS,
+            'action_table_rva': FULL_ACTION_TABLE_27184849_RVA,
+            'action_table_bytes': FULL_ACTION_TABLE_27184849_BYTES,
+            'wheel_drive_getters': FULL_WHEEL_DRIVE_27184849_GETTERS,
+            'wheel_drive_calls': FULL_WHEEL_DRIVE_27184849_GETTER_CALLS,
+            'traction_drive_getters': FULL_TRACTION_DRIVE_27184849_GETTERS,
+            'traction_drive_calls': FULL_TRACTION_DRIVE_27184849_GETTER_CALLS,
+            'top_speed_calls': FULL_TOP_SPEED_27184849_CALLS,
+            'ship_class_call_rva': FULL_SHIP_CLASS_CALL_27184849_RVA,
+            'ship_class_rva': FULL_SHIP_CLASS_27184849_RVA,
+        },
+    }
+    full_profile = full_profiles.get(exe_hash)
+    full = full_profile is not None
+    resource_pattern = FULL_GAME_RESOURCE_OPEN_AOB if full else RESOURCE_OPEN_AOB
     pattern = parse_aob_pattern(resource_pattern)
     offset, count = scan_unique_aob(text_bytes, pattern)
     if count == 1 and offset is not None:
         result['overlay_supported'] = True
-        result['native_menu_supported'] = exe_hash == FULL_GAME_27140130_SHA256
+        result['native_menu_supported'] = full
         result['method'] = 'aob-scan'
         result['resource_open_rva'] = text_va + offset
 
-        full = exe_hash == FULL_GAME_27140130_SHA256
-        step_pattern = FULL_SIM_STEP_AOB if full else SIM_STEP_AOB
-        callsite_pattern = FULL_SIM_STEP_CALLSITE_AOB if full else SIM_STEP_CALLSITE_AOB
+        step_pattern = full_profile['sim_step_aob'] if full else SIM_STEP_AOB
+        callsite_pattern = full_profile['sim_step_callsite_aob'] if full else SIM_STEP_CALLSITE_AOB
         sim_off, _ = scan_unique_aob(text_bytes, parse_aob_pattern(step_pattern))
         site_off, _ = scan_unique_aob(text_bytes, parse_aob_pattern(callsite_pattern))
         step_supported = sim_off is not None and site_off is not None
@@ -569,48 +710,62 @@ def probe_game_executable(exe_path: Path | str) -> dict:
             result['sim_step_rva'] = text_va + sim_off
             if full:
                 result['game_session_supported'] = True
-                ship_call_off = FULL_SHIP_CLASS_CALL_RVA - text_va
+                ship_call_rva = full_profile['ship_class_call_rva']
+                ship_class_rva = full_profile['ship_class_rva']
+                ship_call_off = ship_call_rva - text_va
                 result['vehicle_spawn_catalog_supported'] = (
                     0 <= ship_call_off <= len(text_bytes) - 5
-                    and 0 <= FULL_SHIP_CLASS_RVA - text_va < len(text_bytes)
+                    and 0 <= ship_class_rva - text_va < len(text_bytes)
                     and text_bytes[ship_call_off] == 0xE8
-                    and FULL_SHIP_CLASS_CALL_RVA + 5 + struct.unpack_from(
+                    and ship_call_rva + 5 + struct.unpack_from(
                         '<i', text_bytes, ship_call_off + 1
-                    )[0] == FULL_SHIP_CLASS_RVA
+                    )[0] == ship_class_rva
                 )
-                look_off, _ = scan_unique_aob(text_bytes, parse_aob_pattern(LOOK_SYNC_AOB))
+                look_off, _ = scan_unique_aob(text_bytes, parse_aob_pattern(full_profile['look_sync_aob']))
                 result['env_control_supported'] = (
-                    look_off is not None and text_va + look_off == FULL_LOOK_SYNC_RVA
+                    look_off is not None and text_va + look_off == full_profile['look_sync_rva']
                 )
 
         if full:
             if step_supported:
                 result['vehicle_physics_supported'] = _drive_getter_sites_present(
-                    text_bytes, text_va, FULL_WHEEL_DRIVE_GETTERS, FULL_WHEEL_DRIVE_GETTER_CALLS
+                    text_bytes, text_va, full_profile['wheel_drive_getters'], full_profile['wheel_drive_calls']
                 )
                 result['vehicle_traction_supported'] = _drive_getter_sites_present(
-                    text_bytes, text_va, FULL_TRACTION_DRIVE_GETTERS, FULL_TRACTION_DRIVE_GETTER_CALLS
+                    text_bytes, text_va, full_profile['traction_drive_getters'], full_profile['traction_drive_calls']
                 )
-            call_off = FULL_GAMEPLAY_INPUT_CALL_RVA - text_va
-            axis_call_off = FULL_ACTION_PRESSED_AXIS_CALL_RVA - text_va
-            table_file = _rva_to_file_offset(sections, FULL_ACTION_TABLE_RVA, len(data))
+                top_speed_calls = full_profile['top_speed_calls']
+                result['vehicle_top_speed_supported'] = (
+                    bool(top_speed_calls)
+                    and (result['vehicle_physics_supported'] or result['vehicle_traction_supported'])
+                    and all(
+                        0 <= rva - text_va <= len(text_bytes) - 3
+                        and text_bytes[rva - text_va:rva - text_va + 3] == b'\xff\x50\x28'
+                        for rva in top_speed_calls
+                    )
+                )
+            gameplay_input_call = full_profile['gameplay_input_call_rva']
+            pressed_axis_call = full_profile['action_pressed_axis_call_rva']
+            call_off = gameplay_input_call - text_va
+            axis_call_off = pressed_axis_call - text_va
+            table_file = _rva_to_file_offset(sections, full_profile['action_table_rva'], len(data))
             if (0 <= call_off <= len(text_bytes) - 5
                     and 0 <= axis_call_off <= len(text_bytes) - 5
                     and text_bytes[call_off] == 0xE8
                     and text_bytes[axis_call_off] == 0xE8
-                    and table_file is not None and table_file + FULL_ACTION_TABLE_BYTES <= len(data)):
+                    and table_file is not None and table_file + full_profile['action_table_bytes'] <= len(data)):
                 disp, = struct.unpack_from('<i', text_bytes, call_off + 1)
                 axis_disp, = struct.unpack_from('<i', text_bytes, axis_call_off + 1)
-                if (FULL_GAMEPLAY_INPUT_CALL_RVA + 5 + disp == FULL_ACTION_PRESSED_RVA
-                        and FULL_ACTION_PRESSED_AXIS_CALL_RVA + 5 + axis_disp == FULL_ACTION_AXIS_RVA):
+                if (gameplay_input_call + 5 + disp == full_profile['action_pressed_rva']
+                        and pressed_axis_call + 5 + axis_disp == full_profile['action_axis_rva']):
                     result['input_api_supported'] = True
-                    result['input_hook_rva'] = FULL_ACTION_AXIS_RVA
+                    result['input_hook_rva'] = full_profile['action_axis_rva']
                     result['input_action_events_supported'] = all(
                         0 <= call - text_va <= len(text_bytes) - 5
                         and text_bytes[call - text_va] == 0xE8
                         and call + 5 + struct.unpack_from('<i', text_bytes, call - text_va + 1)[0]
-                        == FULL_ACTION_EVENT_RVA
-                        for call in FULL_ACTION_EVENT_CALLS
+                        == full_profile['action_event_rva']
+                        for call in full_profile['action_event_calls']
                     )
         else:
             eval_off, _ = scan_unique_aob(text_bytes, parse_aob_pattern(INPUT_EVAL_SLOT_AOB))
@@ -620,8 +775,8 @@ def probe_game_executable(exe_path: Path | str) -> dict:
                 result['input_api_supported'] = True
                 result['input_hook_rva'] = text_va + act_off
 
-        grab_pattern = FULL_MOUSE_GRAB_AOB if full else MOUSE_GRAB_GATE_AOB
-        focus_pattern = FULL_MOUSE_FOCUS_AOB if full else MOUSE_FOCUS_GATE_AOB
+        grab_pattern = full_profile['mouse_grab_aob'] if full else MOUSE_GRAB_GATE_AOB
+        focus_pattern = full_profile['mouse_focus_aob'] if full else MOUSE_FOCUS_GATE_AOB
         grab_off, _ = scan_unique_aob(text_bytes, parse_aob_pattern(grab_pattern))
         focus_off, _ = scan_unique_aob(text_bytes, parse_aob_pattern(focus_pattern))
         if grab_off is not None and focus_off is not None:
@@ -629,7 +784,7 @@ def probe_game_executable(exe_path: Path | str) -> dict:
                 focus_call, = struct.unpack_from('<i', text_bytes, focus_off + 9)
                 focus_jump, = struct.unpack_from('<i', text_bytes, focus_off + 24)
                 result['cursor_mode_supported'] = (
-                    text_va + focus_off + 13 + focus_call == 0x0135DDA0
+                    text_va + focus_off + 13 + focus_call == full_profile['sdl_flags_rva']
                     and focus_off + 28 + focus_jump == grab_off
                 )
             else:
@@ -638,7 +793,7 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         _, render_count = scan_unique_aob(text_bytes, parse_aob_pattern(IMGUI_RENDER_AOB))
         if full and render_count == 1:
             minimap, _ = scan_unique_aob(text_bytes, parse_aob_pattern(FULL_HUD_MINIMAP_AOB))
-            seat, _ = scan_unique_aob(text_bytes, parse_aob_pattern(FULL_HUD_SEAT_AOB))
+            seat, _ = scan_unique_aob(text_bytes, parse_aob_pattern(full_profile['hud_seat_aob']))
             result['native_hud_api_supported'] = minimap is not None or seat is not None
             result['map_api_supported'] = result['tick_events_supported'] and minimap is not None
         if result['tick_events_supported'] and render_count == 1:
@@ -651,22 +806,22 @@ def probe_game_executable(exe_path: Path | str) -> dict:
                 )
 
             camera, _ = scan_unique_aob(
-                text_bytes, parse_aob_pattern(FULL_CAMERA_DUMP_AOB if full else CAMERA_DUMP_AOB)
+                text_bytes, parse_aob_pattern(full_profile['camera_dump_aob'] if full else CAMERA_DUMP_AOB)
             )
             if full:
                 result['camera_api_supported'] = camera is not None
                 result['player_teleport_supported'] = result['world_api_supported'] and _direct_calls_present(
-                    text_bytes, text_va, FULL_PLAYER_TELEPORT_CALLS
+                    text_bytes, text_va, full_profile['teleport_calls']
                 )
                 result['vehicle_placement_supported'] = result['world_api_supported'] and _direct_calls_present(
-                    text_bytes, text_va, FULL_VEHICLE_PLACEMENT_CALLS
+                    text_bytes, text_va, full_profile['placement_calls']
                 )
                 result['vehicle_model_paint_supported'] = result['world_api_supported'] and _direct_calls_present(
-                    text_bytes, text_va, FULL_VEHICLE_MODEL_PAINT_CALLS
+                    text_bytes, text_va, full_profile['model_paint_calls']
                 )
                 result['vehicle_model_paint_profile_supported'] = (
                     result['vehicle_model_paint_supported'] and _direct_calls_present(
-                        text_bytes, text_va, FULL_VEHICLE_MODEL_PAINT_PROFILE_CALLS
+                        text_bytes, text_va, full_profile['model_paint_profile_calls']
                     )
                 )
             elif camera is not None and camera + 0x7A <= len(text_bytes):

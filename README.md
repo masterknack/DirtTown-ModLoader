@@ -19,7 +19,7 @@ Version `0.8.10` adds player and credit APIs, expanded native HUD controls, a pa
 
 ## Development preview
 
-The local `0.8.12-dev1` SDK adds Trainer teleport undo, site waypoint slots, a compact HUD, and Bandvagn model colors on restart. Steam public build `27184849` is pending compatibility verification. [SDK guide](sdk/README.md)
+The local `0.8.12-dev1` preview ports Dynamic Overlay, native MODS, and all verified SDK hooks to Steam public build `27184849` (alongside `27140130`), adds live per-vehicle top-speed tuning (`vehicle_top_speed`, 50–150% on verified wheel and traction vehicles), and expands Dirt Town Trainer with live top-speed control, read-only session stats, teleport undo, site waypoint slots, a compact HUD, and Bandvagn model colors on restart. In-game acceptance testing on build `27184849` is pending. [SDK guide](sdk/README.md)
 
 ## What's new in 0.8.11
 

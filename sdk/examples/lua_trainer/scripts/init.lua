@@ -14,6 +14,7 @@ local delivered_vehicles, delivered_index = {}, 1
 local returning_all = false
 local placement_x, placement_z
 local marker_position, start_position, pending_teleport, undo_position
+local session_start_time, session_distance_m, session_last_pos, session_start_credits = nil, 0, nil, nil
 local teleport_x, teleport_z
 local waypoint_index = 1
 local target_vehicle_index = 1
@@ -295,6 +296,7 @@ local function clear_session()
     selected_vehicle_id, live_pending = nil, {}
     placement_x, placement_z = nil, nil
     marker_position, start_position, pending_teleport, undo_position = nil, nil, nil, nil
+    session_start_time, session_distance_m, session_last_pos, session_start_credits = nil, 0, nil, nil
     teleport_x, teleport_z, waypoint_index = nil, nil, 1
     pending_paint = nil
     target_vehicle_index = 1
@@ -400,6 +402,7 @@ local function apply_pending_teleport(player)
         return
     end
     if ok then
+        session_last_pos = {x = destination.x, y = player.pos.y or 0, z = destination.z}
         if request.undo then undo_position = nil
         elseif before.site then undo_position = before end
     end
@@ -407,10 +410,32 @@ local function apply_pending_teleport(player)
     report(ok and success or ("Teleport rejected: " .. (teleport_messages[detail] or tostring(reason)) .. "."), ok)
 end
 
-if has_credits or has_teleport or has_model_paint then
+if dt.has("tick_events") then
     dt.events.on_tick(function()
+        local player = local_player()
+        if player and player.pos then
+            if type(dt.time) == "table" and type(dt.time.sim) == "function" then
+                local now = dt.time.sim()
+                if type(now) == "number" and now == now and session_start_time == nil then
+                    session_start_time = now
+                end
+            end
+            if session_last_pos then
+                local dx = player.pos.x - session_last_pos.x
+                local dy = (player.pos.y or 0) - (session_last_pos.y or 0)
+                local dz = player.pos.z - session_last_pos.z
+                local step = math.sqrt(dx * dx + dy * dy + dz * dz)
+                if step > 0 and step < 50 then
+                    session_distance_m = session_distance_m + step
+                end
+            end
+            session_last_pos = {x = player.pos.x, y = player.pos.y or 0, z = player.pos.z}
+        end
+        if has_credits and session_start_credits == nil then
+            local bal = dt.economy.balance()
+            if type(bal) == "number" then session_start_credits = bal end
+        end
         if has_teleport then
-            local player = local_player()
             if player and player.mode == "on_foot" and not start_position then
                 start_position = {x = player.pos.x, z = player.pos.z}
             end
@@ -496,6 +521,32 @@ local function draw_teleport_options(ui, map, player)
     end
 end
 
+local function format_session_stats()
+    local parts = {}
+    if session_start_time ~= nil and type(dt.time) == "table" and type(dt.time.sim) == "function" then
+        local elapsed = math.max(0, math.floor(dt.time.sim() - session_start_time))
+        local hours = elapsed // 3600
+        local mins = (elapsed % 3600) // 60
+        local secs = elapsed % 60
+        parts[#parts + 1] = hours > 0
+            and string.format("%d:%02d:%02d", hours, mins, secs)
+            or string.format("%02d:%02d", mins, secs)
+    end
+    if session_distance_m >= 1000 then
+        parts[#parts + 1] = string.format("%.2f km", session_distance_m / 1000)
+    elseif session_last_pos ~= nil then
+        parts[#parts + 1] = string.format("%.0f m", session_distance_m)
+    end
+    if has_credits and session_start_credits ~= nil then
+        local bal = dt.economy.balance()
+        if type(bal) == "number" then
+            parts[#parts + 1] = string.format("Credits %+.2f", bal - session_start_credits)
+        end
+    end
+    if #parts == 0 then return nil end
+    return "Stats: " .. table.concat(parts, "  |  ")
+end
+
 local function draw_player(ui)
     local map = dt.has("map_api") and dt.map.current()
     if map then
@@ -521,6 +572,8 @@ local function draw_player(ui)
     if player.mode == "seated" then
         ui.text(player.rpm and string.format("Engine: %.0f RPM", player.rpm) or "Engine RPM unavailable.")
     end
+    local stats_line = format_session_stats()
+    if stats_line then ui.text(stats_line, "muted") end
     if dt.has("map_api") then
         if ui.button("Mark current position") then
             local ok = dt.map.set_marker("trainer_position", {
@@ -801,8 +854,15 @@ local function draw_vehicle(ui)
     end
     ui.text(string.format("%s  |  %.1f km/h", vehicle.name, vehicle.speed_kmh))
     if vehicle.rpm then ui.text(string.format("Engine: %.0f RPM", vehicle.rpm)) end
+    local has_live_top_speed = dt.has("vehicle_top_speed") and vehicle.top_speed
+        and vehicle.stock_top_speed and vehicle.stock_top_speed > 0
     if vehicle.top_speed then
-        ui.text(string.format("Configured speed: %.1f km/h (read-only)", vehicle.top_speed * 3.6))
+        if has_live_top_speed then
+            ui.text(string.format("Top speed: %.1f km/h (stock %.1f km/h)",
+                vehicle.top_speed * 3.6, vehicle.stock_top_speed * 3.6))
+        else
+            ui.text(string.format("Configured speed: %.1f km/h (read-only)", vehicle.top_speed * 3.6))
+        end
     end
     if not local_player() then
         ui.text("Vehicle tuning requires local gameplay.", "muted")
@@ -817,13 +877,25 @@ local function draw_vehicle(ui)
     else
         ui.text("Drive range tuning unavailable for this machine.", "muted")
     end
+    if has_live_top_speed then
+        live_slider(ui, vehicle, "Live top speed (%)", "top_speed",
+            vehicle.top_speed, vehicle.stock_top_speed, 50, 150)
+        if ui.button("Restore top speed") then
+            local ok, err = dt.vehicle.set(vehicle.id, "top_speed", nil)
+            if ok then live_pending.top_speed = {value = vehicle.stock_top_speed} end
+            report(ok and "Top speed restore queued."
+                or ("Restore rejected: " .. tostring(err)), ok)
+        end
+    end
     local physics = dt.has("vehicle_physics") and vehicle.physics
     local traction = dt.has("vehicle_traction") and vehicle.traction
     if not physics and not traction then
         if vehicle.rpm_max then
             ui.text(string.format("Engine limit: %.0f RPM (read-only)", vehicle.rpm_max), "muted")
         end
-        ui.text("Live torque and RPM-limit tuning requires a supported wheel drive.", "muted")
+        if not has_live_top_speed then
+            ui.text("Live torque and RPM-limit tuning requires a supported wheel drive.", "muted")
+        end
     elseif physics then
         ui.text(string.format("Applied: %.0f Nm  |  Limit %.0f RPM",
             physics.engine_torque, physics.engine_max_rpm))

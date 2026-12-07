@@ -28,8 +28,355 @@ struct DriveLayout {
 
 // Machine debug RPM and the game's own drive parser/seat telemetry readers.
 constexpr DriveLayout kDemoDrive{0x8B8, 0x5C, 0x6C, 0x88, 0x90, 0xA0};
-// The full build stores the player's selected range outside the drive config.
-constexpr DriveLayout kFullDrive27140130{0xA50, 0x64, 0x74, 0x98, 0xA0, 0};
+
+struct FullHudWindow {
+    uintptr_t begin_return;
+    const char* name;
+    int slot;
+};
+
+enum HudSlot : int {
+    kHudNone = -1,
+    kHudVehicle = 0,
+    kHudMissionNote = 1,
+    kHudMinimap = 2,
+    kHudStickCard = 3,
+    kHudBrief = 4,
+    kHudSiteMap = 5,
+    kHudBalance = 6,
+    kHudTruck = 7,
+    kHudTrack = 8,
+    kHudToolBelt = 9,
+    kHudDebugDump = 10,
+    kHudSlotCount = 11,
+};
+
+struct FullWorldBuildProfile {
+    DriveLayout drive;
+    uint32_t drive_force_off;
+    uintptr_t drive_ranges_rva;
+    uintptr_t drive_input_return_rva;
+    std::array<uintptr_t, 3> wheel_drive_getters;
+    std::array<uintptr_t, 2> wheel_drive_call_returns;
+    std::array<uintptr_t, 4> traction_drive_getters;
+    std::array<uintptr_t, 2> traction_drive_call_returns;
+    std::array<uintptr_t, 3> top_speed_call_returns;
+
+    uintptr_t spawn_machine_rva;
+    uintptr_t ship_class_rva;
+    uintptr_t ship_class_check_call_rva;
+    uintptr_t place_machine_rva;
+    uintptr_t place_machine_call_rva;
+    uintptr_t assign_owner_rva;
+    uintptr_t assign_owner_call_rva;
+    uintptr_t send_back_rva;
+    uintptr_t machine_occupied_rva;
+    uintptr_t placed_remove_call_rva;
+    uintptr_t find_send_back_slot_rva;
+    uintptr_t machine_companion_rva;
+    uintptr_t remove_machine_rva;
+
+    uint32_t site_name_off;
+    uint32_t weather_snow_off;
+    uint32_t weather_temp_off;
+    uint32_t weather_rain_off;
+    uint32_t weather_cycle_off;
+    uint32_t weather_precip_off;
+    uint32_t restricted_off;
+    uint32_t recording_off;
+    uint32_t credits_off;
+    uint32_t first_walker_off;
+    uint32_t machines_begin_off;
+    uint32_t machines_end_off;
+    uint32_t host_off;
+    uint32_t active_machine_idx_off;
+    uint32_t player_mode_off;
+    uint32_t local_player_index_off;
+    uint32_t owners_off;
+    uint32_t disconnected_off;
+    uint32_t network_off;
+    uint32_t replay_off;
+    uint32_t sim_tick_off;
+    uintptr_t sim_look_off;
+    uint32_t cam_mode_off;
+    uint32_t cam_eye_off;
+    uint32_t cam_yaw_off;
+    uint32_t cam_pitch_off;
+    uint32_t cam_fov_off;
+    uint32_t cam_roll_off;
+    uint32_t cam_z_near_off;
+    uint32_t hide_native_hud_rva;
+
+    uintptr_t look_sync_rva;
+    uintptr_t look_gameplay_return_rva;
+
+    uintptr_t imgui_begin_rva;
+    uintptr_t hud_mission_rva;
+    uintptr_t hud_stick_card_rva;
+    uintptr_t hud_brief_rva;
+    uintptr_t hud_balance_rva;
+    uintptr_t hud_truck_rva;
+    uintptr_t hud_track_rva;
+    uintptr_t hud_tool_belt_rva;
+    uintptr_t hud_debug_dump_rva;
+    uintptr_t tool_belt_return_rva;
+    uintptr_t debug_dump_return_rva;
+    std::array<FullHudWindow, 20> hud_windows;
+
+    uintptr_t teleport_footprint_rva;
+    uintptr_t teleport_clearance_rva;
+    uintptr_t teleport_machine_rva;
+    uintptr_t teleport_free_iat_rva;
+    uintptr_t walker_vtable_rva;
+    uint32_t walker_body_id_off;
+    uint32_t walker_seated_slot_off;
+    uintptr_t reason_map_edge_rva;
+    uintptr_t reason_water_rva;
+    uintptr_t reason_slope_rva;
+    uintptr_t reason_solid_rva;
+    std::array<std::pair<uintptr_t, uintptr_t>, 6> teleport_calls;
+};
+
+// The full builds store the player's selected range outside the drive config.
+constexpr FullWorldBuildProfile kFullWorld27140130{
+    .drive = {0xA50, 0x64, 0x74, 0x98, 0xA0, 0},
+    .drive_force_off = 0x660,
+    .drive_ranges_rva = 0x00780720,
+    .drive_input_return_rva = 0x00796BB5,
+    .wheel_drive_getters = {0x0198A060, 0x019908B0, 0x01992990},
+    .wheel_drive_call_returns = {0x00289839, 0x00289F78},
+    .traction_drive_getters = {0x0198CAE0, 0x0198D7F0, 0x019914A0, 0x01993A00},
+    .traction_drive_call_returns = {0x0029D193, 0x0029D254},
+    .top_speed_call_returns = {0, 0, 0},
+
+    .spawn_machine_rva = 0x00C87A00,
+    .ship_class_rva = 0x00C77D60,
+    .ship_class_check_call_rva = 0x00FBF1C8,
+    .place_machine_rva = 0x00FD5920,
+    .place_machine_call_rva = 0x00ADEB96,
+    .assign_owner_rva = 0x00FC2A20,
+    .assign_owner_call_rva = 0x00FE0681,
+    .send_back_rva = 0x00FE4230,
+    .machine_occupied_rva = 0x00FC0AC0,
+    .placed_remove_call_rva = 0x00FDD689,
+    .find_send_back_slot_rva = 0x00C84470,
+    .machine_companion_rva = 0x00C7F760,
+    .remove_machine_rva = 0x00FD96A0,
+
+    .site_name_off = 0x5A50,
+    .weather_snow_off = 0x804,
+    .weather_temp_off = 0x80C,
+    .weather_rain_off = 0x860,
+    .weather_cycle_off = 0x94C,
+    .weather_precip_off = 0x954,
+    .restricted_off = 0x10490,
+    .recording_off = 0x10492,
+    .credits_off = 0x111E8,
+    .first_walker_off = 0x14B90,
+    .machines_begin_off = 0x14C60,
+    .machines_end_off = 0x14C68,
+    .host_off = 0x15069,
+    .active_machine_idx_off = 0x1506C,
+    .player_mode_off = 0x15070,
+    .local_player_index_off = 0x15134,
+    .owners_off = 0x15138,
+    .disconnected_off = 0x15790,
+    .network_off = 0x157E8,
+    .replay_off = 0x157EA,
+    .sim_tick_off = 0x164D8,
+    .sim_look_off = 0x253A8,
+    .cam_mode_off = 0x33EE0,
+    .cam_eye_off = 0x343A0,
+    .cam_yaw_off = 0x343C0,
+    .cam_pitch_off = 0x343C4,
+    .cam_fov_off = 0x343C8,
+    .cam_roll_off = 0x343CC,
+    .cam_z_near_off = 0x343D0,
+    .hide_native_hud_rva = 0x01AF2E90,
+
+    .look_sync_rva = 0x009DA780,
+    .look_gameplay_return_rva = 0x00798117,
+
+    .imgui_begin_rva = 0x01790410,
+    .hud_mission_rva = 0x01231AD0,
+    .hud_stick_card_rva = 0x0128EF10,
+    .hud_brief_rva = 0x011C0C40,
+    .hud_balance_rva = 0x011FC710,
+    .hud_truck_rva = 0x011FCA50,
+    .hud_track_rva = 0x0129F8F0,
+    .hud_tool_belt_rva = 0x012B2140,
+    .hud_debug_dump_rva = 0x0076D9E0,
+    .tool_belt_return_rva = 0x0079B33D,
+    .debug_dump_return_rva = 0x0079B3D9,
+    .hud_windows = {{
+        {0x01256186, "vehicle_hud", kHudVehicle},
+        {0x01231C41, "mission_note", kHudMissionNote},
+        {0x009DAE50, "minimap", kHudMinimap},
+        {0x0128FA37, "stick_card", kHudStickCard},
+        {0x011C0DFC, "brief", kHudBrief},
+        {0x011FC7CB, "balance", kHudBalance},
+        {0x011FCBC8, "truck_card", kHudTruck},
+        {0x012A0FB2, "track_card", kHudTrack},
+        {0x0079B33D, "tool_belt", kHudToolBelt},
+        {0x0076DAB1, "debug_dump", kHudDebugDump},
+        {0x0127ED50, "station_board", kHudNone},
+        {0x011EE544, "pause_card", kHudNone},
+        {0x011F3B46, "pause_menu", kHudNone},
+        {0x011E679C, "controls", kHudNone},
+        {0x012980C2, "keys", kHudNone},
+        {0x0129A992, "time_sheet", kHudNone},
+        {0x0126524C, "sell", kHudNone},
+        {0x0123EA18, "notice", kHudNone},
+        {0x011F7B7B, "respawn", kHudNone},
+        {0x011F893E, "recover", kHudNone},
+    }},
+
+    .teleport_footprint_rva = 0x00C7BA00,
+    .teleport_clearance_rva = 0x00C7CC80,
+    .teleport_machine_rva = 0x00E83030,
+    .teleport_free_iat_rva = 0x0272CE90,
+    .walker_vtable_rva = 0x01CFDD60,
+    .walker_body_id_off = 0xD80,
+    .walker_seated_slot_off = 0xF20,
+    .reason_map_edge_rva = 0x01BED714,
+    .reason_water_rva = 0x01BED731,
+    .reason_slope_rva = 0x01BED748,
+    .reason_solid_rva = 0x01BED76C,
+    .teleport_calls = {{
+        {0x00C7E7FA, 0x00C7BA00},
+        {0x00C7D62F, 0x00C7CC80},
+        {0x00C8DD23, 0x00E83030},
+        {0x00C7E827, 0x01ACC560},
+        {0x00E830B9, 0x00E81E90},
+        {0x00C747AC, 0x00E81E90},
+    }},
+};
+
+constexpr FullWorldBuildProfile kFullWorld27184849{
+    .drive = {0xA7C, 0x64, 0x74, 0x98, 0xA0, 0},
+    .drive_force_off = 0x680,
+    .drive_ranges_rva = 0x007B0A70,
+    .drive_input_return_rva = 0x007C7A1D,
+    .wheel_drive_getters = {0x019FF600, 0x01A05D90, 0x01A07EB0},
+    .wheel_drive_call_returns = {0x002A5EB9, 0x002A65F8},
+    .traction_drive_getters = {0x01A01FC0, 0x01A02CD0, 0x01A069B0, 0x01A08F20},
+    .traction_drive_call_returns = {0x002B7713, 0x002B77D4},
+    .top_speed_call_returns = {0x002B78FF, 0x002B7A90, 0x002BA2B1},
+
+    .spawn_machine_rva = 0x00CD1CE0,
+    .ship_class_rva = 0x00CC1E40,
+    .ship_class_check_call_rva = 0x0101AEA8,
+    .place_machine_rva = 0x01031780,
+    .place_machine_call_rva = 0x00B1DF6E,
+    .assign_owner_rva = 0x01029EF0,
+    .assign_owner_call_rva = 0x0103B86A,
+    .send_back_rva = 0x01040270,
+    .machine_occupied_rva = 0x0101C7A0,
+    .placed_remove_call_rva = 0x0103DF44,
+    .find_send_back_slot_rva = 0x00CCDF30,
+    .machine_companion_rva = 0x00CC8850,
+    .remove_machine_rva = 0x01035550,
+
+    .site_name_off = 0x5A50,
+    .weather_snow_off = 0x80C,
+    .weather_temp_off = 0x814,
+    .weather_rain_off = 0x868,
+    .weather_cycle_off = 0x954,
+    .weather_precip_off = 0x95C,
+    .restricted_off = 0x10648,
+    .recording_off = 0x1064A,
+    .credits_off = 0x113A8,
+    .first_walker_off = 0x14E10,
+    .machines_begin_off = 0x14EE0,
+    .machines_end_off = 0x14EE8,
+    .host_off = 0x152E9,
+    .active_machine_idx_off = 0x152EC,
+    .player_mode_off = 0x152F0,
+    .local_player_index_off = 0x153B4,
+    .owners_off = 0x153B8,
+    .disconnected_off = 0x15A10,
+    .network_off = 0x15A88,
+    .replay_off = 0x15A8A,
+    .sim_tick_off = 0x16A58,
+    .sim_look_off = 0x25A28,
+    .cam_mode_off = 0x345C0,
+    .cam_eye_off = 0x34A80,
+    .cam_yaw_off = 0x34AA0,
+    .cam_pitch_off = 0x34AA4,
+    .cam_fov_off = 0x34AA8,
+    .cam_roll_off = 0x34AAC,
+    .cam_z_near_off = 0x34AB0,
+    .hide_native_hud_rva = 0x01B6AFF0,
+
+    .look_sync_rva = 0x00A162E0,
+    .look_gameplay_return_rva = 0x007C979A,
+
+    .imgui_begin_rva = 0x01803750,
+    .hud_mission_rva = 0x012A2A70,
+    .hud_stick_card_rva = 0x01301950,
+    .hud_brief_rva = 0x0122ACC0,
+    .hud_balance_rva = 0x0126A710,
+    .hud_truck_rva = 0x0126AA50,
+    .hud_track_rva = 0x01312E00,
+    .hud_tool_belt_rva = 0x01323BB0,
+    .hud_debug_dump_rva = 0x007A3FD0,
+    .tool_belt_return_rva = 0x007C9C61,
+    .debug_dump_return_rva = 0x007C9BD0,
+    .hud_windows = {{
+        {0x012C758B, "vehicle_hud", kHudVehicle},
+        {0x012A2BE1, "mission_note", kHudMissionNote},
+        {0x00A169C0, "minimap", kHudMinimap},
+        {0x01302477, "stick_card", kHudStickCard},
+        {0x0122AE7C, "brief", kHudBrief},
+        {0x0126A7CB, "balance", kHudBalance},
+        {0x0126ABC8, "truck_card", kHudTruck},
+        {0x013144C2, "track_card", kHudTrack},
+        {0x007C9C61, "tool_belt", kHudToolBelt},
+        {0x007A40AE, "debug_dump", kHudDebugDump},
+        {0x012F1932, "station_board", kHudNone},
+        {0x01259233, "pause_card", kHudNone},
+        {0x01260346, "pause_menu", kHudNone},
+        {0x01250EDC, "controls", kHudNone},
+        {0x0130AB02, "keys", kHudNone},
+        {0x0130D3D2, "time_sheet", kHudNone},
+        {0x012D6B8C, "sell", kHudNone},
+        {0x012AFD58, "notice", kHudNone},
+        {0x0126249B, "respawn", kHudNone},
+        {0x0126325E, "recover", kHudNone},
+    }},
+
+    .teleport_footprint_rva = 0x00CC5B40,
+    .teleport_clearance_rva = 0x00CC6DC0,
+    .teleport_machine_rva = 0x00ED7E50,
+    .teleport_free_iat_rva = 0x027B7EE0,
+    .walker_vtable_rva = 0x01D7F260,
+    .walker_body_id_off = 0xDA0,
+    .walker_seated_slot_off = 0xF40,
+    .reason_map_edge_rva = 0x01C6D4E4,
+    .reason_water_rva = 0x01C6D501,
+    .reason_slope_rva = 0x01C6D518,
+    .reason_solid_rva = 0x01C6D53C,
+    .teleport_calls = {{
+        {0x00CC893A, 0x00CC5B40},
+        {0x00CC776F, 0x00CC6DC0},
+        {0x00CD966B, 0x00ED7E50},
+        {0x00CC8967, 0x01B43BE0},
+        {0x00ED81E7, 0x00ED44C0},
+        {0x01035F96, 0x00ED44C0},
+    }},
+};
+
+const FullWorldBuildProfile* g_full_profile = nullptr;
+
+const FullWorldBuildProfile& active_full_profile() {
+    return g_full_profile ? *g_full_profile : kFullWorld27140130;
+}
+
+const FullWorldBuildProfile* resolve_full_world_profile(std::string_view hash) {
+    if (is_full_game_27140130(hash)) return &kFullWorld27140130;
+    if (is_full_game_27184849(hash)) return &kFullWorld27184849;
+    return nullptr;
+}
 
 struct NativeDriveRanges {
     const void* values;
@@ -53,21 +400,17 @@ struct DriveRangeOverride {
 };
 
 using FullDriveRangesFn = NativeDriveRanges*(__fastcall*)(NativeDriveRanges*, const void* const*);
-constexpr uintptr_t kFullDriveRangesRva = 0x00780720;
-constexpr uintptr_t kFullDriveInputReturnRva = 0x00796BB5;
 
 using DriveConfigReadFn = const void*(__fastcall*)(const void*);
-constexpr std::array<uintptr_t, 3> kFullWheelDriveGetters{0x0198A060, 0x019908B0, 0x01992990};
-constexpr std::array<uintptr_t, 2> kFullWheelDriveCallReturns{0x00289839, 0x00289F78};
-constexpr std::array<uintptr_t, 4> kFullTractionDriveGetters{0x0198CAE0, 0x0198D7F0, 0x019914A0, 0x01993A00};
-constexpr std::array<uintptr_t, 2> kFullTractionDriveCallReturns{0x0029D193, 0x0029D254};
 constexpr size_t kFullWheelDriveConfigBytes = 0x158;
+constexpr size_t kFullTopSpeedDriveConfigBytes = 0x168;
 constexpr size_t kDriveGearCapacity = 32;
 constexpr uint32_t kDriveTorqueOff = 0x60;
 constexpr uint32_t kDriveMaxRpmOff = 0x64;
 constexpr uint32_t kDriveIdleRpmOff = 0x68;
 constexpr uint32_t kDriveRimpullOff = 0x6C;
 constexpr uint32_t kDrivePowerOff = 0x70;
+constexpr uint32_t kDriveTopSpeedOff = 0x74;
 constexpr uint32_t kForwardGearVectorOff = 0x120;
 constexpr uint32_t kReverseGearVectorOff = 0x138;
 
@@ -77,6 +420,7 @@ struct VehicleDriveSettings {
     float gear_ratio_scale = 0.0f;
     float rimpull = 0.0f;
     float engine_power = 0.0f;
+    float top_speed = 0.0f;
 };
 
 struct VehicleDriveSample {
@@ -88,11 +432,19 @@ struct VehicleDriveSample {
     bool traction = false;
 };
 
+struct VehicleTopSpeedSample {
+    const void* machine = nullptr;
+    float stock_top_speed = 0.0f;
+    float effective_top_speed = 0.0f;
+};
+
 struct VehicleDriveStep {
     const void* machine = nullptr;
     VehicleDriveSettings requested{};
     VehicleDriveSample sampled{};
+    VehicleTopSpeedSample top_speed_sampled{};
     alignas(32) std::array<uint8_t, kFullWheelDriveConfigBytes> config{};
+    alignas(32) std::array<uint8_t, kFullTopSpeedDriveConfigBytes> top_speed_config{};
     std::array<float, kDriveGearCapacity> forward{};
     std::array<float, kDriveGearCapacity> reverse{};
 };
@@ -115,19 +467,6 @@ using FullMachineOccupiedFn = bool(__fastcall*)(const void*, size_t);
 using FullFindSendBackSlotFn = int32_t(__fastcall*)(void*, int32_t, const NativeStringView*);
 using FullMachineCompanionFn = int32_t(__fastcall*)(void*, size_t);
 using FullRemoveMachineFn = void(__fastcall*)(void*, size_t);
-constexpr uintptr_t kFullSpawnMachineRva = 0x00C87A00;
-constexpr uintptr_t kFullShipClassRva = 0x00C77D60;
-constexpr uintptr_t kFullShipClassCheckCallRva = 0x00FBF1C8;
-constexpr uintptr_t kFullPlaceMachineRva = 0x00FD5920;
-constexpr uintptr_t kFullPlaceMachineCallRva = 0x00ADEB96;
-constexpr uintptr_t kFullAssignMachineOwnerRva = 0x00FC2A20;
-constexpr uintptr_t kFullAssignMachineOwnerCallRva = 0x00FE0681;
-constexpr uintptr_t kFullSendMachineBackRva = 0x00FE4230;
-constexpr uintptr_t kFullMachineOccupiedRva = 0x00FC0AC0;
-constexpr uintptr_t kFullPlacedRemoveCallRva = 0x00FDD689;
-constexpr uintptr_t kFullFindSendBackSlotRva = 0x00C84470;
-constexpr uintptr_t kFullMachineCompanionRva = 0x00C7F760;
-constexpr uintptr_t kFullRemoveMachineRva = 0x00FD96A0;
 constexpr size_t kMaxTrackedMachines = 256;
 constexpr size_t kMaxVehicleCommands = 64;
 constexpr std::array kSpawnClasses{
@@ -251,22 +590,6 @@ struct MapScreenRect {
     float uv1_y = 1.0f;
 };
 
-enum HudSlot : int {
-    kHudNone = -1,
-    kHudVehicle = 0,
-    kHudMissionNote = 1,
-    kHudMinimap = 2,
-    kHudStickCard = 3,
-    kHudBrief = 4,
-    kHudSiteMap = 5,
-    kHudBalance = 6,
-    kHudTruck = 7,
-    kHudTrack = 8,
-    kHudToolBelt = 9,
-    kHudDebugDump = 10,
-    kHudSlotCount = 11,
-};
-
 struct HudSlotMeta {
     const char* name;
     uint8_t default_anchor;
@@ -288,41 +611,7 @@ constexpr HudSlotMeta kHudSlotMeta[kHudSlotCount] = {
     {"tool_belt",    static_cast<uint8_t>(UiAnchor::BottomCenter),  0.0f, -16.0f, 360.0f},
     {"debug_dump",   static_cast<uint8_t>(UiAnchor::TopLeft),      16.0f,  16.0f, 220.0f},
 };
-
-constexpr uintptr_t kFullToolBeltReturn = 0x0079B33D;
-constexpr uintptr_t kFullDebugDumpReturn = 0x0079B3D9;
-
-struct FullHudWindow {
-    uintptr_t begin_return;
-    const char* name;
-    int slot;
-};
-
-// Exact return addresses of native HUD draws in the verified Steam build.
-// Window titles can contain dynamic text, so publish only these fixed SDK names.
-constexpr std::array kFullHudWindows{
-    FullHudWindow{0x01256186, "vehicle_hud", kHudVehicle},
-    FullHudWindow{0x01231C41, "mission_note", kHudMissionNote},
-    FullHudWindow{0x009DAE50, "minimap", kHudMinimap},
-    FullHudWindow{0x0128FA37, "stick_card", kHudStickCard},
-    FullHudWindow{0x011C0DFC, "brief", kHudBrief},
-    FullHudWindow{0x011FC7CB, "balance", kHudBalance},
-    FullHudWindow{0x011FCBC8, "truck_card", kHudTruck},
-    FullHudWindow{0x012A0FB2, "track_card", kHudTrack},
-    FullHudWindow{kFullToolBeltReturn, "tool_belt", kHudToolBelt},
-    FullHudWindow{0x0076DAB1, "debug_dump", kHudDebugDump},
-    FullHudWindow{0x0127ED50, "station_board", kHudNone},
-    FullHudWindow{0x011EE544, "pause_card", kHudNone},
-    FullHudWindow{0x011F3B46, "pause_menu", kHudNone},
-    FullHudWindow{0x011E679C, "controls", kHudNone},
-    FullHudWindow{0x012980C2, "keys", kHudNone},
-    FullHudWindow{0x0129A992, "time_sheet", kHudNone},
-    FullHudWindow{0x0126524C, "sell", kHudNone},
-    FullHudWindow{0x0123EA18, "notice", kHudNone},
-    FullHudWindow{0x011F7B7B, "respawn", kHudNone},
-    FullHudWindow{0x011F893E, "recover", kHudNone},
-};
-static_assert(kFullHudWindows.size() <= 32 && kHudSlotCount <= 32);
+static_assert(kFullWorld27140130.hud_windows.size() <= 32 && kHudSlotCount <= 32);
 
 using HudMinimapFn = void(__fastcall*)(void*, const void*, uint64_t, int);
 using FullHudMinimapFn = float(__fastcall*)(void*, const void*, uint64_t, int);
@@ -430,9 +719,6 @@ constexpr uint32_t kLookNightStarsOff = 0x0624;
 constexpr uint32_t kLookNightCycleOff = 0x0634;
 constexpr uint32_t kFullLookNightStarsOff = 0x0714;
 constexpr uint32_t kFullLookNightCycleOff = 0x0724;
-constexpr uintptr_t kFullLookSyncRva = 0x009DA780;
-constexpr uintptr_t kFullLookGameplayReturnRva = 0x00798117;
-constexpr uintptr_t kFullSimLookOffset = 0x253A8;
 
 SimLayoutOffsets g_layout{};
 std::mutex g_world_mutex;
@@ -445,7 +731,6 @@ CameraSnapshot g_camera{};
 MapBoundsSnapshot g_map_bounds{};
 MapCurrentSnapshot g_map_current{};
 const void* g_active_sim_ptr = nullptr;
-constexpr uint32_t kFullCreditsOffset = 0x111E8;
 constexpr double kMaxCredits = 1'000'000'000.0;
 bool g_local_gameplay = false;
 GameSessionSnapshot g_game_session{};
@@ -464,11 +749,13 @@ std::atomic<bool> g_vehicle_tuning_active{false};
 DriveRangeSample g_drive_range_sample;
 DriveRangeOverride g_drive_range_override;
 std::atomic<bool> g_vehicle_physics_active{false};
-std::array<DriveConfigReadFn, kFullWheelDriveGetters.size()> g_original_wheel_drive_getters{};
+std::array<DriveConfigReadFn, 3> g_original_wheel_drive_getters{};
 std::atomic<bool> g_vehicle_traction_active{false};
-std::array<DriveConfigReadFn, kFullTractionDriveGetters.size()> g_original_traction_drive_getters{};
+std::array<DriveConfigReadFn, 4> g_original_traction_drive_getters{};
+std::atomic<bool> g_vehicle_top_speed_active{false};
 thread_local VehicleDriveStep tl_vehicle_drive;
 VehicleDriveSample g_vehicle_drive_sample{};
+VehicleTopSpeedSample g_vehicle_top_speed_sample{};
 VehicleDriveSettings g_vehicle_drive_settings{};
 const void* g_vehicle_drive_owner_machine = nullptr;
 std::wstring g_vehicle_drive_owner;
@@ -500,19 +787,6 @@ using FullTeleportFootprintFn = bool(__fastcall*)(void*, size_t, bool, NativeTel
 using FullTeleportClearanceFn = bool(__fastcall*)(void*, const NativeTeleportFootprint*,
                                                    float, float, float, bool, const char**);
 using FullTeleportMachineFn = void(__fastcall*)(void*, size_t, float, float, float, const void*);
-constexpr uintptr_t kFullTeleportFootprintRva = 0x00C7BA00;
-constexpr uintptr_t kFullTeleportClearanceRva = 0x00C7CC80;
-constexpr uintptr_t kFullTeleportMachineRva = 0x00E83030;
-constexpr uintptr_t kFullTeleportFreeIatRva = 0x0272CE90;
-constexpr uintptr_t kFullWalkerVtableRva = 0x01CFDD60;
-constexpr std::array<std::pair<uintptr_t, uintptr_t>, 6> kFullTeleportCalls{{
-    {0x00C7E7FA, kFullTeleportFootprintRva},
-    {0x00C7D62F, kFullTeleportClearanceRva},
-    {0x00C8DD23, kFullTeleportMachineRva},
-    {0x00C7E827, 0x01ACC560},
-    {0x00E830B9, 0x00E81E90},
-    {0x00C747AC, 0x00E81E90},
-}};
 
 struct TeleportFootprintGuard {
     NativeTeleportFootprint footprint{};
@@ -624,6 +898,9 @@ void clear_vehicle_drive_locked() {
     g_vehicle_drive_settings = {};
     g_vehicle_drive_owner_machine = nullptr;
     g_vehicle_drive_owner.clear();
+    if (g_vehicle_top_speed_sample.machine && g_vehicle_top_speed_sample.stock_top_speed > 0.0f) {
+        g_vehicle_top_speed_sample.effective_top_speed = g_vehicle_top_speed_sample.stock_top_speed;
+    }
 }
 
 struct NativeGearVector {
@@ -649,14 +926,45 @@ void copy_scaled_gears(uint8_t* config, uint32_t offset, const NativeGearVector&
     std::memcpy(config + offset, &shadow, sizeof(shadow));
 }
 
+const void* apply_top_speed_shadow(const void* machine, const uint8_t* stock, VehicleDriveStep& step) {
+    if (!memory_readable(stock, kFullTopSpeedDriveConfigBytes)) return stock;
+    float stock_top_speed = 0.0f;
+    std::memcpy(&stock_top_speed, stock + kDriveTopSpeedOff, sizeof(float));
+    if (!std::isfinite(stock_top_speed) || stock_top_speed <= 0.0f || stock_top_speed >= 500.0f) {
+        return stock;
+    }
+
+    float effective = stock_top_speed;
+    const float want = step.requested.top_speed;
+    if (std::isfinite(want) && want >= 0.5f * stock_top_speed && want <= 1.5f * stock_top_speed) {
+        effective = want;
+    }
+    step.top_speed_sampled = {machine, stock_top_speed, effective};
+    if (effective == stock_top_speed) return stock;
+
+    // Verified speed-cap readers (effective_max_rpm, overspeed governor, RPM updater) treat
+    // DriveConfig as read-only input. Keep the shadow isolated per simulation step.
+    auto* config = step.top_speed_config.data();
+    std::memcpy(config, stock, step.top_speed_config.size());
+    std::memcpy(config + kDriveTopSpeedOff, &effective, sizeof(float));
+    return config;
+}
+
 template<size_t Getter>
 const void* __fastcall full_wheel_drive_getter(const void* machine) {
     const auto* stock = static_cast<const uint8_t*>(g_original_wheel_drive_getters[Getter](machine));
     auto& step = tl_vehicle_drive;
     const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - g_layout.module_base;
-    if (!step.machine || step.machine != machine ||
-        std::find(kFullWheelDriveCallReturns.begin(), kFullWheelDriveCallReturns.end(), caller) ==
-            kFullWheelDriveCallReturns.end() || !memory_readable(stock, kFullWheelDriveConfigBytes)) {
+    if (!step.machine || step.machine != machine) return stock;
+    if (g_vehicle_top_speed_active.load(std::memory_order_relaxed)) {
+        const auto& ts_returns = active_full_profile().top_speed_call_returns;
+        if (std::find(ts_returns.begin(), ts_returns.end(), caller) != ts_returns.end()) {
+            return apply_top_speed_shadow(machine, stock, step);
+        }
+    }
+    const auto& returns = active_full_profile().wheel_drive_call_returns;
+    if (std::find(returns.begin(), returns.end(), caller) == returns.end() ||
+        !memory_readable(stock, kFullWheelDriveConfigBytes)) {
         return stock;
     }
 
@@ -714,9 +1022,15 @@ const void* __fastcall full_traction_drive_getter(const void* machine) {
     auto& step = tl_vehicle_drive;
     const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - g_layout.module_base;
     constexpr size_t config_bytes = kDrivePowerOff + sizeof(float);
-    if (!step.machine || step.machine != machine ||
-        std::find(kFullTractionDriveCallReturns.begin(), kFullTractionDriveCallReturns.end(), caller) ==
-            kFullTractionDriveCallReturns.end()) {
+    if (!step.machine || step.machine != machine) return stock;
+    if (g_vehicle_top_speed_active.load(std::memory_order_relaxed)) {
+        const auto& ts_returns = active_full_profile().top_speed_call_returns;
+        if (std::find(ts_returns.begin(), ts_returns.end(), caller) != ts_returns.end()) {
+            return apply_top_speed_shadow(machine, stock, step);
+        }
+    }
+    const auto& returns = active_full_profile().traction_drive_call_returns;
+    if (std::find(returns.begin(), returns.end(), caller) == returns.end()) {
         return stock;
     }
     // Invalidate a retained sample if the force limiter sees an unreadable or
@@ -775,11 +1089,13 @@ void __fastcall full_remove_machine_detour(void* sim, size_t slot) {
     if (g_drive_range_override.machine == machine) g_drive_range_override = {};
     if (g_vehicle_drive_owner_machine == machine) clear_vehicle_drive_locked();
     if (g_vehicle_drive_sample.machine == machine) g_vehicle_drive_sample = {};
+    if (g_vehicle_top_speed_sample.machine == machine) g_vehicle_top_speed_sample = {};
 }
 
 NativeDriveRanges* __fastcall full_drive_ranges_detour(NativeDriveRanges* out, const void* const* context) {
     auto* result = g_original_full_drive_ranges(out, context);
-    if (__builtin_return_address(0) != reinterpret_cast<const void*>(g_layout.module_base + kFullDriveInputReturnRva)) {
+    if (__builtin_return_address(0) !=
+        reinterpret_cast<const void*>(g_layout.module_base + active_full_profile().drive_input_return_rva)) {
         return result;
     }
 
@@ -1405,20 +1721,21 @@ void __fastcall full_hud_track_detour(void* sim, uint8_t mode, float scale) {
 
 void __fastcall full_hud_tool_belt_detour(int32_t selected) {
     const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
-    if (caller - g_layout.module_base != kFullToolBeltReturn) {
+    const uintptr_t expected_return = active_full_profile().tool_belt_return_rva;
+    if (caller - g_layout.module_base != expected_return) {
         g_orig_full_tool_belt(selected);
         return;
     }
     if (try_handle_hud_hide_or_replace(kHudToolBelt)) return;
     g_orig_full_tool_belt(selected);
     // The belt uses a foreground draw list instead of a native ImGui window.
-    world_hud_note_native_window(kFullToolBeltReturn, true);
+    world_hud_note_native_window(expected_return, true);
 }
 
 bool __fastcall full_hud_debug_dump_detour(uint8_t show_dump, int32_t recording, double elapsed,
                                            const void* connection, uint8_t mode) {
     const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
-    if (caller - g_layout.module_base != kFullDebugDumpReturn || !show_dump) {
+    if (caller - g_layout.module_base != active_full_profile().debug_dump_return_rva || !show_dump) {
         return g_orig_full_debug_dump(show_dump, recording, elapsed, connection, mode);
     }
     if (try_handle_hud_hide_or_replace(kHudDebugDump)) return false;
@@ -1487,11 +1804,12 @@ void sync_weather_field(uint8_t* sim, uint32_t offset, bool overridden, float de
 }
 
 void capture_local_context_locked(const uint8_t* bytes) {
+    const auto& profile = active_full_profile();
     uint8_t network = 1, replay = 1, restricted = 1;
     const bool context_valid = bytes &&
-        try_read_sim_field(bytes, 0x157E8, network) &&
-        try_read_sim_field(bytes, 0x157EA, replay) &&
-        try_read_sim_field(bytes, 0x10490, restricted);
+        try_read_sim_field(bytes, profile.network_off, network) &&
+        try_read_sim_field(bytes, profile.replay_off, replay) &&
+        try_read_sim_field(bytes, profile.restricted_off, restricted);
     g_local_gameplay = context_valid && network == 0 && replay == 0 && restricted == 0;
     g_game_session = {};
     if (context_valid) {
@@ -1501,14 +1819,14 @@ void capture_local_context_locked(const uint8_t* bytes) {
             g_game_session.mode = "multiplayer";
             uint8_t host = 0xff, disconnected = 1;
             // The native session attach copies its host flag into the Sim.
-            if (network == 1 && try_read_sim_field(bytes, 0x15069, host) && host <= 1 &&
-                try_read_sim_field(bytes, 0x15790, disconnected) && disconnected == 0) {
+            if (network == 1 && try_read_sim_field(bytes, profile.host_off, host) && host <= 1 &&
+                try_read_sim_field(bytes, profile.disconnected_off, disconnected) && disconnected == 0) {
                 g_game_session.role = host ? "host" : "client";
             }
         } else g_game_session.mode = "local";
     }
     g_balance_valid = g_local_gameplay &&
-        try_read_sim_field(bytes, kFullCreditsOffset, g_balance) && std::isfinite(g_balance);
+        try_read_sim_field(bytes, profile.credits_off, g_balance) && std::isfinite(g_balance);
 }
 
 float clamp_f(float v, float lo, float hi) {
@@ -1566,9 +1884,10 @@ void apply_env_override_to_snapshot(WorldEnvSnapshot& dst, const WorldEnvSnapsho
 }
 
 void __fastcall look_sync_detour(void* ctx, void* look_ptr, void* sim_ptr) {
+    const auto& profile = active_full_profile();
     const bool full_gameplay = g_layout.full_build && sim_ptr &&
-        __builtin_return_address(0) == reinterpret_cast<const void*>(g_layout.module_base + kFullLookGameplayReturnRva) &&
-        reinterpret_cast<uintptr_t>(look_ptr) == reinterpret_cast<uintptr_t>(sim_ptr) + kFullSimLookOffset;
+        __builtin_return_address(0) == reinterpret_cast<const void*>(g_layout.module_base + profile.look_gameplay_return_rva) &&
+        reinterpret_cast<uintptr_t>(look_ptr) == reinterpret_cast<uintptr_t>(sim_ptr) + profile.sim_look_off;
     const uint32_t night_stars_off = full_gameplay ? kFullLookNightStarsOff : kLookNightStarsOff;
     const uint32_t night_cycle_off = full_gameplay ? kFullLookNightCycleOff : kLookNightCycleOff;
     const size_t look_bytes = night_cycle_off + sizeof(float);
@@ -1656,7 +1975,8 @@ bool install_world_camera_hooks() {
         g_frame_hook_active.load(std::memory_order_acquire);
     // Tick/weather/site-map/vehicle/feature offsets are not fully AOB-decodable; only trust them on the verified build hash.
     g_layout.verified_build = (g_game_executable_hash == kSupportedGameSha256);
-    g_layout.full_build = (g_game_executable_hash == kFullGame27140130Sha256);
+    g_full_profile = resolve_full_world_profile(g_game_executable_hash);
+    g_layout.full_build = (g_full_profile != nullptr);
     if (!tick_ready) {
         log_line("WARN", "world_api/camera_api unavailable: requires tick hook + frame hook");
         return false;
@@ -1681,25 +2001,27 @@ bool install_world_camera_hooks() {
             g_layout.world_ready = true;
             g_layout.map_bounds_ready = g_layout.verified_build || g_layout.full_build;
             if (g_layout.full_build) {
+                const auto& profile = *g_full_profile;
                 // Sim fields used by the full minimap and vehicle seat renderer.
                 g_layout.map_ox_off = 0x2B18;
                 g_layout.map_oz_off = 0x2B1C;
                 g_layout.map_nx_off = 0x2B20;
                 g_layout.map_nz_off = 0x2B24;
-                g_layout.site_name_off = 0x5A50;
-                g_layout.machines_begin_off = 0x14C60;
-                g_layout.machines_end_off = 0x14C68;
-                g_layout.active_machine_idx_off = 0x1506C;
-                g_layout.player_mode_off = 0x15070;
+                g_layout.site_name_off = profile.site_name_off;
+                g_layout.sim_tick_off = profile.sim_tick_off;
+                g_layout.machines_begin_off = profile.machines_begin_off;
+                g_layout.machines_end_off = profile.machines_end_off;
+                g_layout.active_machine_idx_off = profile.active_machine_idx_off;
+                g_layout.player_mode_off = profile.player_mode_off;
                 g_layout.machine_pos_slot = 0xB0;
                 g_layout.machine_forward_slot = 0xF0;
-                g_layout.hide_native_hud_rva = 0x01AF2E90;
-                // Native weather diagnostics and season update on Steam build 27140130.
-                g_layout.weather_temp_off = 0x80C;
-                g_layout.weather_rain_off = 0x860;
-                g_layout.weather_snow_off = 0x804;
-                g_layout.weather_cycle_off = 0x94C;
-                g_layout.weather_precip_off = 0x954;
+                g_layout.hide_native_hud_rva = profile.hide_native_hud_rva;
+                // Native weather diagnostics and season update on verified Steam builds.
+                g_layout.weather_temp_off = profile.weather_temp_off;
+                g_layout.weather_rain_off = profile.weather_rain_off;
+                g_layout.weather_snow_off = profile.weather_snow_off;
+                g_layout.weather_cycle_off = profile.weather_cycle_off;
+                g_layout.weather_precip_off = profile.weather_precip_off;
                 g_layout.weather_ready = true;
                 g_layout.vehicle_ready = true;
                 g_layout.features_ready = true;
@@ -1710,10 +2032,10 @@ bool install_world_camera_hooks() {
                 }
                 GameFree native_free = nullptr;
                 const bool teleport_verified = g_resolved_game_free &&
-                    kFullTeleportFreeIatRva + sizeof(native_free) <= image_size &&
-                    try_read_sim_field(base, kFullTeleportFreeIatRva, native_free) &&
+                    profile.teleport_free_iat_rva + sizeof(native_free) <= image_size &&
+                    try_read_sim_field(base, profile.teleport_free_iat_rva, native_free) &&
                     native_free == g_resolved_game_free &&
-                    std::all_of(kFullTeleportCalls.begin(), kFullTeleportCalls.end(),
+                    std::all_of(profile.teleport_calls.begin(), profile.teleport_calls.end(),
                     [base, image_size](const auto& call) {
                         const auto [site, expected] = call;
                         uintptr_t resolved = 0;
@@ -1727,53 +2049,66 @@ bool install_world_camera_hooks() {
                 g_game_features_active.store(true, std::memory_order_release);
                 g_weather_control_active.store(true, std::memory_order_release);
                 log_line("INFO", "weather_control active (full build, verified season and weather fields)");
-                if (kFullDriveInputReturnRva < image_size &&
-                    create_and_enable_hook(const_cast<uint8_t*>(base) + kFullDriveRangesRva,
+                if (profile.drive_input_return_rva < image_size &&
+                    create_and_enable_hook(const_cast<uint8_t*>(base) + profile.drive_ranges_rva,
                                            reinterpret_cast<void*>(&full_drive_ranges_detour),
                                            reinterpret_cast<void**>(&g_original_full_drive_ranges))) {
                     g_vehicle_tuning_active.store(true, std::memory_order_release);
                     log_line("INFO", "vehicle_tuning active (full build, local drive range)");
                 }
-                const std::array<DriveConfigReadFn, kFullWheelDriveGetters.size()> wheel_detours{
+                const std::array<DriveConfigReadFn, 3> wheel_detours{
                     full_wheel_drive_getter<0>, full_wheel_drive_getter<1>, full_wheel_drive_getter<2>};
-                if (const size_t hooked = install_drive_getters(base, image_size, kFullWheelDriveGetters,
-                        kFullWheelDriveCallReturns, wheel_detours, g_original_wheel_drive_getters)) {
+                if (const size_t hooked = install_drive_getters(base, image_size, profile.wheel_drive_getters,
+                        profile.wheel_drive_call_returns, wheel_detours, g_original_wheel_drive_getters)) {
                     g_vehicle_physics_active.store(true, std::memory_order_release);
                     log_line("INFO", "vehicle_physics active (full build, native wheel drive getters=%zu)", hooked);
                 }
-                const std::array<DriveConfigReadFn, kFullTractionDriveGetters.size()> traction_detours{
+                const std::array<DriveConfigReadFn, 4> traction_detours{
                     full_traction_drive_getter<0>, full_traction_drive_getter<1>,
                     full_traction_drive_getter<2>, full_traction_drive_getter<3>};
-                if (const size_t hooked = install_drive_getters(base, image_size, kFullTractionDriveGetters,
-                        kFullTractionDriveCallReturns, traction_detours, g_original_traction_drive_getters)) {
+                if (const size_t hooked = install_drive_getters(base, image_size, profile.traction_drive_getters,
+                        profile.traction_drive_call_returns, traction_detours, g_original_traction_drive_getters)) {
                     g_vehicle_traction_active.store(true, std::memory_order_release);
                     log_line("INFO", "vehicle_traction active (full build, native traction drive getters=%zu)", hooked);
                 }
-                if (kFullSendMachineBackRva < image_size &&
-                    create_and_enable_hook(const_cast<uint8_t*>(base) + kFullRemoveMachineRva,
+                static constexpr uint8_t kCallDriveCfg[]{0xFF, 0x50, 0x28};
+                const bool top_speed_sites_ok =
+                    (world_hud_vehicle_physics_available() || world_hud_vehicle_traction_available()) &&
+                    std::all_of(profile.top_speed_call_returns.begin(), profile.top_speed_call_returns.end(),
+                        [base, image_size](uintptr_t rva) {
+                            return rva >= sizeof(kCallDriveCfg) && rva <= image_size &&
+                                std::memcmp(base + rva - sizeof(kCallDriveCfg), kCallDriveCfg, sizeof(kCallDriveCfg)) == 0;
+                        });
+                if (top_speed_sites_ok) {
+                    g_vehicle_top_speed_active.store(true, std::memory_order_release);
+                    log_line("INFO", "vehicle_top_speed active (full build, native top-speed call sites=%zu)",
+                             profile.top_speed_call_returns.size());
+                }
+                if (profile.send_back_rva < image_size &&
+                    create_and_enable_hook(const_cast<uint8_t*>(base) + profile.remove_machine_rva,
                                            reinterpret_cast<void*>(&full_remove_machine_detour),
                                            reinterpret_cast<void**>(&g_original_full_remove_machine))) {
                     g_vehicle_lifecycle_active.store(true, std::memory_order_release);
                     log_line("INFO", "entity_api and vehicle_lifecycle active (full build, native machine roster)");
                     uintptr_t ship_rva = 0;
-                    if (kFullShipClassCheckCallRva + 5 <= image_size &&
-                        base[kFullShipClassCheckCallRva] == 0xE8 &&
-                        decode_rip_relative_rva(base, image_size, kFullShipClassCheckCallRva, 1, 5, ship_rva) &&
-                        ship_rva == kFullShipClassRva) {
+                    if (profile.ship_class_check_call_rva + 5 <= image_size &&
+                        base[profile.ship_class_check_call_rva] == 0xE8 &&
+                        decode_rip_relative_rva(base, image_size, profile.ship_class_check_call_rva, 1, 5, ship_rva) &&
+                        ship_rva == profile.ship_class_rva) {
                         g_vehicle_catalog_active.store(true, std::memory_order_release);
                         log_line("INFO", "vehicle_spawn_catalog active (full build, native ship catalogue)");
                     }
                     uintptr_t place_rva = 0;
                     uintptr_t remove_rva = 0;
                     uintptr_t owner_rva = 0;
-                    if (kFullAssignMachineOwnerCallRva + 5 <= image_size &&
-                        base[kFullPlaceMachineCallRva] == 0xE8 && base[kFullPlacedRemoveCallRva] == 0xE8 &&
-                        base[kFullAssignMachineOwnerCallRva] == 0xE8 &&
-                        decode_rip_relative_rva(base, image_size, kFullPlaceMachineCallRva, 1, 5, place_rva) &&
-                        decode_rip_relative_rva(base, image_size, kFullPlacedRemoveCallRva, 1, 5, remove_rva) &&
-                        decode_rip_relative_rva(base, image_size, kFullAssignMachineOwnerCallRva, 1, 5, owner_rva) &&
-                        place_rva == kFullPlaceMachineRva && remove_rva == kFullRemoveMachineRva &&
-                        owner_rva == kFullAssignMachineOwnerRva) {
+                    if (profile.assign_owner_call_rva + 5 <= image_size &&
+                        base[profile.place_machine_call_rva] == 0xE8 && base[profile.placed_remove_call_rva] == 0xE8 &&
+                        base[profile.assign_owner_call_rva] == 0xE8 &&
+                        decode_rip_relative_rva(base, image_size, profile.place_machine_call_rva, 1, 5, place_rva) &&
+                        decode_rip_relative_rva(base, image_size, profile.placed_remove_call_rva, 1, 5, remove_rva) &&
+                        decode_rip_relative_rva(base, image_size, profile.assign_owner_call_rva, 1, 5, owner_rva) &&
+                        place_rva == profile.place_machine_rva && remove_rva == profile.remove_machine_rva &&
+                        owner_rva == profile.assign_owner_rva) {
                         g_vehicle_placement_active.store(true, std::memory_order_release);
                         log_line("INFO", "vehicle_placement active (full build, native placement, ownership and slot return)");
                     }
@@ -1797,9 +2132,11 @@ bool install_world_camera_hooks() {
     }
 
     uintptr_t look_rva = 0;
+    const char* look_pattern = is_full_game_27184849(g_game_executable_hash)
+        ? kFullLookSync27184849AobPattern : kLookSyncAobPattern;
     if ((g_layout.verified_build || g_layout.full_build) &&
-        scan_module_text_unique(module, kLookSyncAobPattern, look_rva) &&
-        (!g_layout.full_build || look_rva == kFullLookSyncRva) &&
+        scan_module_text_unique(module, look_pattern, look_rva) &&
+        (!g_layout.full_build || look_rva == g_full_profile->look_sync_rva) &&
         create_and_enable_hook(const_cast<uint8_t*>(base) + look_rva,
                                reinterpret_cast<void*>(&look_sync_detour),
                                reinterpret_cast<void**>(&g_orig_look_sync))) {
@@ -1810,14 +2147,17 @@ bool install_world_camera_hooks() {
 
     // 2) Resolve camera offsets dynamically from kCameraDumpAobPattern.
     uintptr_t cam_rva = 0;
-    if (g_layout.full_build && scan_module_text_unique(module, kFullCameraDumpAobPattern, cam_rva)) {
-        g_layout.cam_eye_off = 0x343A0;
-        g_layout.cam_yaw_off = 0x343C0;
-        g_layout.cam_pitch_off = 0x343C4;
-        g_layout.cam_fov_off = 0x343C8;
-        g_layout.cam_roll_off = 0x343CC;
-        g_layout.cam_z_near_off = 0x343D0;
-        g_layout.cam_mode_off = 0x33EE0;
+    const char* full_cam_pattern = is_full_game_27184849(g_game_executable_hash)
+        ? kFullCameraDump27184849AobPattern : kFullCameraDumpAobPattern;
+    if (g_layout.full_build && scan_module_text_unique(module, full_cam_pattern, cam_rva)) {
+        const auto& profile = *g_full_profile;
+        g_layout.cam_eye_off = profile.cam_eye_off;
+        g_layout.cam_yaw_off = profile.cam_yaw_off;
+        g_layout.cam_pitch_off = profile.cam_pitch_off;
+        g_layout.cam_fov_off = profile.cam_fov_off;
+        g_layout.cam_roll_off = profile.cam_roll_off;
+        g_layout.cam_z_near_off = profile.cam_z_near_off;
+        g_layout.cam_mode_off = profile.cam_mode_off;
         g_layout.cam_mode_ready = true;
         g_layout.camera_ready = true;
         g_camera_api_active.store(true, std::memory_order_release);
@@ -1888,7 +2228,10 @@ bool install_map_and_hud_hooks() {
     uintptr_t rva = 0;
     unsigned int hooked_count = 0;
 
-    if (scan_module_text_unique(module, g_layout.full_build ? kFullHudSeatAobPattern : kHudSeatAobPattern, rva) &&
+    const char* seat_pattern = g_layout.full_build
+        ? (is_full_game_27184849(g_game_executable_hash) ? kFullHudSeat27184849AobPattern : kFullHudSeatAobPattern)
+        : kHudSeatAobPattern;
+    if (scan_module_text_unique(module, seat_pattern, rva) &&
         create_and_enable_hook(base + rva, reinterpret_cast<void*>(&hud_seat_detour),
                                reinterpret_cast<void**>(&g_orig_seat))) {
         g_hud_slot_hooked[kHudVehicle] = true;
@@ -1930,8 +2273,10 @@ bool install_map_and_hud_hooks() {
         ++hooked_count;
     }
 
-    if (g_layout.full_build && create_and_enable_hook(base + 0x01790410,
+    if (g_layout.full_build && g_full_profile &&
+        create_and_enable_hook(base + g_full_profile->imgui_begin_rva,
             reinterpret_cast<void*>(&imgui_hud_begin_detour), reinterpret_cast<void**>(&g_orig_hud_begin))) {
+        const auto& profile = *g_full_profile;
         g_native_windows_active.store(true, std::memory_order_release);
         const auto install_full_slot = [&](int slot, uintptr_t offset, auto detour, auto& original) {
             if (create_and_enable_hook(base + offset, reinterpret_cast<void*>(detour),
@@ -1942,14 +2287,14 @@ bool install_map_and_hud_hooks() {
                 log_line("WARN", "native HUD slot unavailable: %s", kHudSlotMeta[slot].name);
             }
         };
-        install_full_slot(kHudMissionNote, 0x01231AD0, &full_hud_mission_detour, g_orig_full_mission);
-        install_full_slot(kHudStickCard, 0x0128EF10, &hud_stick_card_detour, g_orig_stick_card);
-        install_full_slot(kHudBrief, 0x011C0C40, &full_hud_brief_detour, g_orig_full_brief);
-        install_full_slot(kHudBalance, 0x011FC710, &full_hud_balance_detour, g_orig_full_balance);
-        install_full_slot(kHudTruck, 0x011FCA50, &full_hud_truck_detour, g_orig_full_truck);
-        install_full_slot(kHudTrack, 0x0129F8F0, &full_hud_track_detour, g_orig_full_track);
-        install_full_slot(kHudToolBelt, 0x012B2140, &full_hud_tool_belt_detour, g_orig_full_tool_belt);
-        install_full_slot(kHudDebugDump, 0x0076D9E0, &full_hud_debug_dump_detour, g_orig_full_debug_dump);
+        install_full_slot(kHudMissionNote, profile.hud_mission_rva, &full_hud_mission_detour, g_orig_full_mission);
+        install_full_slot(kHudStickCard, profile.hud_stick_card_rva, &hud_stick_card_detour, g_orig_stick_card);
+        install_full_slot(kHudBrief, profile.hud_brief_rva, &full_hud_brief_detour, g_orig_full_brief);
+        install_full_slot(kHudBalance, profile.hud_balance_rva, &full_hud_balance_detour, g_orig_full_balance);
+        install_full_slot(kHudTruck, profile.hud_truck_rva, &full_hud_truck_detour, g_orig_full_truck);
+        install_full_slot(kHudTrack, profile.hud_track_rva, &full_hud_track_detour, g_orig_full_track);
+        install_full_slot(kHudToolBelt, profile.hud_tool_belt_rva, &full_hud_tool_belt_detour, g_orig_full_tool_belt);
+        install_full_slot(kHudDebugDump, profile.hud_debug_dump_rva, &full_hud_debug_dump_detour, g_orig_full_debug_dump);
     }
 
     // Optional marker projection hooks for minimap & site_map.
@@ -2020,7 +2365,7 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
 
         if (g_layout.world_ready && (g_layout.verified_build || g_layout.full_build)) {
             int32_t tick = -1;
-            const uint32_t tick_off = g_layout.full_build ? 0x164D8 : g_layout.sim_tick_off;
+            const uint32_t tick_off = g_layout.sim_tick_off;
             if (try_read_sim_field(bytes, tick_off, tick) && tick >= 0) {
                 g_world_time.valid = true;
                 g_world_time.tick = tick;
@@ -2300,6 +2645,7 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                         next_prev_pos[m_ptr] = PrevVehiclePos{vs.pos_x, vs.pos_y, vs.pos_z};
 
                         if (vs.active) {
+                            const auto& full_profile = active_full_profile();
                             const auto& physics = g_vehicle_drive_sample;
                             if (physics.machine == m_ptr && !physics.traction) {
                                 vs.has_physics = true;
@@ -2310,16 +2656,16 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                                 vs.engine_torque = physics.effective.engine_torque;
                                 vs.engine_max_rpm = physics.effective.engine_max_rpm;
                                 vs.gear_ratio_scale = physics.effective.gear_ratio_scale;
-                                try_read_sim_field(static_cast<const uint8_t*>(m_ptr), 0x660, vs.drive_force);
+                                try_read_sim_field(static_cast<const uint8_t*>(m_ptr), full_profile.drive_force_off, vs.drive_force);
                             } else if (physics.machine == m_ptr) {
                                 vs.has_traction = true;
                                 vs.stock_rimpull = physics.stock.rimpull;
                                 vs.rimpull = physics.effective.rimpull;
                                 vs.stock_engine_power = physics.stock.engine_power;
                                 vs.engine_power = physics.effective.engine_power;
-                                try_read_sim_field(static_cast<const uint8_t*>(m_ptr), 0x660, vs.drive_force);
+                                try_read_sim_field(static_cast<const uint8_t*>(m_ptr), full_profile.drive_force_off, vs.drive_force);
                             }
-                            const auto& drive = g_layout.full_build ? kFullDrive27140130 : kDemoDrive;
+                            const auto& drive = g_layout.full_build ? full_profile.drive : kDemoDrive;
                             float rpm = -1.0f;
                             if (try_read_sim_field(static_cast<const uint8_t*>(m_ptr), drive.machine_rpm, rpm) &&
                                 std::isfinite(rpm) && rpm >= 0.0f && rpm <= 100000.0f) {
@@ -2343,6 +2689,35 @@ void world_hud_capture_sim_snapshot(const void* sim, float sim_dt) {
                                         std::isfinite(top_spd) && top_spd > 0.0f && top_spd < 500.0f) {
                                         vs.has_drive_info = true;
                                         vs.top_speed = top_spd;
+                                        if (g_layout.full_build && g_local_gameplay &&
+                                            world_hud_vehicle_top_speed_available()) {
+                                            const uintptr_t cfg_rva = cfg_fn_addr - g_layout.module_base;
+                                            const bool hooked_wheel = world_hud_vehicle_physics_available() &&
+                                                std::find(full_profile.wheel_drive_getters.begin(),
+                                                          full_profile.wheel_drive_getters.end(), cfg_rva) !=
+                                                    full_profile.wheel_drive_getters.end();
+                                            const bool hooked_traction = world_hud_vehicle_traction_available() &&
+                                                std::find(full_profile.traction_drive_getters.begin(),
+                                                          full_profile.traction_drive_getters.end(), cfg_rva) !=
+                                                    full_profile.traction_drive_getters.end();
+                                            if (hooked_wheel || hooked_traction) {
+                                                float effective = top_spd;
+                                                if (g_vehicle_top_speed_sample.machine == m_ptr &&
+                                                    g_vehicle_top_speed_sample.effective_top_speed > 0.0f) {
+                                                    effective = g_vehicle_top_speed_sample.effective_top_speed;
+                                                } else {
+                                                    const float want = g_vehicle_drive_settings.top_speed;
+                                                    if (g_vehicle_drive_owner_machine == m_ptr && std::isfinite(want) &&
+                                                        want >= 0.5f * top_spd && want <= 1.5f * top_spd) {
+                                                        effective = want;
+                                                    }
+                                                    g_vehicle_top_speed_sample = {m_ptr, top_spd, effective};
+                                                }
+                                                vs.has_top_speed = true;
+                                                vs.stock_top_speed = top_spd;
+                                                vs.top_speed = effective;
+                                            }
+                                        }
                                     }
                                     if (try_read_sim_field(cfg_bytes, drive.ranges_begin, rng_begin) &&
                                         try_read_sim_field(cfg_bytes, drive.ranges_end, rng_end) &&
@@ -2472,6 +2847,7 @@ void world_hud_on_frame_begin(bool in_menu, float view_w, float view_h) {
             g_drive_range_override = {};
             clear_vehicle_drive_locked();
             g_vehicle_drive_sample = {};
+            g_vehicle_top_speed_sample = {};
             g_vehicle_commands.clear();
             g_spawned_machines.clear();
             forget_sim_game_feature_baselines_locked();
@@ -2535,7 +2911,8 @@ void capture_vehicle_spawn_catalog(const void* sim) {
 
     // The game can load ship.toml on the first query. Resource callbacks can
     // call back into the SDK, so never hold the world mutex across this call.
-    const auto contains = reinterpret_cast<FullShipClassFn>(g_layout.module_base + kFullShipClassRva);
+    const auto contains = reinterpret_cast<FullShipClassFn>(
+        g_layout.module_base + active_full_profile().ship_class_rva);
     std::array<bool, kSpawnClasses.size()> installed{};
     for (size_t i = 0; i < installed.size(); ++i) {
         const NativeCatalogKey key{std::strlen(kSpawnClasses[i]), kSpawnClasses[i]};
@@ -2567,13 +2944,14 @@ void world_hud_process_vehicle_commands(void* sim) {
         }
     }
 
+    const auto& profile = active_full_profile();
     const auto* bytes = static_cast<const uint8_t*>(sim);
     uint8_t network_session = 1;
     uint8_t playing_take = 1;
     uint8_t restricted_mode = 1;
-    if (!try_read_sim_field(bytes, 0x157E8, network_session) || network_session != 0 ||
-        !try_read_sim_field(bytes, 0x157EA, playing_take) || playing_take != 0 ||
-        !try_read_sim_field(bytes, 0x10490, restricted_mode) || restricted_mode != 0) {
+    if (!try_read_sim_field(bytes, profile.network_off, network_session) || network_session != 0 ||
+        !try_read_sim_field(bytes, profile.replay_off, playing_take) || playing_take != 0 ||
+        !try_read_sim_field(bytes, profile.restricted_off, restricted_mode) || restricted_mode != 0) {
         command.error = "local_gameplay_required";
     } else if (command.vehicle_id == 0) {
         uintptr_t begin = 0;
@@ -2588,17 +2966,20 @@ void world_hud_process_vehicle_commands(void* sim) {
             int32_t player_index = -1;
             const bool positioned = command.placement.mode != VehicleSpawnPlacement::Mode::Delivery;
             if (positioned) {
-                if (!try_read_sim_field(bytes, 0x15134, player_index) || player_index < 0 || player_index >= 8) {
+                if (!try_read_sim_field(bytes, profile.local_player_index_off, player_index) ||
+                    player_index < 0 || player_index >= 8) {
                     command.error = "local_gameplay_required";
                 } else {
                     command.error = resolve_vehicle_placement(command.placement);
                     if (!command.error) {
-                        const auto place = reinterpret_cast<FullPlaceMachineFn>(g_layout.module_base + kFullPlaceMachineRva);
+                        const auto place = reinterpret_cast<FullPlaceMachineFn>(
+                            g_layout.module_base + profile.place_machine_rva);
                         slot = place(sim, &name, command.placement.x, command.placement.z, 0.0f);
                     }
                 }
             } else {
-                const auto spawn = reinterpret_cast<FullSpawnMachineFn>(g_layout.module_base + kFullSpawnMachineRva);
+                const auto spawn = reinterpret_cast<FullSpawnMachineFn>(
+                    g_layout.module_base + profile.spawn_machine_rva);
                 if (g_resolved_game_free) {
                     NativeDeliveryError native_error;
                     slot = spawn(sim, &name, &native_error.value, 0);
@@ -2612,7 +2993,7 @@ void world_hud_process_vehicle_commands(void* sim) {
                 if (!command.error) command.error = positioned ? "placement_rejected" : "delivery_rejected";
             } else {
                 const auto get_companion = reinterpret_cast<FullMachineCompanionFn>(
-                    g_layout.module_base + kFullMachineCompanionRva);
+                    g_layout.module_base + profile.machine_companion_rva);
                 const int32_t companion_slot = get_companion(sim, static_cast<size_t>(slot));
                 const void* companion = companion_slot >= 0
                     ? full_machine_at(sim, static_cast<size_t>(companion_slot)) : nullptr;
@@ -2633,7 +3014,7 @@ void world_hud_process_vehicle_commands(void* sim) {
                     // The save records this native owner. Restoring an ownerless placement as a
                     // delivery makes the engine reclaim it during its departed-player cleanup.
                     const auto assign_owner = reinterpret_cast<FullAssignMachineOwnerFn>(
-                        g_layout.module_base + kFullAssignMachineOwnerRva);
+                        g_layout.module_base + profile.assign_owner_rva);
                     assign_owner(sim, static_cast<size_t>(slot), player_index);
                 }
             }
@@ -2643,13 +3024,14 @@ void world_hud_process_vehicle_commands(void* sim) {
     } else {
         int32_t player_index = -1;
         const NativeStringView name{spawned.class_name.data(), spawned.class_name.size()};
-        const auto find_slot = reinterpret_cast<FullFindSendBackSlotFn>(g_layout.module_base + kFullFindSendBackSlotRva);
-        if (!try_read_sim_field(bytes, 0x15134, player_index) || player_index < 0 ||
+        const auto find_slot = reinterpret_cast<FullFindSendBackSlotFn>(
+            g_layout.module_base + profile.find_send_back_slot_rva);
+        if (!try_read_sim_field(bytes, profile.local_player_index_off, player_index) || player_index < 0 ||
             (!spawned.positioned && find_slot(sim, player_index, &name) != static_cast<int32_t>(spawned.slot))) {
             command.error = "native_selection_mismatch";
         } else {
             const auto get_companion = reinterpret_cast<FullMachineCompanionFn>(
-                g_layout.module_base + kFullMachineCompanionRva);
+                g_layout.module_base + profile.machine_companion_rva);
             const int32_t companion_slot = get_companion(sim, spawned.slot);
             const void* companion = companion_slot >= 0
                 ? full_machine_at(sim, static_cast<size_t>(companion_slot)) : nullptr;
@@ -2657,7 +3039,7 @@ void world_hud_process_vehicle_commands(void* sim) {
                 command.error = "attachment_changed";
             } else if (spawned.positioned) {
                 const auto occupied = reinterpret_cast<FullMachineOccupiedFn>(
-                    g_layout.module_base + kFullMachineOccupiedRva);
+                    g_layout.module_base + profile.machine_occupied_rva);
                 if (occupied(sim, spawned.slot) || (companion && occupied(sim, static_cast<size_t>(companion_slot)))) {
                     command.error = "vehicle_occupied";
                 } else {
@@ -2674,7 +3056,7 @@ void world_hud_process_vehicle_commands(void* sim) {
                 }
             } else {
                 const auto send_back = reinterpret_cast<FullSendMachineBackFn>(
-                    g_layout.module_base + kFullSendMachineBackRva);
+                    g_layout.module_base + profile.send_back_rva);
                 const int32_t slot = send_back(sim, &name, nullptr);
                 if (slot != static_cast<int32_t>(spawned.slot) ||
                     full_machine_at(sim, spawned.slot) == spawned.machine) {
@@ -2731,13 +3113,14 @@ const char* world_hud_teleport_local_player(float x, float z, const char*& detai
     if (!std::isfinite(x) || !std::isfinite(z)) return "invalid_position";
     if (tl_player_teleport_attempted) return "tick_limit";
 
+    const auto& profile = active_full_profile();
     auto* sim = const_cast<void*>(tl_live_sim_ptr);
     const auto* bytes = static_cast<const uint8_t*>(sim);
     uint8_t network = 1, replay = 1, restricted = 1, recording = 1;
-    if (!try_read_sim_field(bytes, 0x157E8, network) || network ||
-        !try_read_sim_field(bytes, 0x157EA, replay) || replay ||
-        !try_read_sim_field(bytes, 0x10490, restricted) || restricted ||
-        !try_read_sim_field(bytes, 0x10492, recording) || recording) {
+    if (!try_read_sim_field(bytes, profile.network_off, network) || network ||
+        !try_read_sim_field(bytes, profile.replay_off, replay) || replay ||
+        !try_read_sim_field(bytes, profile.restricted_off, restricted) || restricted ||
+        !try_read_sim_field(bytes, profile.recording_off, recording) || recording) {
         return "local_gameplay_required";
     }
 
@@ -2745,8 +3128,8 @@ const char* world_hud_teleport_local_player(float x, float z, const char*& detai
     // The game still uses mode 2 on foot with the walker as the active slot.
     size_t first_walker = 0;
     int32_t player_index = -1, active_slot = -1, mode = 0;
-    if (!try_read_sim_field(bytes, 0x14B90, first_walker) || first_walker >= kMaxTrackedMachines ||
-        !try_read_sim_field(bytes, 0x15134, player_index) || player_index < 0 ||
+    if (!try_read_sim_field(bytes, profile.first_walker_off, first_walker) || first_walker >= kMaxTrackedMachines ||
+        !try_read_sim_field(bytes, profile.local_player_index_off, player_index) || player_index < 0 ||
         static_cast<size_t>(player_index) >= kMaxTrackedMachines - first_walker ||
         !try_read_sim_field(bytes, g_layout.active_machine_idx_off, active_slot) ||
         !try_read_sim_field(bytes, g_layout.player_mode_off, mode)) {
@@ -2777,20 +3160,20 @@ const char* world_hud_teleport_local_player(float x, float z, const char*& detai
     uintptr_t walker_vtable = 0;
     uint32_t body_id = UINT32_MAX;
     const auto* walker_bytes = static_cast<const uint8_t*>(walker);
-    if (!try_read_sim_field(bytes, 0x15138, owners) || !owners ||
+    if (!try_read_sim_field(bytes, profile.owners_off, owners) || !owners ||
         !try_read_sim_field(owners, static_cast<uint32_t>(slot * sizeof(owner)), owner) || owner != player_index ||
-        !memory_writable(walker, 0xF20 + sizeof(seated_slot)) ||
+        !memory_writable(walker, profile.walker_seated_slot_off + sizeof(seated_slot)) ||
         !try_read_sim_field(walker_bytes, 0, walker_vtable) ||
-        walker_vtable != g_layout.module_base + kFullWalkerVtableRva ||
-        !try_read_sim_field(walker_bytes, 0xD80, body_id) || body_id == UINT32_MAX ||
-        !try_read_sim_field(walker_bytes, 0xF20, seated_slot)) {
+        walker_vtable != g_layout.module_base + profile.walker_vtable_rva ||
+        !try_read_sim_field(walker_bytes, profile.walker_body_id_off, body_id) || body_id == UINT32_MAX ||
+        !try_read_sim_field(walker_bytes, profile.walker_seated_slot_off, seated_slot)) {
         return "player_position_unavailable";
     }
     if (seated_slot >= 0) return "on_foot_required";
 
     const auto base = g_layout.module_base;
-    const auto get_footprint = reinterpret_cast<FullTeleportFootprintFn>(base + kFullTeleportFootprintRva);
-    const auto is_clear = reinterpret_cast<FullTeleportClearanceFn>(base + kFullTeleportClearanceRva);
+    const auto get_footprint = reinterpret_cast<FullTeleportFootprintFn>(base + profile.teleport_footprint_rva);
+    const auto is_clear = reinterpret_cast<FullTeleportClearanceFn>(base + profile.teleport_clearance_rva);
     TeleportFootprintGuard guard;
     auto& footprint = guard.footprint;
     tl_player_teleport_attempted = true;
@@ -2810,14 +3193,14 @@ const char* world_hud_teleport_local_player(float x, float z, const char*& detai
     if (!is_clear(sim, &footprint, x, z, yaw, true, &native_reason)) {
         // Compare known strings by address, without reading an unrecognized pointer.
         const auto address = reinterpret_cast<uintptr_t>(native_reason);
-        if (address == base + 0x01BED714) detail = "map_edge";
-        else if (address == base + 0x01BED731) detail = "water";
-        else if (address == base + 0x01BED748) detail = "slope";
-        else if (address == base + 0x01BED76C) detail = "solid";
+        if (address == base + profile.reason_map_edge_rva) detail = "map_edge";
+        else if (address == base + profile.reason_water_rva) detail = "water";
+        else if (address == base + profile.reason_slope_rva) detail = "slope";
+        else if (address == base + profile.reason_solid_rva) detail = "solid";
         return "destination_blocked";
     }
 
-    const auto relocate = reinterpret_cast<FullTeleportMachineFn>(base + kFullTeleportMachineRva);
+    const auto relocate = reinterpret_cast<FullTeleportMachineFn>(base + profile.teleport_machine_rva);
     relocate(sim, slot, x, z, yaw, nullptr);
     {
         std::lock_guard<std::mutex> snapshot_guard(g_world_mutex);
@@ -3102,7 +3485,7 @@ const char* world_hud_change_balance(double value, bool absolute, double& out) {
     if (!absolute && value < 0 && next < 0) return "insufficient_funds";
     if (!std::isfinite(next) || next < 0 || next > kMaxCredits) return "balance_out_of_range";
     auto* bytes = const_cast<uint8_t*>(static_cast<const uint8_t*>(tl_live_sim_ptr));
-    if (!try_write_mem_field(bytes, kFullCreditsOffset, next)) return "balance_unavailable";
+    if (!try_write_mem_field(bytes, active_full_profile().credits_off, next)) return "balance_unavailable";
     out = g_balance = next;
     return nullptr;
 }
@@ -3136,19 +3519,25 @@ bool world_hud_vehicle_traction_available() {
     return g_vehicle_traction_active.load(std::memory_order_acquire);
 }
 
+bool world_hud_vehicle_top_speed_available() {
+    return g_vehicle_top_speed_active.load(std::memory_order_acquire);
+}
+
 void world_hud_begin_vehicle_physics(const void* sim) {
     if (!world_hud_vehicle_physics_available() && !world_hud_vehicle_traction_available()) return;
     auto& step = tl_vehicle_drive;
     step.machine = nullptr;
     step.sampled = {};
+    step.top_speed_sampled = {};
     step.requested = {};
 
+    const auto& profile = active_full_profile();
     const auto* bytes = static_cast<const uint8_t*>(sim);
     uint8_t network = 1, replay = 1, restricted = 1;
     int32_t mode = 0, slot = -1;
-    if (try_read_sim_field(bytes, 0x157E8, network) && network == 0 &&
-        try_read_sim_field(bytes, 0x157EA, replay) && replay == 0 &&
-        try_read_sim_field(bytes, 0x10490, restricted) && restricted == 0 &&
+    if (try_read_sim_field(bytes, profile.network_off, network) && network == 0 &&
+        try_read_sim_field(bytes, profile.replay_off, replay) && replay == 0 &&
+        try_read_sim_field(bytes, profile.restricted_off, restricted) && restricted == 0 &&
         try_read_sim_field(bytes, g_layout.player_mode_off, mode) && mode == 2 &&
         try_read_sim_field(bytes, g_layout.active_machine_idx_off, slot) && slot >= 0) {
         step.machine = full_machine_at(sim, static_cast<size_t>(slot));
@@ -3156,6 +3545,11 @@ void world_hud_begin_vehicle_physics(const void* sim) {
     std::lock_guard<std::mutex> guard(g_world_mutex);
     if (g_vehicle_drive_owner_machine != step.machine || g_vehicle_sim_ptr != sim) {
         clear_vehicle_drive_locked();
+    }
+    if (!step.machine || g_vehicle_sim_ptr != sim || g_vehicle_top_speed_sample.machine != step.machine) {
+        g_vehicle_top_speed_sample = {};
+    } else {
+        step.top_speed_sampled = g_vehicle_top_speed_sample;
     }
     // A seated machine may skip force calculation while idle. Keep its last
     // real traction readings until it runs the limiter again or the seat changes.
@@ -3170,11 +3564,43 @@ void world_hud_end_vehicle_physics() {
     if (!world_hud_vehicle_physics_available() && !world_hud_vehicle_traction_available()) return;
     std::lock_guard<std::mutex> guard(g_world_mutex);
     g_vehicle_drive_sample = tl_vehicle_drive.sampled;
+    if (tl_vehicle_drive.top_speed_sampled.machine == tl_vehicle_drive.machine) {
+        g_vehicle_top_speed_sample = tl_vehicle_drive.top_speed_sampled;
+    } else if (!tl_vehicle_drive.machine) {
+        g_vehicle_top_speed_sample = {};
+    }
     tl_vehicle_drive.machine = nullptr;
 }
 
 const char* world_hud_set_vehicle_physics(const std::wstring& owner, uint32_t id,
                                          VehiclePhysicsProperty property, float value) {
+    if (property == VehiclePhysicsProperty::TopSpeed) {
+        if (!world_hud_vehicle_top_speed_available()) return "unsupported_build";
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        const auto& ts = g_vehicle_top_speed_sample;
+        const auto found = g_vehicle_ptr_to_id.find(ts.machine);
+        if (!ts.machine || ts.stock_top_speed <= 0.0f ||
+            found == g_vehicle_ptr_to_id.end() || found->second != id) {
+            return "top_speed_unavailable";
+        }
+        if (g_vehicle_drive_owner_machine && g_vehicle_drive_owner != owner) return "physics_in_use";
+        const float min = 0.5f * ts.stock_top_speed;
+        const float max = 1.5f * ts.stock_top_speed;
+        if (!std::isfinite(value) || (value != 0.0f && (value < min || value > max))) {
+            return "physics_value_out_of_bounds";
+        }
+        g_vehicle_drive_settings.top_speed = value;
+        g_vehicle_top_speed_sample.effective_top_speed = value != 0.0f ? value : ts.stock_top_speed;
+        if (g_vehicle_drive_settings.engine_torque || g_vehicle_drive_settings.engine_max_rpm ||
+            g_vehicle_drive_settings.gear_ratio_scale || g_vehicle_drive_settings.rimpull ||
+            g_vehicle_drive_settings.engine_power || g_vehicle_drive_settings.top_speed) {
+            g_vehicle_drive_owner_machine = ts.machine;
+            g_vehicle_drive_owner = owner;
+        } else {
+            clear_vehicle_drive_locked();
+        }
+        return nullptr;
+    }
     const bool traction = property == VehiclePhysicsProperty::Rimpull ||
         property == VehiclePhysicsProperty::EnginePower;
     if (traction ? !world_hud_vehicle_traction_available() : !world_hud_vehicle_physics_available()) {
@@ -3218,6 +3644,8 @@ const char* world_hud_set_vehicle_physics(const std::wstring& owner, uint32_t id
             min = 0.75f * sample.stock.engine_power;
             max = 1.25f * sample.stock.engine_power;
             break;
+        case VehiclePhysicsProperty::TopSpeed:
+            break;
     }
     if (!setting || !std::isfinite(value) || (value != 0.0f && (value < min || value > max))) {
         return "physics_value_out_of_bounds";
@@ -3225,7 +3653,7 @@ const char* world_hud_set_vehicle_physics(const std::wstring& owner, uint32_t id
     *setting = value;
     if (g_vehicle_drive_settings.engine_torque || g_vehicle_drive_settings.engine_max_rpm ||
         g_vehicle_drive_settings.gear_ratio_scale || g_vehicle_drive_settings.rimpull ||
-        g_vehicle_drive_settings.engine_power) {
+        g_vehicle_drive_settings.engine_power || g_vehicle_drive_settings.top_speed) {
         g_vehicle_drive_owner_machine = sample.machine;
         g_vehicle_drive_owner = owner;
     } else {
@@ -3563,8 +3991,9 @@ bool world_hud_windows_available() {
 
 void world_hud_note_native_window(uintptr_t begin_return_rva, bool drawn) {
     if (tl_hud_window_depth > 0) ++tl_hud_window_depth;
-    for (size_t i = 0; i < kFullHudWindows.size(); ++i) {
-        const FullHudWindow& window = kFullHudWindows[i];
+    const auto& windows = active_full_profile().hud_windows;
+    for (size_t i = 0; i < windows.size(); ++i) {
+        const FullHudWindow& window = windows[i];
         if (window.begin_return != begin_return_rva) continue;
         if (window.slot == kHudDebugDump && tl_active_hud_slot != kHudDebugDump) return;
         if (drawn) g_native_windows_current.fetch_or(1u << i, std::memory_order_relaxed);
@@ -3580,8 +4009,9 @@ void world_hud_note_native_window(uintptr_t begin_return_rva, bool drawn) {
 std::vector<std::string> world_hud_list_drawn_windows() {
     std::vector<std::string> result;
     const uint32_t mask = g_native_windows_previous.load(std::memory_order_acquire);
-    for (size_t i = 0; i < kFullHudWindows.size(); ++i) {
-        if (mask & (1u << i)) result.emplace_back(kFullHudWindows[i].name);
+    const auto& windows = active_full_profile().hud_windows;
+    for (size_t i = 0; i < windows.size(); ++i) {
+        if (mask & (1u << i)) result.emplace_back(windows[i].name);
     }
     return result;
 }

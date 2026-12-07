@@ -24,23 +24,45 @@ constexpr size_t kBindingEntryStride = 0x78;
 constexpr size_t kDeviceBlockStride = 0x28;
 constexpr size_t kMaxSupportedActions = 256;
 constexpr float kActionPressThreshold = 0.5f;
-constexpr uintptr_t kFullActionPressedRva = 0x0000B310;
-constexpr uintptr_t kFullActionAxisRva = 0x000096E0;
-constexpr uintptr_t kFullActionPressedAxisCallRva = 0x0000B33E;
-constexpr uintptr_t kFullInputEvalRva = 0x00003AB0;
-constexpr uintptr_t kFullActionEventRva = 0x0000A3F0;
-constexpr std::array<uintptr_t, 2> kFullActionEventCalls{0x007A3227, 0x007A346B};
-constexpr uintptr_t kFullKeyboardContextRva = 0x00008D00;
-constexpr uintptr_t kFullGamepadContextRva = 0x000085E0;
-constexpr uintptr_t kFullGameplayInputCallRva = 0x007962BA;
-constexpr uintptr_t kFullGameplayStartRva = 0x00790490;
-constexpr uintptr_t kFullGameplayEndRva = 0x007A4FD9;
-constexpr uintptr_t kFullActionTableRva = 0x01AF72C0;
-constexpr size_t kFullActionCount = 102;
-constexpr size_t kFullActionDescStride = 0x48;
+struct FullInputProfile {
+    uintptr_t action_pressed_rva;
+    uintptr_t action_axis_rva;
+    uintptr_t action_pressed_axis_call_rva;
+    uintptr_t input_eval_rva;
+    uintptr_t action_event_rva;
+    std::array<uintptr_t, 2> action_event_calls;
+    uintptr_t keyboard_context_rva;
+    uintptr_t gamepad_context_rva;
+    uintptr_t gameplay_input_call_rva;
+    uintptr_t gameplay_start_rva;
+    uintptr_t gameplay_end_rva;
+    std::array<uintptr_t, 6> aggregate_returns;
+    uintptr_t action_table_rva;
+    size_t action_count;
+    size_t action_desc_stride;
+};
+
+constexpr FullInputProfile kFullInput27140130{
+    0x0000B310, 0x000096E0, 0x0000B33E, 0x00003AB0, 0x0000A3F0, {0x007A3227, 0x007A346B},
+    0x00008D00, 0x000085E0, 0x007962BA, 0x00790490, 0x007A4FD9,
+    {0x0000B2C5, 0x0000B2E1, 0x0000B2FD, 0x0000B343, 0x0000B35F, 0x0000B37B},
+    0x01AF72C0, 102, 0x48,
+};
+constexpr FullInputProfile kFullInput27184849{
+    0x0000B2D0, 0x000096A0, 0x0000B2FE, 0x000038B0, 0x0000A3B0, {0x007D1D84, 0x007D3AE0},
+    0x00008CC0, 0x000085A0, 0x007C7382, 0x007C18B0, 0x007D5854,
+    {0x0000B285, 0x0000B2A1, 0x0000B2BD, 0x0000B303, 0x0000B31F, 0x0000B33B},
+    0x01B70520, 105, 0x60,
+};
 constexpr size_t kFullBindingStride = 0x120;
 constexpr size_t kFullDeviceStride = 0x60;
 constexpr size_t kFullSlotStride = 0x18;
+
+const FullInputProfile* active_full_input_profile() {
+    if (is_full_game_27140130(g_game_executable_hash)) return &kFullInput27140130;
+    if (is_full_game_27184849(g_game_executable_hash)) return &kFullInput27184849;
+    return nullptr;
+}
 
 struct ActionMeta {
     uint8_t kind = 0;   // 0 = trigger, 1 = hold, 2 = bipolar axis
@@ -59,7 +81,8 @@ std::atomic<unsigned long long> g_gameplay_tick_counter{0};
 InputActiveCheckFn g_original_input_active = nullptr;
 FullActionAxisFn g_original_full_action_axis = nullptr;
 FullActionEventFn g_original_full_action_event = nullptr;
-thread_local std::array<uint8_t, kFullActionCount> tl_full_action_events{};
+const FullInputProfile* g_full_input_profile = nullptr;
+thread_local std::array<uint8_t, kMaxSupportedActions> tl_full_action_events{};
 FullInputEvalFn g_full_eval = nullptr;
 FullKeyboardContextFn g_full_keyboard_context = nullptr;
 FullGamepadContextFn g_full_gamepad_context = nullptr;
@@ -222,20 +245,22 @@ bool read_module_ascii_cstr(const uint8_t* base, size_t image_size, const char* 
 
 void* __fastcall full_action_event_detour(void* out, const void* bindings, const void* event, uint8_t scope) {
     auto* result = g_original_full_action_event(out, bindings, event, scope);
+    const auto* profile = g_full_input_profile;
     const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - g_full_input_base;
-    if (!result || result != out || g_panel_open || !is_game_foreground_window() ||
-        std::none_of(kFullActionEventCalls.begin(), kFullActionEventCalls.end(),
+    if (!profile || !result || result != out || g_panel_open || !is_game_foreground_window() ||
+        std::none_of(profile->action_event_calls.begin(), profile->action_event_calls.end(),
                      [caller](uintptr_t call) { return caller == call + 5; })) {
         return result;
     }
     const auto* vec = static_cast<const int32_t* const*>(out);
     const auto begin = reinterpret_cast<uintptr_t>(vec[0]);
     const auto end = reinterpret_cast<uintptr_t>(vec[1]);
-    if (!begin || end < begin || end - begin > kFullActionCount * sizeof(int32_t) ||
+    if (!begin || end < begin || end - begin > profile->action_count * sizeof(int32_t) ||
         (end - begin) % sizeof(int32_t)) return result;
     for (size_t i = 0; i < (end - begin) / sizeof(int32_t); ++i) {
         const auto action = static_cast<size_t>(vec[0][i]);
-        if (action < g_action_meta.size() && g_action_meta[action].dispatches_event &&
+        if (action < g_action_meta.size() && action < tl_full_action_events.size() &&
+            g_action_meta[action].dispatches_event &&
             !g_action_meta[action].disabled && g_action_meta[action].kind == 0) {
             tl_full_action_events[action] = 1u;
         }
@@ -246,11 +271,13 @@ void* __fastcall full_action_event_detour(void* out, const void* bindings, const
 float __fastcall full_action_axis_detour(const void* bindings, uint8_t action_group, uint8_t device_index,
                                          uint8_t scope, const void* snap) {
     const float game_result = g_original_full_action_axis(bindings, action_group, device_index, scope, snap);
+    const auto* profile = g_full_input_profile;
+    if (!profile) return game_result;
     const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - g_full_input_base;
     // Both aggregate wrappers are called exclusively from this build's gameplay loop.
-    constexpr std::array<uintptr_t, 6> aggregate_returns{0xB2C5, 0xB2E1, 0xB2FD, 0xB343, 0xB35F, 0xB37B};
-    const bool gameplay_call = (caller >= kFullGameplayStartRva && caller < kFullGameplayEndRva) ||
-        std::find(aggregate_returns.begin(), aggregate_returns.end(), caller) != aggregate_returns.end();
+    const bool gameplay_call = (caller >= profile->gameplay_start_rva && caller < profile->gameplay_end_rva) ||
+        std::find(profile->aggregate_returns.begin(), profile->aggregate_returns.end(), caller) !=
+            profile->aggregate_returns.end();
     if (!gameplay_call || g_input_sampled_this_frame.exchange(true, std::memory_order_acq_rel)) return game_result;
 
     try {
@@ -263,7 +290,7 @@ float __fastcall full_action_axis_detour(const void* bindings, uint8_t action_gr
         const auto* vec = static_cast<const uint8_t* const*>(bindings);
         const auto begin = reinterpret_cast<uintptr_t>(vec[0]);
         const auto end = reinterpret_cast<uintptr_t>(vec[1]);
-        if (!begin || end < begin || end - begin != kFullActionCount * kFullBindingStride) {
+        if (!begin || end < begin || end - begin != profile->action_count * kFullBindingStride) {
             tl_full_action_events.fill(0);
             script_host_clear_input_state(true);
             return game_result;
@@ -314,24 +341,25 @@ float __fastcall full_action_axis_detour(const void* bindings, uint8_t action_gr
     return game_result;
 }
 
-bool install_full_input_hook(const uint8_t* base, size_t image_size) {
+bool install_full_input_hook(const uint8_t* base, size_t image_size, const FullInputProfile& profile) {
     uintptr_t wrapper_rva = 0;
     uintptr_t target_rva = 0;
-    if (image_size < kFullActionTableRva + kFullActionCount * kFullActionDescStride ||
-        base[kFullGameplayInputCallRva] != 0xE8 ||
-        base[kFullActionPressedAxisCallRva] != 0xE8 ||
-        !decode_rip_relative_rva(base, image_size, kFullGameplayInputCallRva, 1, 5, wrapper_rva) ||
-        !decode_rip_relative_rva(base, image_size, kFullActionPressedAxisCallRva, 1, 5, target_rva) ||
-        wrapper_rva != kFullActionPressedRva || target_rva != kFullActionAxisRva) {
+    if (profile.action_count == 0 || profile.action_count > kMaxSupportedActions ||
+        image_size < profile.action_table_rva + profile.action_count * profile.action_desc_stride ||
+        base[profile.gameplay_input_call_rva] != 0xE8 ||
+        base[profile.action_pressed_axis_call_rva] != 0xE8 ||
+        !decode_rip_relative_rva(base, image_size, profile.gameplay_input_call_rva, 1, 5, wrapper_rva) ||
+        !decode_rip_relative_rva(base, image_size, profile.action_pressed_axis_call_rva, 1, 5, target_rva) ||
+        wrapper_rva != profile.action_pressed_rva || target_rva != profile.action_axis_rva) {
         log_line("WARN", "input_api disabled: full-build gameplay input call mismatch");
         return false;
     }
     std::vector<ActionMeta> meta;
     std::vector<std::string> names;
-    meta.reserve(kFullActionCount);
-    names.reserve(kFullActionCount);
-    for (size_t i = 0; i < kFullActionCount; ++i) {
-        const uint8_t* desc = base + kFullActionTableRva + i * kFullActionDescStride;
+    meta.reserve(profile.action_count);
+    names.reserve(profile.action_count);
+    for (size_t i = 0; i < profile.action_count; ++i) {
+        const uint8_t* desc = base + profile.action_table_rva + i * profile.action_desc_stride;
         const auto* name_ptr = *reinterpret_cast<const char* const*>(desc);
         std::string name;
         if (desc[0x08] > 2 || !read_module_ascii_cstr(base, image_size, name_ptr, name)) {
@@ -341,14 +369,15 @@ bool install_full_input_hook(const uint8_t* base, size_t image_size) {
         meta.push_back({desc[0x08], desc[0x2C], desc[0x2D], desc[0x2A], desc[0x2F] != 0, desc[0x29] != 0});
         names.push_back(std::move(name));
     }
+    g_full_input_profile = &profile;
     g_action_meta = std::move(meta);
-    g_eval_down_buf.assign(kFullActionCount, 0);
-    g_eval_axis_buf.assign(kFullActionCount, 0.0f);
+    g_eval_down_buf.assign(profile.action_count, 0);
+    g_eval_axis_buf.assign(profile.action_count, 0.0f);
     script_host_register_input_actions(names);
     g_full_input_base = reinterpret_cast<uintptr_t>(base);
-    g_full_eval = reinterpret_cast<FullInputEvalFn>(g_full_input_base + kFullInputEvalRva);
-    g_full_keyboard_context = reinterpret_cast<FullKeyboardContextFn>(g_full_input_base + kFullKeyboardContextRva);
-    g_full_gamepad_context = reinterpret_cast<FullGamepadContextFn>(g_full_input_base + kFullGamepadContextRva);
+    g_full_eval = reinterpret_cast<FullInputEvalFn>(g_full_input_base + profile.input_eval_rva);
+    g_full_keyboard_context = reinterpret_cast<FullKeyboardContextFn>(g_full_input_base + profile.keyboard_context_rva);
+    g_full_gamepad_context = reinterpret_cast<FullGamepadContextFn>(g_full_input_base + profile.gamepad_context_rva);
     void* target = const_cast<uint8_t*>(base + target_rva);
     MH_STATUS status = MH_CreateHook(target, reinterpret_cast<void*>(&full_action_axis_detour),
                                       reinterpret_cast<void**>(&g_original_full_action_axis));
@@ -360,13 +389,13 @@ bool install_full_input_hook(const uint8_t* base, size_t image_size) {
         log_line("WARN", "input_api full-build hook failed (%d)", static_cast<int>(status));
         return false;
     }
-    const bool events_verified = std::all_of(kFullActionEventCalls.begin(), kFullActionEventCalls.end(),
+    const bool events_verified = std::all_of(profile.action_event_calls.begin(), profile.action_event_calls.end(),
         [&](uintptr_t call) {
             uintptr_t rva = 0;
             return base[call] == 0xE8 && decode_rip_relative_rva(base, image_size, call, 1, 5, rva) &&
-                rva == kFullActionEventRva;
+                rva == profile.action_event_rva;
         });
-    void* event_target = const_cast<uint8_t*>(base + kFullActionEventRva);
+    void* event_target = const_cast<uint8_t*>(base + profile.action_event_rva);
     bool events_active = false;
     if (events_verified && MH_CreateHook(event_target, reinterpret_cast<void*>(&full_action_event_detour),
             reinterpret_cast<void**>(&g_original_full_action_event)) == MH_OK) {
@@ -374,7 +403,7 @@ bool install_full_input_hook(const uint8_t* base, size_t image_size) {
         if (!events_active) MH_RemoveHook(event_target);
     }
     g_input_api_active.store(true, std::memory_order_release);
-    log_line("INFO", "input_api active (full Steam build, actions=%zu, action_events=%s)", kFullActionCount,
+    log_line("INFO", "input_api active (full Steam build, actions=%zu, action_events=%s)", profile.action_count,
              events_active ? "ACTIVE" : "INACTIVE");
     return true;
 }
@@ -389,9 +418,13 @@ bool install_tick_hook() {
     const auto* base = reinterpret_cast<const uint8_t*>(module);
 
     uintptr_t sim_step_rva = 0;
-    const bool full = g_game_executable_hash == kFullGame27140130Sha256;
-    const char* step_pattern = full ? kFullSimStepAobPattern : kSimStepAobPattern;
-    const char* callsite_pattern = full ? kFullSimStepCallsiteAobPattern : kSimStepCallsiteAobPattern;
+    const bool full_27140130 = is_full_game_27140130(g_game_executable_hash);
+    const bool full_27184849 = is_full_game_27184849(g_game_executable_hash);
+    const bool full = full_27140130 || full_27184849;
+    const char* step_pattern = full_27184849 ? kFullSimStep27184849AobPattern
+        : (full_27140130 ? kFullSimStepAobPattern : kSimStepAobPattern);
+    const char* callsite_pattern = full_27184849 ? kFullSimStepCallsite27184849AobPattern
+        : (full_27140130 ? kFullSimStepCallsiteAobPattern : kSimStepCallsiteAobPattern);
     const uintptr_t dt_offset = full ? 82 : 26;
     size_t step_matches = 0;
     if (!scan_module_text_unique(module, step_pattern, sim_step_rva, &step_matches)) {
@@ -459,8 +492,8 @@ bool install_input_hook() {
     const size_t image_size = module_pe_image_size(module);
     if (image_size == 0) return false;
     const auto* base = reinterpret_cast<const uint8_t*>(module);
-    if (g_game_executable_hash == kFullGame27140130Sha256) {
-        return install_full_input_hook(base, image_size);
+    if (const auto* profile = active_full_input_profile()) {
+        return install_full_input_hook(base, image_size, *profile);
     }
 
     uintptr_t eval_slot_rva = 0;
@@ -568,9 +601,14 @@ bool install_cursor_mode_hook() {
     const size_t image_size = module_pe_image_size(module);
     if (image_size == 0) return false;
     const auto* base = reinterpret_cast<const uint8_t*>(module);
-    const bool full = g_game_executable_hash == kFullGame27140130Sha256;
-    const auto* grab_pattern = full ? kFullMouseGrabGateAobPattern : kMouseGrabGateAobPattern;
-    const auto* focus_pattern = full ? kFullMouseFocusGateAobPattern : kMouseFocusGateAobPattern;
+    const bool full_27140130 = is_full_game_27140130(g_game_executable_hash);
+    const bool full_27184849 = is_full_game_27184849(g_game_executable_hash);
+    const bool full = full_27140130 || full_27184849;
+    const auto* grab_pattern = full_27184849 ? kFullMouseGrabGate27184849AobPattern
+        : (full_27140130 ? kFullMouseGrabGateAobPattern : kMouseGrabGateAobPattern);
+    const auto* focus_pattern = full_27184849 ? kFullMouseFocusGate27184849AobPattern
+        : (full_27140130 ? kFullMouseFocusGateAobPattern : kMouseFocusGateAobPattern);
+    const uintptr_t expected_full_flags_rva = full_27184849 ? 0x013D0FA0 : 0x0135DDA0;
 
     uintptr_t grab_gate_rva = 0;
     size_t grab_matches = 0;
@@ -594,7 +632,7 @@ bool install_cursor_mode_hook() {
     if (!grab_matches_flags ||
         !decode_rip_relative_rva(base, image_size, focus_gate_rva + 8, 1, 5, focus_flags_rva) ||
         !decode_rip_relative_rva(base, image_size, focus_gate_rva + (full ? 23 : 20), 1, 5, focus_jmp_rva) ||
-        focus_flags_rva != (full ? 0x0135DDA0 : grab_flags_rva) ||
+        focus_flags_rva != (full ? expected_full_flags_rva : grab_flags_rva) ||
         focus_jmp_rva != grab_gate_rva + (full ? 0 : 34)) {
         log_line("WARN", "cursor mode disabled: mouse gate cross-check failed");
         return false;

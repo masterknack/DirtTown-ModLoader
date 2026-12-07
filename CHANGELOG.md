@@ -4,10 +4,10 @@ Notable changes and fixes for each version are listed here. Changes under **Unre
 
 ## [Unreleased]
 
-- Added a one-step teleport undo in the Trainer. Added exact X/Z destinations, three persistent waypoint slots per site, and an optional gameplay undo shortcut.
-- Added saved Bandvagn body, roof, stripe and wheel colors through the model configuration on restart.
-- Added an optional compact speed and position HUD. Split the Vehicle panel into live tuning and model setup views, with a shortcut to Delivery and a readout for configured top speed.
-- Documented the supported paint-shop swatch registration scope and the pending compatibility review for Steam public build `27184849`.
+- Ported Dynamic Overlay, the native MODS panel, pre-launch PE scanning, and all verified gameplay/world/HUD/vehicle/paint hooks to Steam public build `27184849` (App ID `5275590`, SHA-256 `7de2c8575898322ab337147cba25dfff372b83295862123b93fe945a0c8ca140`, including the 105-entry action table) via fail-closed per-build profiles while preserving full support for build `27140130`.
+- Added live per-vehicle top-speed limit tuning (`vehicle_top_speed` capability, `dt.vehicle.set(id, "top_speed", value)` within 50–150% of `stock_top_speed`) on build `27184849` for supported wheel and traction drives, using a per-step instance-local shadow copy with automatic rollback on seat exit, map unload, or mod unload.
+- Expanded Dirt Town Trainer with live top-speed tuning (50–150% + restore), read-only session stats (elapsed simulation time, distance traveled, credit delta), one-step teleport undo, exact X/Z destinations, three persistent waypoint slots per site, an optional gameplay undo shortcut, saved Bandvagn body/roof/stripe/wheel colors on restart, an optional compact speed and position HUD, and separate live tuning and model setup views with a shortcut to Delivery.
+- Reconciled SDK capability declarations (`sdk/lua/dt.lua`), tuning matrix, and documentation for builds `27140130` and `27184849`.
 
 ## [0.8.11] - 2026-12-06
 

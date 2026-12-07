@@ -12,6 +12,9 @@ struct VehiclePaintBackend {
     std::uintptr_t model_emplace = 0;
     std::uintptr_t area_emplace = 0;
     bool profile_supported = false;
+    std::size_t active_palette_offset = 0x11220;
+    std::size_t palette_dirty_offset = 0x11250;
+    std::size_t profile_palette_offset = 0x11258;
 
     explicit operator bool() const { return model_emplace != 0 && area_emplace != 0; }
 };

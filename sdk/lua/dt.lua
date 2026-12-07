@@ -620,7 +620,8 @@ function dt_hud.clear(name) end
 ---@field speed_kmh number Scalar speed in km/h
 ---@field rpm? number Live engine revolutions per minute for the active vehicle
 ---@field rpm_max? number Effective sampled engine RPM limit for the active vehicle, including any live wheel-drive override
----@field top_speed? number Configured max speed in m/s (available on the active driven vehicle)
+---@field top_speed? number Effective max speed in m/s (available on the active driven vehicle, including any live top-speed override)
+---@field stock_top_speed? number Configured stock max speed in m/s when live top-speed tuning is supported on the active vehicle
 ---@field range? integer 1-based active gear/speed range index (available on the active driven vehicle)
 ---@field range_count? integer Total available speed ranges (available on the active driven vehicle)
 ---@field physics? DtVehiclePhysicsSnapshot Active local native wheel-drive tuning and telemetry
@@ -654,7 +655,7 @@ function dt_vehicle.count() end
 ---Request a local drive range or supported engine/transmission override for the active vehicle.
 ---Pass nil to restore the game's setting. Changes apply on the next matching native step.
 ---@param id integer
----@param property "range"|"engine_torque"|"engine_max_rpm"|"gear_ratio_scale"|"rimpull"|"engine_power"
+---@param property "range"|"engine_torque"|"engine_max_rpm"|"gear_ratio_scale"|"rimpull"|"engine_power"|"top_speed"
 ---@param value? number Range is a 1-based integer.
 ---@return boolean accepted
 ---@return string? reason
@@ -848,7 +849,7 @@ function dt_paint.set_model_part(model, part, r, g, b, save_in_profile) end
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"economy_api"|"paint_shop_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_top_speed"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"economy_api"|"paint_shop_api"|string
 ---@return boolean
 function dt.has(capability) end
 

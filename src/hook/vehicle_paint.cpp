@@ -11,18 +11,29 @@
 namespace dt_hook {
 namespace {
 
-// Native palette merge callsites on Steam public build 27140130.
-constexpr std::uintptr_t kModelEmplaceCallRva = 0x00CD03CC;
-constexpr std::uintptr_t kModelEmplaceRva = 0x00C46430;
-constexpr std::uintptr_t kAreaEmplaceCallRva = 0x00CD03FD;
-constexpr std::uintptr_t kAreaEmplaceRva = 0x00C45F90;
-constexpr std::uintptr_t kProfileModelEmplaceCallRva = 0x00CCFB72;
-constexpr std::uintptr_t kProfileWriteCallRva = 0x0079E63E;
-constexpr std::uintptr_t kProfileWriteRva = 0x009D3290;
+struct VehiclePaintProfile {
+    std::uintptr_t model_emplace_call_rva;
+    std::uintptr_t model_emplace_rva;
+    std::uintptr_t area_emplace_call_rva;
+    std::uintptr_t area_emplace_rva;
+    std::uintptr_t profile_model_emplace_call_rva;
+    std::uintptr_t profile_write_call_rva;
+    std::uintptr_t profile_write_rva;
+    std::size_t active_palette_offset;
+    std::size_t palette_dirty_offset;
+    std::size_t profile_palette_offset;
+};
 
-constexpr std::size_t kActivePaletteOffset = 0x11220;
-constexpr std::size_t kPaletteDirtyOffset = 0x11250;
-constexpr std::size_t kProfilePaletteOffset = 0x11258;
+// Native palette merge callsites on verified Steam public builds.
+constexpr VehiclePaintProfile kVehiclePaint27140130{
+    0x00CD03CC, 0x00C46430, 0x00CD03FD, 0x00C45F90, 0x00CCFB72, 0x0079E63E, 0x009D3290,
+    0x11220, 0x11250, 0x11258,
+};
+constexpr VehiclePaintProfile kVehiclePaint27184849{
+    0x00D1D49C, 0x00C8E770, 0x00D1D4CD, 0x00C8E2D0, 0x00D1CBE2, 0x007CC897, 0x00A0E060,
+    0x113E0, 0x11410, 0x11418,
+};
+
 constexpr std::size_t kModelAreaTreeOffset = 0x40;
 constexpr std::size_t kAreaRgbOffset = 0x40;
 constexpr std::size_t kRgbBytes = 3 * sizeof(float);
@@ -127,7 +138,10 @@ const char* paint_input_error(const VehiclePaintArea* paint, const std::array<fl
 } // namespace
 
 VehiclePaintBackend resolve_vehicle_paint_backend(HMODULE module, std::string_view executable_hash) {
-    if (!module || executable_hash != kFullGame27140130Sha256) return {};
+    const VehiclePaintProfile* profile = nullptr;
+    if (is_full_game_27140130(executable_hash)) profile = &kVehiclePaint27140130;
+    else if (is_full_game_27184849(executable_hash)) profile = &kVehiclePaint27184849;
+    if (!module || !profile) return {};
 
     const auto* base = reinterpret_cast<const std::uint8_t*>(module);
     const std::size_t image_size = module_pe_image_size(module);
@@ -146,15 +160,22 @@ VehiclePaintBackend resolve_vehicle_paint_backend(HMODULE module, std::string_vi
         return in_text(call, 5) && in_text(expected, 1) && base[call] == 0xE8 &&
                decode_rip_relative_rva(base, image_size, call, 1, 5, target) && target == expected;
     };
-    if (!matches_call(kModelEmplaceCallRva, kModelEmplaceRva) ||
-        !matches_call(kAreaEmplaceCallRva, kAreaEmplaceRva)) {
+    if (!matches_call(profile->model_emplace_call_rva, profile->model_emplace_rva) ||
+        !matches_call(profile->area_emplace_call_rva, profile->area_emplace_rva)) {
         return {};
     }
 
     const auto module_address = reinterpret_cast<std::uintptr_t>(base);
-    const bool profile_supported = matches_call(kProfileModelEmplaceCallRva, kModelEmplaceRva) &&
-                                   matches_call(kProfileWriteCallRva, kProfileWriteRva);
-    return {module_address + kModelEmplaceRva, module_address + kAreaEmplaceRva, profile_supported};
+    const bool profile_supported = matches_call(profile->profile_model_emplace_call_rva, profile->model_emplace_rva) &&
+                                   matches_call(profile->profile_write_call_rva, profile->profile_write_rva);
+    return {
+        module_address + profile->model_emplace_rva,
+        module_address + profile->area_emplace_rva,
+        profile_supported,
+        profile->active_palette_offset,
+        profile->palette_dirty_offset,
+        profile->profile_palette_offset,
+    };
 }
 
 const char* vehicle_paint_input_error(std::string_view model, std::string_view area,
@@ -172,9 +193,9 @@ const char* apply_vehicle_model_paint(const VehiclePaintBackend& backend, void* 
     if (!sim) return "local_gameplay_required";
 
     auto* const sim_bytes = static_cast<std::byte*>(sim);
-    auto* const models = sim_bytes + kActivePaletteOffset;
-    auto* const dirty = sim_bytes + kPaletteDirtyOffset;
-    auto* const profile_models = save_in_profile ? sim_bytes + kProfilePaletteOffset : nullptr;
+    auto* const models = sim_bytes + backend.active_palette_offset;
+    auto* const dirty = sim_bytes + backend.palette_dirty_offset;
+    auto* const profile_models = save_in_profile ? sim_bytes + backend.profile_palette_offset : nullptr;
     if (!valid_tree(models) || !writable(dirty, 1)) return "palette_unavailable";
     if (profile_models && !valid_tree(profile_models)) return "profile_paint_unavailable";
 

@@ -169,6 +169,8 @@ struct VehicleSnapshot {
     float rpm_max = 0.0f;
     bool has_drive_info = false;
     float top_speed = 0.0f;
+    bool has_top_speed = false;
+    float stock_top_speed = 0.0f;
     int32_t range = 0;
     int32_t range_count = 0;
     bool has_physics = false;

@@ -2,7 +2,7 @@
 
 These Lua APIs are available in Dynamic Overlay where their respective runtime capabilities resolve. Check each capability before using the associated API. Optional vehicle, lifecycle, traction, placement and game-feature hooks can be available independently.
 
-On full Steam build `27140130`, the active seat provides the number of drive ranges and configured maximum speed when the game supplies them. `range` reflects the effective local selection when a sample is available. The full build exposes `hide_native_hud`, `weather_cycle`, and `weather_precipitation`. Query `dt.game.feature(id)` for a specific feature before enabling its controls.
+On full Steam builds `27140130` and `27184849`, the active seat provides the number of drive ranges and configured maximum speed when the game supplies them. `range` reflects the effective local selection when a sample is available. Both full builds expose `hide_native_hud`, `weather_cycle`, and `weather_precipitation`. Query `dt.game.feature(id)` for a specific feature before enabling its controls.
 
 ## Vehicle Inspection (`dt.vehicle.*`)
 
@@ -29,8 +29,8 @@ Each `DtVehicleSnapshot` contains:
 - `id` (`integer`), `slot` (`integer`), `name` (`string`), `active` (`boolean`)
 - `pos` (`{ x, y, z }` meters), `dir` (`{ x, y, z }` unit forward), `yaw` (`number`, radians)
 - `vel` (`{ x, y, z }` m/s), `speed` (`number`, m/s), `speed_kmh` (`number`, km/h)
-- On the active driven vehicle (when available): `top_speed` (`number`, m/s), `range` (`integer`, 1-based), `range_count` (`integer`).
-- Steam build `27140130` can report `rpm` (live engine revolutions per minute) and `rpm_max` (effective engine RPM limit) for the active vehicle. A stopped engine can report `0`. An unavailable value is `nil`.
+- On the active driven vehicle (when available): `top_speed` (`number`, effective m/s), `stock_top_speed` (`number`, configured m/s when `vehicle_top_speed` is active), `range` (`integer`, 1-based), `range_count` (`integer`).
+- Full Steam builds (`27140130` and `27184849`) can report `rpm` (live engine revolutions per minute) and `rpm_max` (effective engine RPM limit) for the active vehicle. A stopped engine can report `0`. An unavailable value is `nil`.
 
 ### Local drive range tuning
 
@@ -63,6 +63,10 @@ Changes apply on the next supported local simulation step. The wheel-drive solve
 On Steam build `27140130`, check `dt.has("vehicle_traction")` and the active vehicle's optional `traction` table. It reports `stock_rimpull` and `rimpull` in newtons, `stock_engine_power` and `engine_power` in watts, and the optional `drive_force` in newtons. The traction table appears once the first matching drive step is sampled. At idle it retains the last applied settings until the next force calculation.
 
 `dt.vehicle.set(id, "rimpull", value)` sets the force limit. `dt.vehicle.set(id, "engine_power", value)` sets the power used by the engine's force limiter. Both accept 75–125% of the vehicle's configured value, or `nil` to restore it. The override applies during matching native simulation steps and expires under the same seat, map and mod lifecycle rules as the wheel-drive controls. A different drive type can return `traction_unavailable`. Actual acceleration depends on load, available grip and force limits.
+
+### Local top-speed limit (`vehicle_top_speed`)
+
+On full Steam build `27184849`, check `dt.has("vehicle_top_speed")` and verify that `dt.vehicle.active().stock_top_speed` is present. `dt.vehicle.set(id, "top_speed", value)` scales the active vehicle's per-step drive speed limit within 50–150% of `stock_top_speed` (in m/s), or pass `nil` to restore the configured speed. The override uses an instance-local copy during matching wheel-drive and traction simulation steps without modifying shared model definitions or save files, and clears automatically on seat exit, map unload, or mod unload. Unverified builds (including `27140130`) fail closed and return `false, "unsupported_build"`.
 
 ### Model-wide vehicle setup
 

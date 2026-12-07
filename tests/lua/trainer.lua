@@ -3,14 +3,56 @@ local map = {id = "alpha", name = "Alpha", loaded = true,
     bounds = {min_x = 0, min_z = 0, max_x = 100, max_z = 100}}
 local player = {name = "walker", mode = "on_foot", pos = {x = 10, y = 2, z = 20},
     vel = {x = 0, y = 0, z = 0}, yaw = 0, speed_kmh = 4}
-local handlers, panels, calls, saved = {}, {}, {}, {}
+local active_vehicle = nil
+local sim_time, balance = 100, 500.0
+local handlers, panels, calls, saved, vehicle_sets, resource_hooks = {}, {}, {}, {}, {}, {}
 local tick, hotkey, captured, blocked, local_session = nil, nil, false, false, true
 local caps = {in_game_ui = true, map_api = true, player_api = true, player_teleport = true,
-    tick_events = true, storage = true, game_session = true, input_api = true}
+    tick_events = true, storage = true, game_session = true, input_api = true,
+    economy_api = true, vehicle_api = true, vehicle_top_speed = true,
+    vehicle_model_paint = true, toml_doc = true, resource_patch = true, toml_patch = true}
+
+saved.bandvagn_paint_body = {0.2, 0.4, 0.6}
+saved.bandvagn_paint_wheels = {0.1, 0.2, 0.3}
+
+local function parse_toml_key(text, dotted)
+    local want_sec, want_key = dotted:match("^([^%.]+)%.(.+)$")
+    local sec
+    for line in text:gmatch("[^\r\n]+") do
+        local s = line:match("^%s*%[([%w_]+)%]")
+        if s then
+            sec = s
+        elseif sec == want_sec then
+            local val = line:match("^%s*" .. want_key .. "%s*=%s*(.-)%s*$")
+            if val then
+                local a, b, c = val:match("^%[%s*([%d%.eE+%-]+)%s*,%s*([%d%.eE+%-]+)%s*,%s*([%d%.eE+%-]+)%s*%]$")
+                if a then return {tonumber(a), tonumber(b), tonumber(c)} end
+                return val
+            end
+        end
+    end
+end
+
+local function set_toml_rgb(text, dotted, color)
+    local want_sec, want_key = dotted:match("^([^%.]+)%.(.+)$")
+    local sec
+    local rgb = string.format("[%.6f, %.6f, %.6f]", color[1], color[2], color[3])
+    return (text:gsub("[^\r\n]+", function(line)
+        local s = line:match("^%s*%[([%w_]+)%]")
+        if s then sec = s; return line end
+        if sec == want_sec then
+            local prefix = line:match("^(%s*" .. want_key .. "%s*=%s*)")
+            if prefix then return prefix .. rgb end
+        end
+        return line
+    end))
+end
 
 local function noop() end
 dt = {
-    has = function(name) return caps[name] end, warn = noop,
+    has = function(name) return caps[name] end, warn = noop, log = noop,
+    time = {sim = function() return sim_time end, now = function() return sim_time end},
+    economy = {balance = function() return balance end},
     game = {session = function() return {mode = local_session and "local" or "multiplayer",
         local_mutations = local_session} end},
     map = {current = function() return map end, clear_markers = noop},
@@ -20,6 +62,17 @@ dt = {
         player.pos.x, player.pos.z = destination.x, destination.z
         return true
     end},
+    vehicle = {
+        active = function() return active_vehicle end,
+        list = function() return active_vehicle and {active_vehicle} or {} end,
+        set = function(id, prop, value)
+            vehicle_sets[#vehicle_sets + 1] = {id = id, prop = prop, value = value}
+            return true
+        end,
+    },
+    paint = {model_parts = function() return {} end},
+    toml = {get = parse_toml_key, set = set_toml_rgb},
+    on_resource = function(path, cb) resource_hooks[path] = cb end,
     input = {is_captured = function() return captured end, off_hotkey = function() hotkey = nil end,
         on_hotkey = function(combo, callback)
             assert(combo == "Ctrl+Shift+U")
@@ -34,20 +87,34 @@ dt = {
 }
 dofile("sdk/examples/lua_trainer/scripts/init.lua")
 
-local function frame(button, x, z, checkbox)
+local last_texts, last_sliders = {}, {}
+local function frame(button, x, z, checkbox, slider_overrides)
+    last_texts, last_sliders = {}, {}
     panels.trainer.draw({
         button = function(label) return label == button end,
         slider = function(label, value)
-            if label == "Teleport X (m)" then return x or value end
-            if label == "Teleport Z (m)" then return z or value end
-            return value
+            last_sliders[label] = value
+            if slider_overrides and slider_overrides[label] ~= nil then
+                return slider_overrides[label], true
+            end
+            if label == "Teleport X (m)" then return x or value, false end
+            if label == "Teleport Z (m)" then return z or value, false end
+            return value, false
         end,
-        text = noop, separator = noop, same_line = noop,
+        text = function(msg) last_texts[#last_texts + 1] = msg end,
+        separator = noop, same_line = noop,
         checkbox = function(_, value)
             if checkbox ~= nil then return checkbox, true end
             return value, false
         end,
     })
+end
+
+local function has_text(needle)
+    for _, t in ipairs(last_texts) do
+        if t:find(needle, 1, true) then return true end
+    end
+    return false
 end
 
 frame("Teleport options")
@@ -75,6 +142,14 @@ local_session = true; hotkey(); tick()
 assert(#calls == 3 and player.pos.x == 10 and player.pos.z == 20)
 hotkey(); tick(); assert(#calls == 3)
 
+-- Read-only session stats: walking adds distance, teleport jump does not, credit delta tracks balance.
+sim_time = 165
+player.pos.x = 13; player.pos.z = 24 -- 5 m walk
+balance = 625.5
+tick()
+frame(nil)
+assert(has_text("Stats: 01:05  |  5 m  |  Credits +125.50"))
+
 frame("Teleport to coordinates", 60, 70)
 map.id = "beta"; tick(); assert(#calls == 3)
 frame("Teleport to waypoint slot"); tick(); assert(#calls == 3)
@@ -84,6 +159,43 @@ frame("Teleport to coordinates", 60, 70)
 handlers.map_unloading(); tick(); assert(#calls == 4)
 frame("Undo last teleport"); tick(); assert(#calls == 4)
 assert(saved.teleport_waypoint_alpha_1.x == 10)
+-- After map_unloading, stats reset cleanly on the fresh tick.
+frame(nil)
+assert(has_text("Stats: 00:00  |  0 m  |  Credits +0.00"))
+
+-- Live vehicle top-speed tuning (wheel & traction vehicles on verified builds).
+active_vehicle = {id = 7, name = "bandvagn", speed_kmh = 40.0, top_speed = 20.0, stock_top_speed = 20.0}
+frame("Vehicle")
+frame(nil, nil, nil, nil, {["Live top speed (%)"] = 125})
+assert(has_text("Top speed: 72.0 km/h (stock 72.0 km/h)"))
+assert(#vehicle_sets == 1 and vehicle_sets[1].id == 7 and vehicle_sets[1].prop == "top_speed"
+    and vehicle_sets[1].value == 25.0)
+frame("Restore top speed")
+assert(#vehicle_sets == 2 and vehicle_sets[2].prop == "top_speed" and vehicle_sets[2].value == nil)
+-- Fail-closed fallback to read-only when capability is absent.
+caps.vehicle_top_speed = false
+frame(nil)
+assert(last_sliders["Live top speed (%)"] == nil and has_text("Configured speed: 72.0 km/h (read-only)"))
+caps.vehicle_top_speed = true
+
+-- Bandvagn TOML paint patcher against 27184849 bandvagn.toml syntax (including inline wheel tint table).
+local bv_hook = assert(resource_hooks["machines/bandvagn.toml"])
+local bv_toml = [[
+[paint]
+body = [0.896243869, 0.373426734, 0.168018288]
+roof = [0.891143312, 0.901306452, 0.854305825]
+stripe = [0.968576617, 0.959346601, 0.843389171]
+wheels = [0.381091854, 0.423582879, 0.395881258]
+
+[paint_tints]
+body = [0.896243869, 0.373426734, 0.168018288]
+roof = [0.891143312, 0.901306452, 0.854305825]
+stripe = [0.968576617, 0.959346601, 0.843389171]
+wheels = { tint = [0.381091854, 0.423582879, 0.395881258], under = "bv_w_" }
+]]
+local patched_bv = assert(bv_hook({text = bv_toml}))
+assert(patched_bv:find("body = [0.200000, 0.400000, 0.600000]", 1, true))
+assert(patched_bv:find('wheels = { tint = [0.100000, 0.200000, 0.300000], under = "bv_w_" }', 1, true))
 
 frame("HUD")
 assert(panels.trainer_compact_hud.open == false)
@@ -91,4 +203,4 @@ frame(nil, nil, nil, true)
 assert(panels.trainer_compact_hud.open and saved.compact_hud_enabled)
 frame(nil, nil, nil, false)
 assert(not panels.trainer_compact_hud.open)
-print("Trainer Lua: undo, map change, capture, waypoints, and compact HUD passed")
+print("Trainer Lua: undo, map change, capture, waypoints, stats, live top_speed, Bandvagn paint, and compact HUD passed")

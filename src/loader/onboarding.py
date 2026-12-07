@@ -4,6 +4,11 @@ import os
 from .config import VERSION, read_config
 
 RELEASE_HIGHLIGHTS = {
+    '0.8.12': [
+        'Full Steam build 27184849 support: Dynamic Overlay, native MODS, and gameplay/vehicle/paint/HUD hooks now support both builds 27140130 and 27184849.',
+        'Live vehicle top-speed tuning: mods and Dirt Town Trainer can adjust top speed (50-150%) on supported wheel and traction vehicles without modifying saves.',
+        'Dirt Town Trainer adds live top-speed control, session stats, teleport undo, site waypoints, a compact HUD, and Bandvagn colors on restart.',
+    ],
     '0.8.11': [
         'The SDK Examples include Dirt Town Trainer, with local player, credit, weather, vehicle and HUD controls.',
         'The Trainer provides supported vehicle delivery, tuning and paint controls. Availability depends on the game build and session.',
