@@ -791,6 +791,10 @@ int lua_dt_has(lua_State* L) {
             g_vehicle_api_active.load(std::memory_order_acquire);
     } else if (!supported && std::strcmp(cap, "player_teleport") == 0) {
         supported = world_hud_player_teleport_available();
+    } else if (!supported && std::strcmp(cap, "vehicle_teleport") == 0) {
+        supported = world_hud_vehicle_teleport_available();
+    } else if (!supported && std::strcmp(cap, "player_fly") == 0) {
+        supported = world_hud_player_fly_available();
     } else if (!supported && std::strcmp(cap, "vehicle_model_paint") == 0) {
         supported = world_hud_vehicle_model_paint_available();
     } else if (!supported && std::strcmp(cap, "vehicle_model_paint_profile") == 0) {
@@ -1925,6 +1929,24 @@ int lua_ui_same_line(lua_State* L) {
     return 0;
 }
 
+int lua_ui_is_hovered(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const bool hovered = bridge->is_hovered ? bridge->is_hovered(bridge->user) : false;
+    lua_pushboolean(L, hovered ? 1 : 0);
+    return 1;
+}
+
+int lua_ui_tooltip(lua_State* L) {
+    const UiDrawBridge* bridge = require_active_ui_bridge(L);
+    const char* text = luaL_checkstring(L, 1);
+    const bool hovered = bridge->is_hovered ? bridge->is_hovered(bridge->user) : false;
+    if (hovered && bridge->tooltip && text && *text) {
+        bridge->tooltip(bridge->user, text);
+    }
+    lua_pushboolean(L, hovered ? 1 : 0);
+    return 1;
+}
+
 int lua_ui_spacer(lua_State* L) {
     const UiDrawBridge* bridge = require_active_ui_bridge(L);
     const float height = lua_isnumber(L, 1) ? std::clamp(static_cast<float>(lua_tonumber(L, 1)), 0.0f, 128.0f) : 6.0f;
@@ -1958,6 +1980,8 @@ void push_scoped_ui_table(lua_State* L) {
     lua_pushcfunction(L, &lua_ui_separator);     lua_setfield(L, -2, "separator");
     lua_pushcfunction(L, &lua_ui_same_line);     lua_setfield(L, -2, "same_line");
     lua_pushcfunction(L, &lua_ui_spacer);        lua_setfield(L, -2, "spacer");
+    lua_pushcfunction(L, &lua_ui_is_hovered);    lua_setfield(L, -2, "is_hovered");
+    lua_pushcfunction(L, &lua_ui_tooltip);       lua_setfield(L, -2, "tooltip");
 }
 
 bool parse_panel_hotkey(const std::string& raw, PanelHotkey& out, std::string& err_out);
@@ -3729,21 +3753,40 @@ int lua_dt_player_current(lua_State* L) {
     return 1;
 }
 
-int lua_dt_player_teleport(lua_State* L) {
-    float x = 0.0f, z = 0.0f;
-    bool has_x = false, has_z = false;
+int lua_dt_vehicle_teleport(lua_State* L) {
+    const lua_Integer raw_id = lua_type(L, 1) == LUA_TNUMBER ? lua_tointeger(L, 1) : 0;
+    float x = 0.0f, z = 0.0f, yaw = 0.0f;
+    bool has_x = false, has_z = false, has_yaw = false;
+    bool valid_args = raw_id > 0;
+    if (valid_args && lua_istable(L, 2)) {
+        valid_args = read_optional_num_field(L, 2, "x", has_x, x) && has_x && std::isfinite(x) &&
+            read_optional_num_field(L, 2, "z", has_z, z) && has_z && std::isfinite(z) &&
+            read_optional_num_field(L, 2, "yaw", has_yaw, yaw) && (!has_yaw || std::isfinite(yaw));
+    } else if (valid_args && lua_isnumber(L, 2) && lua_isnumber(L, 3)) {
+        x = static_cast<float>(lua_tonumber(L, 2));
+        z = static_cast<float>(lua_tonumber(L, 3));
+        valid_args = std::isfinite(x) && std::isfinite(z);
+        if (valid_args && lua_isnumber(L, 4)) {
+            has_yaw = true;
+            yaw = static_cast<float>(lua_tonumber(L, 4));
+            valid_args = std::isfinite(yaw);
+        }
+    } else {
+        valid_args = false;
+    }
+
     const char* reason = nullptr;
     const char* detail = nullptr;
-    if (!lua_istable(L, 1) ||
-        !read_optional_num_field(L, 1, "x", has_x, x) || !has_x || !std::isfinite(x) ||
-        !read_optional_num_field(L, 1, "z", has_z, z) || !has_z || !std::isfinite(z)) {
+    if (raw_id <= 0) {
+        reason = "vehicle_not_found";
+    } else if (!valid_args) {
         reason = "invalid_position";
-    } else if (!world_hud_player_teleport_available()) {
+    } else if (!world_hud_vehicle_teleport_available()) {
         reason = "unsupported_build";
     } else if (!tl_in_tick_dispatch || g_host.game_state != GameState::Gameplay) {
         reason = "tick_required";
     } else {
-        reason = world_hud_teleport_local_player(x, z, detail);
+        reason = world_hud_teleport_vehicle(static_cast<uint32_t>(raw_id), x, z, has_yaw, yaw, detail);
     }
 
     lua_pushboolean(L, reason == nullptr);
@@ -3756,6 +3799,110 @@ int lua_dt_player_teleport(lua_State* L) {
     return 2;
 }
 
+int lua_dt_player_teleport(lua_State* L) {
+    float x = 0.0f, z = 0.0f, yaw = 0.0f;
+    bool has_x = false, has_z = false, has_yaw = false;
+    bool with_vehicle = true;
+    bool valid_args = false;
+    if (lua_istable(L, 1)) {
+        valid_args = read_optional_num_field(L, 1, "x", has_x, x) && has_x && std::isfinite(x) &&
+            read_optional_num_field(L, 1, "z", has_z, z) && has_z && std::isfinite(z) &&
+            read_optional_num_field(L, 1, "yaw", has_yaw, yaw) && (!has_yaw || std::isfinite(yaw));
+        lua_getfield(L, 1, "with_vehicle");
+        if (lua_isboolean(L, -1)) with_vehicle = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+    } else if (lua_isnumber(L, 1) && lua_isnumber(L, 2)) {
+        x = static_cast<float>(lua_tonumber(L, 1));
+        z = static_cast<float>(lua_tonumber(L, 2));
+        valid_args = std::isfinite(x) && std::isfinite(z);
+        if (valid_args && lua_istable(L, 3)) {
+            valid_args = read_optional_num_field(L, 3, "yaw", has_yaw, yaw) && (!has_yaw || std::isfinite(yaw));
+            lua_getfield(L, 3, "with_vehicle");
+            if (lua_isboolean(L, -1)) with_vehicle = lua_toboolean(L, -1) != 0;
+            lua_pop(L, 1);
+        } else if (valid_args && lua_isnumber(L, 3)) {
+            has_yaw = true;
+            yaw = static_cast<float>(lua_tonumber(L, 3));
+            valid_args = std::isfinite(yaw);
+        }
+    }
+
+    const char* reason = nullptr;
+    const char* detail = nullptr;
+    if (!valid_args) {
+        reason = "invalid_position";
+    } else if (!world_hud_player_teleport_available()) {
+        reason = "unsupported_build";
+    } else if (!tl_in_tick_dispatch || g_host.game_state != GameState::Gameplay) {
+        reason = "tick_required";
+    } else {
+        reason = world_hud_teleport_local_player(x, z, has_yaw, yaw, with_vehicle, detail);
+    }
+
+    lua_pushboolean(L, reason == nullptr);
+    if (!reason) return 1;
+    lua_pushstring(L, reason);
+    if (detail) {
+        lua_pushstring(L, detail);
+        return 3;
+    }
+    return 2;
+}
+
+int lua_dt_player_fly(lua_State* L) {
+    PlayerFlySnapshot snap{};
+    if (g_host.game_state == GameState::Menu || g_host.game_state == GameState::Loading ||
+        !world_hud_get_player_fly(snap)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_newtable(L);
+    lua_pushboolean(L, snap.active ? 1 : 0);
+    lua_setfield(L, -2, "active");
+    lua_pushboolean(L, snap.noclip ? 1 : 0);
+    lua_setfield(L, -2, "noclip");
+    lua_pushnumber(L, snap.speed);
+    lua_setfield(L, -2, "speed");
+    push_vec3_table(L, snap.pos_x, snap.pos_y, snap.pos_z);
+    lua_setfield(L, -2, "pos");
+    return 1;
+}
+
+int lua_dt_player_set_fly(lua_State* L) {
+    if (!lua_isboolean(L, 1)) {
+        lua_pushboolean(L, 0);
+        lua_pushstring(L, "invalid_enabled");
+        return 2;
+    }
+    const bool enabled = lua_toboolean(L, 1) != 0;
+    bool has_noclip = false, noclip = true;
+    bool has_speed = false;
+    float speed = 18.0f;
+    if (lua_istable(L, 2)) {
+        lua_getfield(L, 2, "noclip");
+        if (lua_isboolean(L, -1)) {
+            has_noclip = true;
+            noclip = lua_toboolean(L, -1) != 0;
+        }
+        lua_pop(L, 1);
+        if (!read_optional_num_field(L, 2, "speed", has_speed, speed)) {
+            lua_pushboolean(L, 0);
+            lua_pushstring(L, "invalid_speed");
+            return 2;
+        }
+    }
+    const char* err = nullptr;
+    if (g_host.game_state == GameState::Menu || g_host.game_state == GameState::Loading) {
+        err = "local_gameplay_required";
+    } else {
+        err = world_hud_set_player_fly(enabled, has_noclip, noclip, has_speed, speed);
+    }
+    lua_pushboolean(L, err == nullptr ? 1 : 0);
+    if (!err) return 1;
+    lua_pushstring(L, err);
+    return 2;
+}
+
 int lua_dt_economy_balance(lua_State* L) {
     double balance = 0.0;
     if (g_host.game_state == GameState::Menu || g_host.game_state == GameState::Loading ||
@@ -3764,6 +3911,27 @@ int lua_dt_economy_balance(lua_State* L) {
     } else {
         lua_pushnumber(L, balance);
     }
+    return 1;
+}
+
+int lua_dt_economy_stats(lua_State* L) {
+    EconomyStatsSnapshot stats{};
+    if (g_host.game_state == GameState::Menu || g_host.game_state == GameState::Loading ||
+        !world_hud_get_economy_stats(stats)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_newtable(L);
+    lua_pushnumber(L, stats.balance);
+    lua_setfield(L, -2, "balance");
+    lua_pushnumber(L, stats.starting_balance);
+    lua_setfield(L, -2, "starting_balance");
+    lua_pushnumber(L, stats.total_sales);
+    lua_setfield(L, -2, "total_sales");
+    lua_pushnumber(L, stats.recovery_paid);
+    lua_setfield(L, -2, "recovery_paid");
+    lua_pushnumber(L, stats.net_change);
+    lua_setfield(L, -2, "net_change");
     return 1;
 }
 
@@ -4568,7 +4736,8 @@ bool ensure_lua_vm_locked() {
     static const luaL_Reg vehicle_api[] = {
         {"list", lua_dt_vehicle_list}, {"active", lua_dt_vehicle_active},
         {"get", lua_dt_vehicle_get}, {"count", lua_dt_vehicle_count},
-        {"set", lua_dt_vehicle_set}, {"spawn", lua_dt_vehicle_spawn},
+        {"set", lua_dt_vehicle_set}, {"teleport", lua_dt_vehicle_teleport},
+        {"spawn", lua_dt_vehicle_spawn},
         {"spawn_options", lua_dt_vehicle_spawn_options},
         {"remove", lua_dt_vehicle_remove}, {"result", lua_dt_vehicle_result},
         {nullptr, nullptr},
@@ -4584,13 +4753,16 @@ bool ensure_lua_vm_locked() {
     lua_setfield(L, -2, "entity");
 
     static const luaL_Reg player_api[] = {
-        {"current", lua_dt_player_current}, {"teleport", lua_dt_player_teleport}, {nullptr, nullptr},
+        {"current", lua_dt_player_current}, {"teleport", lua_dt_player_teleport},
+        {"fly", lua_dt_player_fly}, {"set_fly", lua_dt_player_set_fly},
+        {nullptr, nullptr},
     };
     luaL_newlib(L, player_api);
     lua_setfield(L, -2, "player");
 
     static const luaL_Reg economy_api[] = {
         {"balance", lua_dt_economy_balance},
+        {"stats", lua_dt_economy_stats},
         {"add", lua_dt_economy_change<false>},
         {"spend", lua_dt_economy_change<false, true>},
         {"set_balance", lua_dt_economy_change<true>},
@@ -4816,6 +4988,7 @@ void script_host_shutdown() {
     world_hud_restore_all_game_features();
     world_hud_clear_vehicle_tuning();
     world_hud_clear_vehicle_commands();
+    world_hud_clear_player_fly();
     world_hud_restore_all_weather();
     world_hud_restore_all_env();
     mod_storage_shutdown();

@@ -6,6 +6,9 @@ local player = {name = "walker", mode = "on_foot", pos = {x = 10, y = 2, z = 20}
 local active_vehicle = nil
 local sim_time, balance = 100, 500.0
 local handlers, panels, calls, saved, vehicle_sets, resource_hooks = {}, {}, {}, {}, {}, {}
+local vehicle_teleports = {}
+local fly_state = {active = false, noclip = true, speed = 18}
+local econ_stats = {balance = 500, starting_balance = 400, total_sales = 150, recovery_paid = 50, net_change = 100}
 local tick, hotkey, captured, blocked, local_session = nil, nil, false, false, true
 local caps = {in_game_ui = true, map_api = true, player_api = true, player_teleport = true,
     tick_events = true, storage = true, game_session = true, input_api = true,
@@ -52,21 +55,34 @@ local function noop() end
 dt = {
     has = function(name) return caps[name] end, warn = noop, log = noop,
     time = {sim = function() return sim_time end, now = function() return sim_time end},
-    economy = {balance = function() return balance end},
+    economy = {balance = function() return balance end,
+        stats = function() econ_stats.balance = balance; return econ_stats end},
     game = {session = function() return {mode = local_session and "local" or "multiplayer",
         local_mutations = local_session} end},
     map = {current = function() return map end, clear_markers = noop},
     player = {current = function() return player end, teleport = function(destination)
-        calls[#calls + 1] = {x = destination.x, z = destination.z}
+        calls[#calls + 1] = {x = destination.x, z = destination.z, with_vehicle = destination.with_vehicle}
         if blocked then return false, "destination_blocked", "solid" end
         player.pos.x, player.pos.z = destination.x, destination.z
+        return true
+    end,
+    fly = function() return fly_state end,
+    set_fly = function(enabled, opts)
+        fly_state.active = enabled
+        if opts and opts.noclip ~= nil then fly_state.noclip = opts.noclip end
+        if opts and opts.speed ~= nil then fly_state.speed = opts.speed end
         return true
     end},
     vehicle = {
         active = function() return active_vehicle end,
         list = function() return active_vehicle and {active_vehicle} or {} end,
+        get = function(id) return active_vehicle and active_vehicle.id == id and active_vehicle or nil end,
         set = function(id, prop, value)
             vehicle_sets[#vehicle_sets + 1] = {id = id, prop = prop, value = value}
+            return true
+        end,
+        teleport = function(id, dest)
+            vehicle_teleports[#vehicle_teleports + 1] = {id = id, x = dest.x, z = dest.z}
             return true
         end,
     },
@@ -105,6 +121,14 @@ local function frame(button, x, z, checkbox, slider_overrides, preset_override)
         row = function(label, value) last_texts[#last_texts + 1] = label .. ": " .. value end,
         badge = function(text, kind) last_badges[#last_badges + 1] = {text = text, kind = kind} end,
         banner = function(msg, kind) last_banners[#last_banners + 1] = {msg = msg, kind = kind} end,
+        tooltip = noop, is_hovered = function() return false end,
+        toggle = function(label, value)
+            if label == button then return not value, true end
+            return value, false
+        end,
+        small_button = function(label) return label == button end,
+        section = function() return false end,
+        begin_scroll = function() return false end, end_scroll = noop,
         presets = function(_, items, current)
             if preset_override ~= nil then return preset_override, true end
             return current, false
@@ -214,4 +238,43 @@ frame(nil, nil, nil, true)
 assert(panels.trainer_compact_hud.open and saved.compact_hud_enabled)
 frame(nil, nil, nil, false)
 assert(not panels.trainer_compact_hud.open)
-print("Trainer Lua: undo, map change, capture, waypoints, stats, live top_speed, Bandvagn paint, and compact HUD passed")
+
+-- Economy stats readout in Credits tab.
+frame("Credits")
+assert(has_text("Total sales: +150.00"))
+assert(has_text("Recovery paid: -50.00"))
+
+-- Restore all live tuning button in Vehicle tab.
+caps.vehicle_top_speed = true
+frame("Vehicle")
+local before_sets = #vehicle_sets
+frame("Restore all live tuning")
+assert(#vehicle_sets == before_sets + 1 and vehicle_sets[#vehicle_sets].prop == "top_speed" and vehicle_sets[#vehicle_sets].value == nil)
+
+-- Reload Trainer with vehicle_teleport + player_fly capabilities to verify seated teleport, bring vehicle, and Fly / No Clip.
+caps.vehicle_teleport = true
+caps.player_fly = true
+dofile("sdk/examples/lua_trainer/scripts/init.lua")
+frame("Fly / No Clip")
+assert(fly_state.active == true and fly_state.noclip == true)
+frame("No Clip")
+assert(fly_state.active == true and fly_state.noclip == false)
+frame("Fly / No Clip")
+assert(fly_state.active == false)
+
+-- Bring vehicle to on-foot player via dt.vehicle.teleport.
+active_vehicle.pos = {x = 12, y = 2, z = 25}
+active_vehicle.dir = {x = 0, z = -1}
+frame("Bring vehicle here")
+tick()
+assert(#vehicle_teleports == 1 and vehicle_teleports[1].id == 7)
+
+-- Seated player teleport moves occupied vehicle with player.
+player.mode = "seated"
+frame("Teleport options")
+local calls_before = #calls
+frame("Teleport to coordinates", 55, 65)
+tick()
+assert(#calls == calls_before + 1 and calls[#calls].with_vehicle == true and player.pos.x == 55 and player.pos.z == 65)
+
+print("Trainer Lua: undo, map change, capture, waypoints, stats, economy stats, live top_speed, bulk restore, Fly/NoClip, vehicle teleport, Bandvagn paint, and compact HUD passed")

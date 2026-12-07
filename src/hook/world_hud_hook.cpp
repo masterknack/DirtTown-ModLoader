@@ -126,15 +126,20 @@ struct FullWorldBuildProfile {
     uintptr_t teleport_footprint_rva;
     uintptr_t teleport_clearance_rva;
     uintptr_t teleport_machine_rva;
+    uintptr_t teleport_machine_3d_rva;
     uintptr_t teleport_free_iat_rva;
+    uint32_t physics_world_off;
+    uintptr_t set_body_enabled_rva;
     uintptr_t walker_vtable_rva;
     uint32_t walker_body_id_off;
+    uint32_t walker_yaw_off;
     uint32_t walker_seated_slot_off;
     uintptr_t reason_map_edge_rva;
     uintptr_t reason_water_rva;
     uintptr_t reason_slope_rva;
     uintptr_t reason_solid_rva;
     std::array<std::pair<uintptr_t, uintptr_t>, 6> teleport_calls;
+    std::array<std::pair<uintptr_t, uintptr_t>, 3> fly_calls;
 };
 
 // The full builds store the player's selected range outside the drive config.
@@ -234,9 +239,13 @@ constexpr FullWorldBuildProfile kFullWorld27140130{
     .teleport_footprint_rva = 0x00C7BA00,
     .teleport_clearance_rva = 0x00C7CC80,
     .teleport_machine_rva = 0x00E83030,
+    .teleport_machine_3d_rva = 0,
     .teleport_free_iat_rva = 0x0272CE90,
+    .physics_world_off = 0,
+    .set_body_enabled_rva = 0,
     .walker_vtable_rva = 0x01CFDD60,
     .walker_body_id_off = 0xD80,
+    .walker_yaw_off = 0,
     .walker_seated_slot_off = 0xF20,
     .reason_map_edge_rva = 0x01BED714,
     .reason_water_rva = 0x01BED731,
@@ -250,6 +259,7 @@ constexpr FullWorldBuildProfile kFullWorld27140130{
         {0x00E830B9, 0x00E81E90},
         {0x00C747AC, 0x00E81E90},
     }},
+    .fly_calls = {{{0, 0}, {0, 0}, {0, 0}}},
 };
 
 constexpr FullWorldBuildProfile kFullWorld27184849{
@@ -347,10 +357,14 @@ constexpr FullWorldBuildProfile kFullWorld27184849{
 
     .teleport_footprint_rva = 0x00CC5B40,
     .teleport_clearance_rva = 0x00CC6DC0,
-    .teleport_machine_rva = 0x00ED7E50,
+    .teleport_machine_rva = 0x00ED9010,
+    .teleport_machine_3d_rva = 0x00ED7E50,
     .teleport_free_iat_rva = 0x027B7EE0,
+    .physics_world_off = 0x48C0,
+    .set_body_enabled_rva = 0x002FFFA0,
     .walker_vtable_rva = 0x01D7F260,
     .walker_body_id_off = 0xDA0,
+    .walker_yaw_off = 0xED0,
     .walker_seated_slot_off = 0xF40,
     .reason_map_edge_rva = 0x01C6D4E4,
     .reason_water_rva = 0x01C6D501,
@@ -359,10 +373,15 @@ constexpr FullWorldBuildProfile kFullWorld27184849{
     .teleport_calls = {{
         {0x00CC893A, 0x00CC5B40},
         {0x00CC776F, 0x00CC6DC0},
-        {0x00CD966B, 0x00ED7E50},
+        {0x00CD89A3, 0x00ED9010},
         {0x00CC8967, 0x01B43BE0},
         {0x00ED81E7, 0x00ED44C0},
         {0x01035F96, 0x00ED44C0},
+    }},
+    .fly_calls = {{
+        {0x00ED9099, 0x00ED7E50},
+        {0x00CBDB73, 0x002FFFA0},
+        {0x00CBE28C, 0x002FFFA0},
     }},
 };
 
@@ -737,6 +756,8 @@ GameSessionSnapshot g_game_session{};
 VehiclePaintBackend g_vehicle_paint_backend{};
 bool g_balance_valid = false;
 double g_balance = 0.0;
+bool g_economy_stats_valid = false;
+EconomyStatsSnapshot g_economy_stats{};
 const void* g_vehicle_sim_ptr = nullptr;
 std::unordered_map<std::string, KnownSiteResource> g_known_sites;
 std::string g_last_opened_site_id;
@@ -773,6 +794,26 @@ LookSyncFn g_orig_look_sync = nullptr;
 thread_local const void* tl_live_sim_ptr = nullptr;
 thread_local bool tl_player_teleport_attempted = false;
 std::atomic<bool> g_player_teleport_active{false};
+std::atomic<bool> g_player_fly_active{false};
+
+struct PlayerFlyState {
+    bool active = false;
+    bool noclip = true;
+    float speed = 18.0f;
+    bool initialized = false;
+    bool body_disabled = false;
+    bool pending_disable = false;
+    double pos_x = 0.0;
+    double pos_y = 0.0;
+    double pos_z = 0.0;
+    const void* sim_ptr = nullptr;
+    size_t walker_slot = 0;
+    uint32_t body_id = UINT32_MAX;
+};
+PlayerFlyState g_player_fly{};
+
+using FullTeleportMachine3dFn = void(__fastcall*)(void*, size_t, const double*, float, const void*);
+using FullSetBodyEnabledFn = void(__fastcall*)(void*, uint32_t, bool);
 
 struct NativeTeleportFootprint {
     std::array<float, 5> geometry{};
@@ -1827,6 +1868,18 @@ void capture_local_context_locked(const uint8_t* bytes) {
     }
     g_balance_valid = g_local_gameplay &&
         try_read_sim_field(bytes, profile.credits_off, g_balance) && std::isfinite(g_balance);
+    double starting_balance = 0.0, total_sales = 0.0, recovery_paid = 0.0;
+    g_economy_stats_valid = g_balance_valid &&
+        try_read_sim_field(bytes, profile.credits_off + 0x08u, starting_balance) && std::isfinite(starting_balance) &&
+        try_read_sim_field(bytes, profile.credits_off + 0x10u, total_sales) && std::isfinite(total_sales) &&
+        try_read_sim_field(bytes, profile.credits_off + 0x18u, recovery_paid) && std::isfinite(recovery_paid);
+    if (g_economy_stats_valid) {
+        g_economy_stats.balance = g_balance;
+        g_economy_stats.starting_balance = starting_balance;
+        g_economy_stats.total_sales = total_sales;
+        g_economy_stats.recovery_paid = recovery_paid;
+        g_economy_stats.net_change = g_balance - starting_balance;
+    }
 }
 
 float clamp_f(float v, float lo, float hi) {
@@ -2044,7 +2097,27 @@ bool install_world_camera_hooks() {
                     });
                 if (teleport_verified) {
                     g_player_teleport_active.store(true, std::memory_order_release);
-                    log_line("INFO", "player_teleport active (full build, native clearance and walker relocation)");
+                    log_line("INFO", "player_teleport & vehicle_teleport active (full build, native clearance and machine relocation)");
+                    const bool fly_verified =
+                        profile.teleport_machine_3d_rva != 0 &&
+                        profile.teleport_machine_3d_rva < image_size &&
+                        profile.set_body_enabled_rva != 0 &&
+                        profile.set_body_enabled_rva < image_size &&
+                        profile.physics_world_off != 0 &&
+                        profile.walker_yaw_off != 0 &&
+                        std::all_of(profile.fly_calls.begin(), profile.fly_calls.end(),
+                        [base, image_size](const auto& call) {
+                            const auto [site, expected] = call;
+                            uintptr_t resolved = 0;
+                            return site != 0 && expected != 0 && site + 5 <= image_size &&
+                                expected < image_size && base[site] == 0xE8 &&
+                                decode_rip_relative_rva(base, image_size, site, 1, 5, resolved) &&
+                                resolved == expected;
+                        });
+                    if (fly_verified) {
+                        g_player_fly_active.store(true, std::memory_order_release);
+                        log_line("INFO", "player_fly active (full build, verified 3D walker relocation and Jolt body toggle)");
+                    }
                 }
                 g_game_features_active.store(true, std::memory_order_release);
                 g_weather_control_active.store(true, std::memory_order_release);
@@ -2842,6 +2915,8 @@ void world_hud_on_frame_begin(bool in_menu, float view_w, float view_h) {
             g_local_gameplay = false;
             g_game_session = {};
             g_balance_valid = false;
+            g_economy_stats_valid = false;
+            g_player_fly = {};
             g_world_time.valid = false;
             g_world_weather.valid = false;
             g_weather_ctrl.sim = nullptr;
@@ -3100,6 +3175,15 @@ bool world_hud_player_teleport_available() {
         g_player_teleport_active.load(std::memory_order_acquire);
 }
 
+bool world_hud_vehicle_teleport_available() {
+    return world_hud_player_teleport_available();
+}
+
+bool world_hud_player_fly_available() {
+    return g_world_api_active.load(std::memory_order_acquire) &&
+        g_player_fly_active.load(std::memory_order_acquire);
+}
+
 bool world_hud_vehicle_model_paint_available() {
     return g_world_api_active.load(std::memory_order_acquire) && static_cast<bool>(g_vehicle_paint_backend);
 }
@@ -3122,71 +3206,19 @@ const char* world_hud_set_vehicle_model_paint(std::string_view model, std::strin
                                      model, part, rgb, save_in_profile);
 }
 
-const char* world_hud_teleport_local_player(float x, float z, const char*& detail) {
-    detail = nullptr;
-    if (!world_hud_player_teleport_available()) return "unsupported_build";
-    if (!tl_live_sim_ptr) return "tick_required";
-    if (!std::isfinite(x) || !std::isfinite(z)) return "invalid_position";
-    if (tl_player_teleport_attempted) return "tick_limit";
+namespace {
 
+bool is_current_process_foreground() {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    return pid == GetCurrentProcessId();
+}
+
+const char* relocate_machine_slot_checked(void* sim, size_t slot, const void* machine_ptr,
+                                          float x, float z, float yaw, const char*& detail) {
     const auto& profile = active_full_profile();
-    auto* sim = const_cast<void*>(tl_live_sim_ptr);
-    const auto* bytes = static_cast<const uint8_t*>(sim);
-    uint8_t network = 1, replay = 1, restricted = 1, recording = 1;
-    if (!try_read_sim_field(bytes, profile.network_off, network) || network ||
-        !try_read_sim_field(bytes, profile.replay_off, replay) || replay ||
-        !try_read_sim_field(bytes, profile.restricted_off, restricted) || restricted ||
-        !try_read_sim_field(bytes, profile.recording_off, recording) || recording) {
-        return "local_gameplay_required";
-    }
-
-    // The machine roster includes a dedicated walker for each player.
-    // The game still uses mode 2 on foot with the walker as the active slot.
-    size_t first_walker = 0;
-    int32_t player_index = -1, active_slot = -1, mode = 0;
-    if (!try_read_sim_field(bytes, profile.first_walker_off, first_walker) || first_walker >= kMaxTrackedMachines ||
-        !try_read_sim_field(bytes, profile.local_player_index_off, player_index) || player_index < 0 ||
-        static_cast<size_t>(player_index) >= kMaxTrackedMachines - first_walker ||
-        !try_read_sim_field(bytes, g_layout.active_machine_idx_off, active_slot) ||
-        !try_read_sim_field(bytes, g_layout.player_mode_off, mode)) {
-        return "player_position_unavailable";
-    }
-    const size_t slot = first_walker + static_cast<size_t>(player_index);
-    if (mode != 2 || active_slot < 0 || static_cast<size_t>(active_slot) != slot) return "on_foot_required";
-
-    const void* walker = full_machine_at(sim, slot);
-    float yaw = 0.0f;
-    {
-        std::lock_guard<std::mutex> guard(g_world_mutex);
-        if (!g_local_gameplay || !g_map_current.loaded || sim != g_active_sim_ptr ||
-            sim != g_vehicle_sim_ptr) return "local_gameplay_required";
-        const auto id = g_vehicle_ptr_to_id.find(walker);
-        if (id == g_vehicle_ptr_to_id.end()) return "player_position_unavailable";
-        const auto snapshot = std::find_if(g_vehicles.begin(), g_vehicles.end(), [&id](const auto& vehicle) {
-            return vehicle.id == id->second && vehicle.name == "walker";
-        });
-        if (snapshot == g_vehicles.end() || !std::isfinite(snapshot->yaw)) return "player_position_unavailable";
-        if (!g_map_bounds.valid || x < g_map_bounds.min_x || x >= g_map_bounds.max_x ||
-            z < g_map_bounds.min_z || z >= g_map_bounds.max_z) return "position_outside_map";
-        yaw = static_cast<float>(snapshot->yaw);
-    }
-
-    const uint8_t* owners = nullptr;
-    int32_t owner = -1, seated_slot = 0;
-    uintptr_t walker_vtable = 0;
-    uint32_t body_id = UINT32_MAX;
-    const auto* walker_bytes = static_cast<const uint8_t*>(walker);
-    if (!try_read_sim_field(bytes, profile.owners_off, owners) || !owners ||
-        !try_read_sim_field(owners, static_cast<uint32_t>(slot * sizeof(owner)), owner) || owner != player_index ||
-        !memory_writable(walker, profile.walker_seated_slot_off + sizeof(seated_slot)) ||
-        !try_read_sim_field(walker_bytes, 0, walker_vtable) ||
-        walker_vtable != g_layout.module_base + profile.walker_vtable_rva ||
-        !try_read_sim_field(walker_bytes, profile.walker_body_id_off, body_id) || body_id == UINT32_MAX ||
-        !try_read_sim_field(walker_bytes, profile.walker_seated_slot_off, seated_slot)) {
-        return "player_position_unavailable";
-    }
-    if (seated_slot >= 0) return "on_foot_required";
-
     const auto base = g_layout.module_base;
     const auto get_footprint = reinterpret_cast<FullTeleportFootprintFn>(base + profile.teleport_footprint_rva);
     const auto is_clear = reinterpret_cast<FullTeleportClearanceFn>(base + profile.teleport_clearance_rva);
@@ -3220,9 +3252,426 @@ const char* world_hud_teleport_local_player(float x, float z, const char*& detai
     relocate(sim, slot, x, z, yaw, nullptr);
     {
         std::lock_guard<std::mutex> snapshot_guard(g_world_mutex);
-        g_prev_vehicle_pos.erase(walker);
+        g_prev_vehicle_pos.erase(machine_ptr);
     }
     return nullptr;
+}
+
+bool check_live_local_gameplay_flags(const uint8_t* bytes, const FullWorldBuildProfile& profile) {
+    uint8_t network = 1, replay = 1, restricted = 1, recording = 1;
+    return try_read_sim_field(bytes, profile.network_off, network) && !network &&
+        try_read_sim_field(bytes, profile.replay_off, replay) && !replay &&
+        try_read_sim_field(bytes, profile.restricted_off, restricted) && !restricted &&
+        try_read_sim_field(bytes, profile.recording_off, recording) && !recording;
+}
+
+} // namespace
+
+const char* world_hud_teleport_local_player(float x, float z, bool has_yaw, float req_yaw,
+                                            bool with_vehicle, const char*& detail) {
+    detail = nullptr;
+    if (!world_hud_player_teleport_available()) return "unsupported_build";
+    if (!tl_live_sim_ptr) return "tick_required";
+    if (!std::isfinite(x) || !std::isfinite(z) || (has_yaw && !std::isfinite(req_yaw))) return "invalid_position";
+    if (tl_player_teleport_attempted) return "tick_limit";
+
+    const auto& profile = active_full_profile();
+    auto* sim = const_cast<void*>(tl_live_sim_ptr);
+    const auto* bytes = static_cast<const uint8_t*>(sim);
+    if (!check_live_local_gameplay_flags(bytes, profile)) {
+        return "local_gameplay_required";
+    }
+
+    // The machine roster includes a dedicated walker for each player.
+    // The game uses mode 2 on foot with the walker as the active slot, or
+    // seats the walker into a vehicle slot when driving.
+    size_t first_walker = 0;
+    int32_t player_index = -1, active_slot = -1, mode = 0;
+    if (!try_read_sim_field(bytes, profile.first_walker_off, first_walker) || first_walker >= kMaxTrackedMachines ||
+        !try_read_sim_field(bytes, profile.local_player_index_off, player_index) || player_index < 0 ||
+        static_cast<size_t>(player_index) >= kMaxTrackedMachines - first_walker ||
+        !try_read_sim_field(bytes, g_layout.active_machine_idx_off, active_slot) ||
+        !try_read_sim_field(bytes, g_layout.player_mode_off, mode)) {
+        return "player_position_unavailable";
+    }
+    const size_t walker_slot = first_walker + static_cast<size_t>(player_index);
+    const void* walker = full_machine_at(sim, walker_slot);
+    const uint8_t* owners = nullptr;
+    int32_t owner = -1, seated_slot = -1;
+    uintptr_t walker_vtable = 0;
+    uint32_t body_id = UINT32_MAX;
+    const auto* walker_bytes = static_cast<const uint8_t*>(walker);
+    if (!walker ||
+        !try_read_sim_field(bytes, profile.owners_off, owners) || !owners ||
+        !try_read_sim_field(owners, static_cast<uint32_t>(walker_slot * sizeof(owner)), owner) || owner != player_index ||
+        !memory_writable(walker, profile.walker_seated_slot_off + sizeof(seated_slot)) ||
+        !try_read_sim_field(walker_bytes, 0, walker_vtable) ||
+        walker_vtable != g_layout.module_base + profile.walker_vtable_rva ||
+        !try_read_sim_field(walker_bytes, profile.walker_body_id_off, body_id) || body_id == UINT32_MAX ||
+        !try_read_sim_field(walker_bytes, profile.walker_seated_slot_off, seated_slot)) {
+        return "player_position_unavailable";
+    }
+
+    const bool on_foot = (mode == 2 && active_slot >= 0 &&
+        static_cast<size_t>(active_slot) == walker_slot && seated_slot < 0);
+    if (!on_foot && !with_vehicle) return "on_foot_required";
+
+    size_t target_slot = walker_slot;
+    const void* target_machine = walker;
+    if (!on_foot) {
+        if (seated_slot >= 0) target_slot = static_cast<size_t>(seated_slot);
+        else if (active_slot >= 0) target_slot = static_cast<size_t>(active_slot);
+        else return "vehicle_not_found";
+        if (target_slot == walker_slot) return "on_foot_required";
+        target_machine = full_machine_at(sim, target_slot);
+        if (!target_machine) return "vehicle_not_found";
+    }
+
+    float yaw = req_yaw;
+    {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        if (!g_local_gameplay || !g_map_current.loaded || sim != g_active_sim_ptr ||
+            sim != g_vehicle_sim_ptr) return "local_gameplay_required";
+        const auto id = g_vehicle_ptr_to_id.find(target_machine);
+        if (id == g_vehicle_ptr_to_id.end()) {
+            return on_foot ? "player_position_unavailable" : "vehicle_not_found";
+        }
+        const auto snapshot = std::find_if(g_vehicles.begin(), g_vehicles.end(), [&id, on_foot](const auto& vehicle) {
+            return vehicle.id == id->second && (on_foot ? vehicle.name == "walker" : vehicle.name != "walker");
+        });
+        if (snapshot == g_vehicles.end() || (!has_yaw && !std::isfinite(snapshot->yaw))) {
+            return on_foot ? "player_position_unavailable" : "vehicle_not_found";
+        }
+        if (!g_map_bounds.valid || x < g_map_bounds.min_x || x >= g_map_bounds.max_x ||
+            z < g_map_bounds.min_z || z >= g_map_bounds.max_z) return "position_outside_map";
+        if (!has_yaw) yaw = static_cast<float>(snapshot->yaw);
+    }
+
+    const char* err = relocate_machine_slot_checked(sim, target_slot, target_machine, x, z, yaw, detail);
+    if (!err && on_foot) {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        if (g_player_fly.active) {
+            g_player_fly.initialized = false;
+        }
+    }
+    return err;
+}
+
+const char* world_hud_teleport_vehicle(uint32_t id, float x, float z, bool has_yaw, float req_yaw,
+                                       const char*& detail) {
+    detail = nullptr;
+    if (!world_hud_vehicle_teleport_available()) return "unsupported_build";
+    if (!tl_live_sim_ptr) return "tick_required";
+    if (id == 0) return "vehicle_not_found";
+    if (!std::isfinite(x) || !std::isfinite(z) || (has_yaw && !std::isfinite(req_yaw))) return "invalid_position";
+    if (tl_player_teleport_attempted) return "tick_limit";
+
+    const auto& profile = active_full_profile();
+    auto* sim = const_cast<void*>(tl_live_sim_ptr);
+    const auto* bytes = static_cast<const uint8_t*>(sim);
+    if (!check_live_local_gameplay_flags(bytes, profile)) {
+        return "local_gameplay_required";
+    }
+
+    const void* target_machine = nullptr;
+    float yaw = req_yaw;
+    {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        if (!g_local_gameplay || !g_map_current.loaded || sim != g_active_sim_ptr ||
+            sim != g_vehicle_sim_ptr) return "local_gameplay_required";
+        if (!g_map_bounds.valid || x < g_map_bounds.min_x || x >= g_map_bounds.max_x ||
+            z < g_map_bounds.min_z || z >= g_map_bounds.max_z) return "position_outside_map";
+        const auto snapshot = std::find_if(g_vehicles.begin(), g_vehicles.end(), [id](const auto& vehicle) {
+            return vehicle.id == id;
+        });
+        if (snapshot == g_vehicles.end()) return "vehicle_not_found";
+        if (snapshot->name == "walker") return "invalid_vehicle";
+        if (!has_yaw) {
+            if (!std::isfinite(snapshot->yaw)) return "vehicle_not_found";
+            yaw = static_cast<float>(snapshot->yaw);
+        }
+        for (const auto& entry : g_vehicle_ptr_to_id) {
+            if (entry.second == id) {
+                target_machine = entry.first;
+                break;
+            }
+        }
+    }
+    if (!target_machine) return "vehicle_not_found";
+
+    const void* const* machines_begin = nullptr;
+    const void* const* machines_end = nullptr;
+    if (!try_read_sim_field(bytes, g_layout.machines_begin_off, machines_begin) ||
+        !try_read_sim_field(bytes, g_layout.machines_end_off, machines_end) ||
+        !machines_begin || machines_end <= machines_begin) {
+        return "vehicle_not_found";
+    }
+    const size_t count = std::min<size_t>(static_cast<size_t>(machines_end - machines_begin), kMaxTrackedMachines);
+    size_t target_slot = kMaxTrackedMachines;
+    for (size_t i = 0; i < count; ++i) {
+        if (full_machine_at(sim, i) == target_machine) {
+            target_slot = i;
+            break;
+        }
+    }
+    if (target_slot >= count) return "vehicle_not_found";
+
+    return relocate_machine_slot_checked(sim, target_slot, target_machine, x, z, yaw, detail);
+}
+
+bool world_hud_get_player_fly(PlayerFlySnapshot& out) {
+    if (!world_hud_player_fly_available()) return false;
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (!g_local_gameplay || !g_map_current.loaded) return false;
+    out.active = g_player_fly.active;
+    out.noclip = g_player_fly.noclip;
+    out.speed = g_player_fly.speed;
+    if (g_player_fly.active && g_player_fly.initialized) {
+        out.pos_x = g_player_fly.pos_x;
+        out.pos_y = g_player_fly.pos_y;
+        out.pos_z = g_player_fly.pos_z;
+    } else {
+        for (const auto& v : g_vehicles) {
+            if (v.name == "walker") {
+                out.pos_x = v.pos_x;
+                out.pos_y = v.pos_y;
+                out.pos_z = v.pos_z;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+const char* world_hud_set_player_fly(bool enabled, bool has_noclip, bool noclip,
+                                     bool has_speed, float speed) {
+    if (!world_hud_player_fly_available()) return "unsupported_build";
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (!g_local_gameplay || !g_map_current.loaded) return "local_gameplay_required";
+    if (has_speed) {
+        if (!std::isfinite(speed)) return "invalid_speed";
+        g_player_fly.speed = clamp_f(speed, 2.0f, 120.0f);
+    }
+    if (has_noclip) {
+        g_player_fly.noclip = noclip;
+    }
+    if (enabled) {
+        for (const auto& v : g_vehicles) {
+            if (v.active && v.name != "walker") {
+                return "on_foot_required";
+            }
+        }
+        if (!g_player_fly.active) {
+            g_player_fly.initialized = false;
+        }
+        g_player_fly.active = true;
+        g_player_fly.pending_disable = false;
+    } else {
+        const bool needs_cleanup = g_player_fly.active || g_player_fly.body_disabled;
+        g_player_fly.active = false;
+        g_player_fly.pending_disable = needs_cleanup;
+    }
+    return nullptr;
+}
+
+void world_hud_clear_player_fly() {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    const bool needs_cleanup = g_player_fly.active || g_player_fly.body_disabled;
+    g_player_fly.active = false;
+    g_player_fly.pending_disable = needs_cleanup;
+}
+
+void world_hud_step_player_fly(void* sim, float dt) {
+    if (!sim || !world_hud_player_fly_available()) return;
+
+    PlayerFlyState state{};
+    CameraSnapshot cam{};
+    MapBoundsSnapshot bounds{};
+    bool local_ok = false;
+    {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        if (!g_player_fly.active && !g_player_fly.pending_disable && !g_player_fly.body_disabled) {
+            return;
+        }
+        state = g_player_fly;
+        cam = g_camera;
+        bounds = g_map_bounds;
+        local_ok = g_local_gameplay && g_map_current.loaded && sim == g_active_sim_ptr;
+    }
+
+    const auto& profile = active_full_profile();
+    const auto* bytes = static_cast<const uint8_t*>(sim);
+    const auto base = g_layout.module_base;
+    const auto set_body_enabled = reinterpret_cast<FullSetBodyEnabledFn>(base + profile.set_body_enabled_rva);
+    const auto relocate_3d = reinterpret_cast<FullTeleportMachine3dFn>(base + profile.teleport_machine_3d_rva);
+
+    if (!local_ok || !check_live_local_gameplay_flags(bytes, profile)) {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        g_player_fly = {};
+        return;
+    }
+
+    size_t first_walker = 0;
+    int32_t player_index = -1, active_slot = -1, mode = 0;
+    if (!try_read_sim_field(bytes, profile.first_walker_off, first_walker) || first_walker >= kMaxTrackedMachines ||
+        !try_read_sim_field(bytes, profile.local_player_index_off, player_index) || player_index < 0 ||
+        static_cast<size_t>(player_index) >= kMaxTrackedMachines - first_walker ||
+        !try_read_sim_field(bytes, g_layout.active_machine_idx_off, active_slot) ||
+        !try_read_sim_field(bytes, g_layout.player_mode_off, mode)) {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        g_player_fly = {};
+        return;
+    }
+
+    const size_t walker_slot = first_walker + static_cast<size_t>(player_index);
+    const void* walker = full_machine_at(sim, walker_slot);
+    uintptr_t walker_vtable = 0;
+    uint32_t body_id = UINT32_MAX;
+    int32_t seated_slot = -1;
+    const auto* walker_bytes = static_cast<const uint8_t*>(walker);
+    if (!walker ||
+        !memory_writable(walker, profile.walker_seated_slot_off + sizeof(seated_slot)) ||
+        !try_read_sim_field(walker_bytes, 0, walker_vtable) ||
+        walker_vtable != base + profile.walker_vtable_rva ||
+        !try_read_sim_field(walker_bytes, profile.walker_body_id_off, body_id) || body_id == UINT32_MAX ||
+        !try_read_sim_field(walker_bytes, profile.walker_seated_slot_off, seated_slot)) {
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        g_player_fly = {};
+        return;
+    }
+
+    const bool on_foot = (mode == 2 && active_slot >= 0 &&
+        static_cast<size_t>(active_slot) == walker_slot && seated_slot < 0);
+    const bool sim_changed = state.sim_ptr != nullptr && state.sim_ptr != sim;
+    void* physics_world = const_cast<uint8_t*>(bytes + profile.physics_world_off);
+
+    float current_yaw = 0.0f;
+    if (!try_read_sim_field(walker_bytes, profile.walker_yaw_off, current_yaw) || !std::isfinite(current_yaw)) {
+        current_yaw = cam.valid ? cam.yaw : 0.0f;
+    }
+
+    if (!state.active || state.pending_disable || !on_foot || sim_changed) {
+        if (state.body_disabled && !sim_changed && seated_slot < 0) {
+            set_body_enabled(physics_world, body_id, true);
+            if (on_foot && state.initialized) {
+                float ground_y = 0.0f;
+                if (world_hud_query_height_at(static_cast<float>(state.pos_x), static_cast<float>(state.pos_z), ground_y) &&
+                    std::isfinite(ground_y) && state.pos_y < static_cast<double>(ground_y) + 0.15) {
+                    alignas(32) double safe_pos[4] = {
+                        state.pos_x, static_cast<double>(ground_y) + 0.25, state.pos_z, state.pos_z
+                    };
+                    relocate_3d(sim, walker_slot, safe_pos, current_yaw, nullptr);
+                }
+            }
+        }
+        std::lock_guard<std::mutex> guard(g_world_mutex);
+        g_player_fly.active = false;
+        g_player_fly.initialized = false;
+        g_player_fly.body_disabled = false;
+        g_player_fly.pending_disable = false;
+        g_player_fly.sim_ptr = nullptr;
+        g_player_fly.body_id = UINT32_MAX;
+        g_prev_vehicle_pos.erase(walker);
+        return;
+    }
+
+    if (!state.initialized) {
+        bool found_pos = false;
+        {
+            std::lock_guard<std::mutex> guard(g_world_mutex);
+            const auto id_it = g_vehicle_ptr_to_id.find(walker);
+            if (id_it != g_vehicle_ptr_to_id.end()) {
+                for (const auto& v : g_vehicles) {
+                    if (v.id == id_it->second) {
+                        state.pos_x = v.pos_x;
+                        state.pos_y = v.pos_y;
+                        state.pos_z = v.pos_z;
+                        found_pos = std::isfinite(state.pos_x) && std::isfinite(state.pos_y) && std::isfinite(state.pos_z);
+                        break;
+                    }
+                }
+            }
+        }
+        if (!found_pos) return;
+        state.initialized = true;
+        state.sim_ptr = sim;
+        state.walker_slot = walker_slot;
+        state.body_id = body_id;
+    }
+
+    if (!state.body_disabled) {
+        set_body_enabled(physics_world, body_id, false);
+        state.body_disabled = true;
+    }
+
+    const float step_dt = clamp_f(dt, 0.001f, 0.1f);
+    double mx = 0.0, my = 0.0, mz = 0.0;
+    float boost = 1.0f;
+    if (is_current_process_foreground()) {
+        const auto key_down = [](int vk) -> bool { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+        const float move_fwd = (key_down('W') ? 1.0f : 0.0f) - (key_down('S') ? 1.0f : 0.0f);
+        const float move_right = (key_down('D') ? 1.0f : 0.0f) - (key_down('A') ? 1.0f : 0.0f);
+        const float move_up = (key_down(VK_SPACE) ? 1.0f : 0.0f) -
+            ((key_down(VK_CONTROL) || key_down('C')) ? 1.0f : 0.0f);
+        if (key_down(VK_SHIFT)) boost = 2.5f;
+
+        const float look_yaw = cam.valid ? cam.yaw : current_yaw;
+        const double fwd_x = cam.valid ? static_cast<double>(cam.dir_x) : static_cast<double>(std::sin(look_yaw));
+        const double fwd_y = cam.valid ? static_cast<double>(cam.dir_y) : 0.0;
+        const double fwd_z = cam.valid ? static_cast<double>(cam.dir_z) : static_cast<double>(-std::cos(look_yaw));
+        const double right_x = static_cast<double>(std::cos(look_yaw));
+        const double right_z = static_cast<double>(std::sin(look_yaw));
+
+        mx = fwd_x * move_fwd + right_x * move_right;
+        my = fwd_y * move_fwd + static_cast<double>(move_up);
+        mz = fwd_z * move_fwd + right_z * move_right;
+        const double len = std::sqrt(mx * mx + my * my + mz * mz);
+        if (len > 1e-4) {
+            const double dist = static_cast<double>(state.speed * boost * step_dt);
+            mx = (mx / len) * dist;
+            my = (my / len) * dist;
+            mz = (mz / len) * dist;
+        } else {
+            mx = my = mz = 0.0;
+        }
+    }
+
+    state.pos_x += mx;
+    state.pos_y += my;
+    state.pos_z += mz;
+    if (bounds.valid) {
+        const double pad = 1.0;
+        if (bounds.max_x - bounds.min_x > 2.0 * pad) {
+            state.pos_x = std::clamp(state.pos_x, static_cast<double>(bounds.min_x) + pad,
+                                     static_cast<double>(bounds.max_x) - pad);
+        }
+        if (bounds.max_z - bounds.min_z > 2.0 * pad) {
+            state.pos_z = std::clamp(state.pos_z, static_cast<double>(bounds.min_z) + pad,
+                                     static_cast<double>(bounds.max_z) - pad);
+        }
+    }
+    float ground_y = 0.0f;
+    if (world_hud_query_height_at(static_cast<float>(state.pos_x), static_cast<float>(state.pos_z), ground_y) &&
+        std::isfinite(ground_y)) {
+        const double min_y = state.noclip ? static_cast<double>(ground_y) - 30.0
+                                          : static_cast<double>(ground_y) + 0.15;
+        const double max_y = static_cast<double>(ground_y) + 400.0;
+        state.pos_y = std::clamp(state.pos_y, min_y, max_y);
+    }
+
+    alignas(32) double pos4[4] = {state.pos_x, state.pos_y, state.pos_z, state.pos_z};
+    relocate_3d(sim, walker_slot, pos4, current_yaw, nullptr);
+
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    g_player_fly.initialized = state.initialized;
+    g_player_fly.body_disabled = state.body_disabled;
+    g_player_fly.pos_x = state.pos_x;
+    g_player_fly.pos_y = state.pos_y;
+    g_player_fly.pos_z = state.pos_z;
+    g_player_fly.sim_ptr = state.sim_ptr;
+    g_player_fly.walker_slot = state.walker_slot;
+    g_player_fly.body_id = state.body_id;
+    g_prev_vehicle_pos.erase(walker);
 }
 
 bool world_hud_get_time(WorldTimeSnapshot& out) {
@@ -3491,6 +3940,13 @@ bool world_hud_get_balance(double& out) {
     return true;
 }
 
+bool world_hud_get_economy_stats(EconomyStatsSnapshot& out) {
+    std::lock_guard<std::mutex> guard(g_world_mutex);
+    if (!g_economy_stats_valid) return false;
+    out = g_economy_stats;
+    return true;
+}
+
 const char* world_hud_change_balance(double value, bool absolute, double& out) {
     std::lock_guard<std::mutex> guard(g_world_mutex);
     if (!g_local_gameplay || !tl_live_sim_ptr || tl_live_sim_ptr != g_active_sim_ptr) {
@@ -3503,6 +3959,10 @@ const char* world_hud_change_balance(double value, bool absolute, double& out) {
     auto* bytes = const_cast<uint8_t*>(static_cast<const uint8_t*>(tl_live_sim_ptr));
     if (!try_write_mem_field(bytes, active_full_profile().credits_off, next)) return "balance_unavailable";
     out = g_balance = next;
+    if (g_economy_stats_valid) {
+        g_economy_stats.balance = next;
+        g_economy_stats.net_change = next - g_economy_stats.starting_balance;
+    }
     return nullptr;
 }
 

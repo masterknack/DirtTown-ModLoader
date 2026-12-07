@@ -238,6 +238,8 @@ struct UiDrawBridge {
     void (*color_swatch)(void* user, const char* label, uint32_t rgba, float size) = nullptr;
     bool (*begin_scroll)(void* user, const char* id, float height) = nullptr;
     void (*end_scroll)(void* user) = nullptr;
+    bool (*is_hovered)(void* user) = nullptr;
+    void (*tooltip)(void* user, const char* text) = nullptr;
     void (*separator)(void* user) = nullptr;
     void (*same_line)(void* user, float spacing) = nullptr;
     void (*spacer)(void* user, float height) = nullptr;

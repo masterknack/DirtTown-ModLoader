@@ -146,10 +146,15 @@ FULL_LOOK_SYNC_27184849_RVA = 0x00A162E0
 FULL_PLAYER_TELEPORT_27184849_CALLS = (
     (0x00CC893A, 0x00CC5B40),
     (0x00CC776F, 0x00CC6DC0),
-    (0x00CD966B, 0x00ED7E50),
+    (0x00CD89A3, 0x00ED9010),
     (0x00CC8967, 0x01B43BE0),
     (0x00ED81E7, 0x00ED44C0),
     (0x01035F96, 0x00ED44C0),
+)
+FULL_PLAYER_FLY_27184849_CALLS = (
+    (0x00ED9099, 0x00ED7E50),
+    (0x00CBDB73, 0x002FFFA0),
+    (0x00CBE28C, 0x002FFFA0),
 )
 FULL_VEHICLE_PLACEMENT_27184849_CALLS = (
     (0x00B1DF6E, 0x01031780),
@@ -559,6 +564,8 @@ def probe_game_executable(exe_path: Path | str) -> dict:
         'cursor_mode_supported': False,
         'world_api_supported': False,
         'player_teleport_supported': False,
+        'vehicle_teleport_supported': False,
+        'player_fly_supported': False,
         'camera_api_supported': False,
         'map_api_supported': False,
         'native_hud_api_supported': False,
@@ -645,6 +652,7 @@ def probe_game_executable(exe_path: Path | str) -> dict:
             'traction_drive_getters': FULL_TRACTION_DRIVE_GETTERS,
             'traction_drive_calls': FULL_TRACTION_DRIVE_GETTER_CALLS,
             'top_speed_calls': (),
+            'fly_calls': (),
             'ship_class_call_rva': FULL_SHIP_CLASS_CALL_RVA,
             'ship_class_rva': FULL_SHIP_CLASS_RVA,
         },
@@ -659,6 +667,7 @@ def probe_game_executable(exe_path: Path | str) -> dict:
             'look_sync_aob': FULL_LOOK_SYNC_27184849_AOB,
             'look_sync_rva': FULL_LOOK_SYNC_27184849_RVA,
             'teleport_calls': FULL_PLAYER_TELEPORT_27184849_CALLS,
+            'fly_calls': FULL_PLAYER_FLY_27184849_CALLS,
             'placement_calls': FULL_VEHICLE_PLACEMENT_27184849_CALLS,
             'model_paint_calls': FULL_VEHICLE_MODEL_PAINT_27184849_CALLS,
             'model_paint_profile_calls': FULL_VEHICLE_MODEL_PAINT_PROFILE_27184849_CALLS,
@@ -812,6 +821,12 @@ def probe_game_executable(exe_path: Path | str) -> dict:
                 result['camera_api_supported'] = camera is not None
                 result['player_teleport_supported'] = result['world_api_supported'] and _direct_calls_present(
                     text_bytes, text_va, full_profile['teleport_calls']
+                )
+                result['vehicle_teleport_supported'] = result['player_teleport_supported']
+                result['player_fly_supported'] = (
+                    result['player_teleport_supported']
+                    and bool(full_profile['fly_calls'])
+                    and _direct_calls_present(text_bytes, text_va, full_profile['fly_calls'])
                 )
                 result['vehicle_placement_supported'] = result['world_api_supported'] and _direct_calls_present(
                     text_bytes, text_va, full_profile['placement_calls']

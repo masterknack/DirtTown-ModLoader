@@ -312,6 +312,10 @@ dt.events.on("menu_enter", clear_session)
 dt.events.on("loading_enter", clear_session)
 
 local has_teleport = dt.has("player_teleport") and dt.has("tick_events")
+local has_vehicle_teleport = has_teleport and dt.has("vehicle_teleport")
+local has_fly = dt.has("player_fly")
+local fly_noclip = true
+local fly_speed = 18
 local vehicle_teleport_offsets = {{4, 0}, {0, 4}, {0, -4}, {-4, 0}}
 local teleport_messages = {
     map_edge = "the destination footprint crosses the map edge",
@@ -330,18 +334,31 @@ local function queue_teleport(request)
         report("A teleport is already queued.", false)
         return
     end
+    local player = local_player()
     request.site = current_site()
+    if request.with_vehicle == nil and player then
+        request.with_vehicle = player.mode == "seated"
+    end
     pending_teleport = request
-    report("Teleport queued for the next gameplay tick.", true)
+    report(request.bring_vehicle and "Vehicle summon queued for the next gameplay tick."
+        or "Teleport queued for the next gameplay tick.", true)
 end
 
 local function queue_undo()
     local site = current_site()
     local player = local_player()
     local session = dt.has("game_session") and dt.game.session()
+    local mode_ok = player and (player.mode == "on_foot"
+        or (has_vehicle_teleport and player.mode == "seated"))
     if not (has_teleport and undo_position and site and undo_position.site == site
-        and player and player.mode == "on_foot" and session and session.local_mutations) then return end
-    queue_teleport({x = undo_position.x, z = undo_position.z, undo = true})
+        and mode_ok and session and session.local_mutations) then return end
+    queue_teleport({
+        x = undo_position.x,
+        z = undo_position.z,
+        yaw = undo_position.yaw,
+        with_vehicle = player.mode == "seated",
+        undo = true,
+    })
 end
 
 local undo_hotkeys = {"Off", "Ctrl+Shift+U", "Alt+U"}
@@ -370,12 +387,52 @@ local function apply_pending_teleport(player)
     local request = pending_teleport
     pending_teleport = nil
     local site = current_site()
-    if (request.site and site ~= request.site) or not player or player.mode ~= "on_foot" then
+    if (request.site and site ~= request.site) or not player then
+        report("Teleport cancelled. Stay on the same site.", false)
+        return
+    end
+    if request.bring_vehicle then
+        if not has_vehicle_teleport or not player.pos then
+            report("Vehicle teleport unavailable on this build.", false)
+            return
+        end
+        local fx = player.dir and player.dir.x or math.sin(player.yaw or 0)
+        local fz = player.dir and player.dir.z or -math.cos(player.yaw or 0)
+        local length = math.sqrt(fx * fx + fz * fz)
+        if length < 0.01 then fx, fz = 0, -1 else fx, fz = fx / length, fz / length end
+        local offset = vehicle_teleport_offsets[request.attempt or 1]
+        local dest = {
+            x = player.pos.x + fx * (offset[1] * 1.5) - fz * (offset[2] * 1.5),
+            z = player.pos.z + fz * (offset[1] * 1.5) + fx * (offset[2] * 1.5),
+        }
+        local ok, reason, detail = dt.vehicle.teleport(request.bring_vehicle, dest)
+        if not ok and (reason == "destination_blocked" or reason == "position_outside_map")
+            and (request.attempt or 1) < #vehicle_teleport_offsets then
+            request.attempt = (request.attempt or 1) + 1
+            pending_teleport = request
+            report("Checking another clear spot for the vehicle.", true)
+            return
+        end
+        report(ok and "Vehicle brought to your location."
+            or ("Vehicle teleport rejected: " .. (teleport_messages[detail] or tostring(reason)) .. "."), ok)
+        return
+    end
+    local seated = player.mode == "seated"
+    if seated and not (has_vehicle_teleport and request.with_vehicle) then
         report("Teleport cancelled. Stay on foot on the same site.", false)
         return
     end
-    local before = {x = player.pos.x, z = player.pos.z, site = site}
-    local destination = request
+    if not seated and request.with_vehicle then
+        report("Teleport cancelled. Stay in the vehicle on the same site.", false)
+        return
+    end
+    local before = {x = player.pos.x, z = player.pos.z, yaw = player.yaw, site = site, with_vehicle = seated}
+    local destination = {
+        x = request.x,
+        z = request.z,
+        yaw = request.yaw,
+        with_vehicle = seated and has_vehicle_teleport or false,
+    }
     if request.vehicle then
         local vehicle = dt.vehicle.get(request.vehicle)
         if not vehicle then
@@ -389,9 +446,10 @@ local function apply_pending_teleport(player)
             return
         end
         fx, fz = fx / length, fz / length
+        local scale = seated and 2.25 or 1.0
         local offset = vehicle_teleport_offsets[request.attempt]
-        destination = {x = vehicle.pos.x + fx * offset[1] - fz * offset[2],
-                       z = vehicle.pos.z + fz * offset[1] + fx * offset[2]}
+        destination.x = vehicle.pos.x + fx * offset[1] * scale - fz * offset[2] * scale
+        destination.z = vehicle.pos.z + fz * offset[1] * scale + fx * offset[2] * scale
     end
     local ok, reason, detail = dt.player.teleport(destination)
     if request.vehicle and (reason == "destination_blocked" or reason == "position_outside_map")
@@ -406,7 +464,8 @@ local function apply_pending_teleport(player)
         if request.undo then undo_position = nil
         elseif before.site then undo_position = before end
     end
-    local success = request.undo and "Previous position restored." or "Player teleport applied."
+    local success = request.undo and "Previous position restored."
+        or (seated and "Vehicle teleport applied." or "Player teleport applied.")
     report(ok and success or ("Teleport rejected: " .. (teleport_messages[detail] or tostring(reason)) .. "."), ok)
 end
 
@@ -489,7 +548,13 @@ local function draw_teleport_options(ui, map, player)
             local valid = type(waypoint) == "table" and type(waypoint.x) == "number"
                 and type(waypoint.z) == "number" and waypoint.x >= bounds.min_x and waypoint.x <= bounds.max_x
                 and waypoint.z >= bounds.min_z and waypoint.z <= bounds.max_z
-            ui.text(valid and string.format("Waypoint %d: X %.1f  Z %.1f m", waypoint_index, waypoint.x, waypoint.z)
+            local dist_text = ""
+            if valid and player and player.pos then
+                local dx, dz = waypoint.x - player.pos.x, waypoint.z - player.pos.z
+                dist_text = string.format(" (%.0f m)", math.sqrt(dx * dx + dz * dz))
+            end
+            ui.text(valid and string.format("Waypoint %d: X %.1f  Z %.1f m%s",
+                waypoint_index, waypoint.x, waypoint.z, dist_text)
                 or ("Waypoint " .. waypoint_index .. " is empty or outside this site's bounds."), "muted")
             local save = ui.button("Save current position to slot")
             local clear = valid and ui.button("Clear waypoint slot")
@@ -572,6 +637,10 @@ local function ui_toggle(ui, label, value)
     return ui.checkbox(label, value)
 end
 
+local function ui_tooltip(ui, text)
+    if type(ui.tooltip) == "function" then ui.tooltip(text) end
+end
+
 local function ui_combo(ui, label, items, index, prev_lbl, next_lbl)
     if type(ui.combo) == "function" then return ui.combo(label, items, index) end
     local next_idx, changed = index, false
@@ -620,6 +689,63 @@ local function draw_player(ui)
     end
     local stats_line = format_session_stats()
     if stats_line then ui.text(stats_line, "muted") end
+    if has_fly then
+        ui.separator()
+        local fly_state = dt.player.fly and dt.player.fly() or nil
+        local fly_active = fly_state and fly_state.active == true or false
+        if fly_state then
+            fly_noclip = fly_state.noclip
+            fly_speed = fly_state.speed or fly_speed
+        end
+        if type(ui.badge) == "function" and fly_active then
+            ui_badge(ui, fly_noclip and "NOCLIP" or "FLY", "live")
+            ui.same_line()
+        end
+        if player.mode ~= "on_foot" then
+            ui.text("Fly / No Clip requires being on foot.", "muted")
+        elseif session and not session.local_mutations then
+            ui.text("Fly / No Clip requires local gameplay.", "muted")
+        else
+            local next_fly, fly_changed = ui_toggle(ui, "Fly / No Clip", fly_active)
+            ui_tooltip(ui, "W/A/S/D along camera, Space up, Ctrl/C down, Shift 2.5x boost. Auto-restores on vehicle entry or unload.")
+            if fly_changed then
+                local ok, err = dt.player.set_fly(next_fly, {noclip = fly_noclip, speed = fly_speed})
+                report(ok and (next_fly and (fly_noclip and "No Clip enabled." or "Fly enabled.")
+                    or "Fly / No Clip disabled.") or ("Fly rejected: " .. tostring(err)), ok)
+            end
+            ui.same_line()
+            local next_noclip, nc_changed = ui_toggle(ui, "No Clip", fly_noclip)
+            ui_tooltip(ui, "When OFF, Fly stays above terrain ground. When ON, collisions and terrain floor are disabled.")
+            if nc_changed then
+                fly_noclip = next_noclip
+                if fly_active then
+                    dt.player.set_fly(true, {noclip = fly_noclip, speed = fly_speed})
+                end
+            end
+            local next_speed, sp_changed = ui.slider("Flight speed (m/s)", fly_speed, 2, 120, 2, "m/s")
+            if sp_changed then
+                fly_speed = next_speed
+                if fly_active then
+                    dt.player.set_fly(true, {noclip = fly_noclip, speed = fly_speed})
+                end
+            end
+            if type(ui.presets) == "function" then
+                local p_spd, p_changed = ui.presets(nil, {
+                    {label = "10", value = 10}, {label = "20", value = 20},
+                    {label = "45", value = 45}, {label = "90", value = 90},
+                }, math.floor(fly_speed + 0.5))
+                if p_changed then
+                    fly_speed = p_spd
+                    if fly_active then
+                        dt.player.set_fly(true, {noclip = fly_noclip, speed = fly_speed})
+                    end
+                end
+            end
+            if fly_active then
+                ui.text("Controls: W/A/S/D move, Space up, Ctrl/C down, Shift 2.5x", "muted")
+            end
+        end
+    end
     if dt.has("map_api") then
         if ui.button("Mark current position") then
             local ok = dt.map.set_marker("trainer_position", {
@@ -636,11 +762,15 @@ local function draw_player(ui)
         end
     end
     if has_teleport then
-        if player.mode ~= "on_foot" then
+        local can_teleport_here = player.mode == "on_foot" or (has_vehicle_teleport and player.mode == "seated")
+        if not can_teleport_here then
             ui.text("Leave the vehicle to teleport.", "muted")
         elseif session and not session.local_mutations then
             ui.text("Teleport requires local gameplay.", "muted")
         else
+            if player.mode == "seated" and has_vehicle_teleport then
+                ui.text("Seated teleport moves your current vehicle with you.", "muted")
+            end
             if undo_position and map and undo_position.site == map.id and session and session.local_mutations
                 and ui.button("Undo last teleport") then
                 queue_undo()
@@ -656,7 +786,9 @@ local function draw_player(ui)
                 local vehicles = dt.vehicle.list()
                 local targets = {}
                 for _, vehicle in ipairs(vehicles) do
-                    if vehicle.name ~= "walker" then targets[#targets + 1] = vehicle end
+                    if vehicle.name ~= "walker" and vehicle.id ~= player.id then
+                        targets[#targets + 1] = vehicle
+                    end
                 end
                 if #targets > 0 then
                     target_vehicle_index = math.min(target_vehicle_index, #targets)
@@ -668,9 +800,47 @@ local function draw_player(ui)
                         target_vehicle_index = target_vehicle_index % #targets + 1
                     end
                     local target = targets[target_vehicle_index]
-                    ui.text(string.format("Target: %s (%d / %d)", target.name, target_vehicle_index, #targets))
+                    local tdx = (target.pos and target.pos.x or 0) - player.pos.x
+                    local tdz = (target.pos and target.pos.z or 0) - player.pos.z
+                    local tdist = math.sqrt(tdx * tdx + tdz * tdz)
+                    ui.text(string.format("Target: %s (%d / %d) — %.0f m",
+                        target.name, target_vehicle_index, #targets, tdist))
                     if ui.button("Teleport next to vehicle") then
                         queue_teleport({vehicle = target.id, attempt = 1})
+                    end
+                    if has_vehicle_teleport and player.mode == "on_foot" then
+                        ui.same_line()
+                        if ui.button("Bring vehicle here") then
+                            queue_teleport({bring_vehicle = target.id, attempt = 1})
+                        end
+                        ui_tooltip(ui, "Relocates the selected vehicle to a clear spot near you.")
+                    end
+                    if type(ui.section) == "function" and type(ui.begin_scroll) == "function"
+                        and ui.section(string.format("Vehicle roster (%d)", #targets), false) then
+                        if ui.begin_scroll("trainer_roster", math.min(180, #targets * 30 + 16)) then
+                            for idx, v in ipairs(targets) do
+                                local dx = (v.pos and v.pos.x or 0) - player.pos.x
+                                local dz = (v.pos and v.pos.z or 0) - player.pos.z
+                                local dist = math.sqrt(dx * dx + dz * dz)
+                                ui_row(ui, string.format("#%d %s", idx, v.name), string.format("%.0f m", dist))
+                                local go = (type(ui.small_button) == "function" and ui.small_button("Go##r" .. v.id))
+                                    or ui.button("Go##r" .. v.id)
+                                if go then
+                                    target_vehicle_index = idx
+                                    queue_teleport({vehicle = v.id, attempt = 1})
+                                end
+                                if has_vehicle_teleport and player.mode == "on_foot" then
+                                    ui.same_line()
+                                    local bring = (type(ui.small_button) == "function" and ui.small_button("Bring##r" .. v.id))
+                                        or ui.button("Bring##r" .. v.id)
+                                    if bring then
+                                        target_vehicle_index = idx
+                                        queue_teleport({bring_vehicle = v.id, attempt = 1})
+                                    end
+                                end
+                            end
+                        end
+                        ui.end_scroll()
                     end
                 end
             end
@@ -695,6 +865,17 @@ local function draw_credits(ui)
         return
     end
     ui.text(string.format("Balance: %.2f credits", balance))
+    if type(dt.economy.stats) == "function" then
+        local econ = dt.economy.stats()
+        if econ then
+            ui_row(ui, "Starting balance", string.format("%.2f", econ.starting_balance), "muted")
+            ui_row(ui, "Total sales", string.format("+%.2f", econ.total_sales), "ok")
+            ui_row(ui, "Recovery paid", string.format("-%.2f", econ.recovery_paid),
+                econ.recovery_paid > 0 and "warn" or "muted")
+            ui_row(ui, "Net change", string.format("%+.2f", econ.net_change),
+                econ.net_change >= 0 and "ok" or "warn")
+        end
+    end
     ui.text("Credit changes can persist in your save.", "muted")
     for i, step in ipairs(amount_steps) do
         if i > 1 then ui.same_line() end
@@ -1008,6 +1189,36 @@ local function draw_vehicle(ui)
                 ("Restore incomplete: " .. tostring(force_error or power_error)), restored)
         end
     end
+    if has_range or has_live_top_speed or physics or traction then
+        ui.separator()
+        if ui.button("Restore all live tuning") then
+            local all_ok = true
+            local first_err
+            local function clear_prop(prop, stock_val)
+                local ok, err = dt.vehicle.set(vehicle.id, prop, nil)
+                if ok then
+                    if stock_val ~= nil then live_pending[prop] = {value = stock_val} end
+                else
+                    all_ok = false
+                    first_err = first_err or err
+                end
+            end
+            if has_range then clear_prop("range", nil) end
+            if has_live_top_speed then clear_prop("top_speed", vehicle.stock_top_speed) end
+            if physics then
+                clear_prop("engine_torque", physics.stock_engine_torque)
+                clear_prop("engine_max_rpm", physics.stock_engine_max_rpm)
+                if physics.gear_ratio_scale then clear_prop("gear_ratio_scale", 1) end
+            end
+            if traction then
+                clear_prop("rimpull", traction.stock_rimpull)
+                clear_prop("engine_power", traction.stock_engine_power)
+            end
+            report(all_ok and "All live vehicle tuning restored."
+                or ("Restore incomplete: " .. tostring(first_err)), all_ok)
+        end
+        ui_tooltip(ui, "Releases drive range, live top speed, engine, and traction overrides for this vehicle.")
+    end
 end
 
 local delivery_errors = {
@@ -1211,7 +1422,24 @@ end
 
 local compact_hud_id = "trainer_compact_hud"
 local compact_hud_key = "compact_hud_enabled"
+local compact_hud_opts_key = "compact_hud_opts"
 local compact_hud_enabled = dt.has("storage") and dt.storage.get(compact_hud_key) == true
+local compact_hud_opts = {heading = true, rpm = true, stats = false, fly = true}
+if dt.has("storage") then
+    local saved_opts = dt.storage.get(compact_hud_opts_key)
+    if type(saved_opts) == "table" then
+        for k in pairs(compact_hud_opts) do
+            if type(saved_opts[k]) == "boolean" then compact_hud_opts[k] = saved_opts[k] end
+        end
+    end
+end
+
+local compass_dirs = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"}
+local function format_compass(yaw)
+    local deg = math.deg(yaw or 0) % 360
+    local idx = math.floor((deg + 22.5) / 45) % 8 + 1
+    return string.format("%.0f deg %s", deg, compass_dirs[idx])
+end
 
 local function draw_compact_hud(ui)
     local player = dt.has("player_api") and dt.player.current()
@@ -1224,9 +1452,37 @@ local function draw_compact_hud(ui)
     end
     local vehicle = dt.has("vehicle_api") and dt.vehicle.active()
     if vehicle and vehicle.speed_kmh then
-        ui.text(string.format("%s  %.1f km/h", vehicle.name, vehicle.speed_kmh))
+        local line = string.format("%s  %.1f km/h", vehicle.name, vehicle.speed_kmh)
+        if compact_hud_opts.rpm and vehicle.rpm then
+            line = line .. string.format("  |  %.0f RPM", vehicle.rpm)
+        end
+        ui.text(line)
     elseif player.speed_kmh then
         ui.text(string.format("Speed  %.1f km/h", player.speed_kmh))
+    end
+    if compact_hud_opts.heading and player.yaw then
+        ui.text("Heading  " .. format_compass(player.yaw), "muted")
+    end
+    if compact_hud_opts.fly and has_fly and type(dt.player.fly) == "function" then
+        local fly_state = dt.player.fly()
+        if fly_state and fly_state.active then
+            ui.text(string.format("%s  %.0f m/s", fly_state.noclip and "NOCLIP" or "FLY", fly_state.speed or 0), "ok")
+        end
+    end
+    if compact_hud_opts.stats then
+        local s = format_session_stats()
+        if s then ui.text(s, "muted") end
+    end
+end
+
+local function toggle_compact_opt(key)
+    local old = compact_hud_opts[key]
+    compact_hud_opts[key] = not old
+    if dt.has("storage") then
+        if not (dt.storage.set(compact_hud_opts_key, compact_hud_opts) and dt.storage.save()) then
+            compact_hud_opts[key] = old
+            report("Could not save compact HUD option.", false)
+        end
     end
 end
 
@@ -1244,6 +1500,21 @@ local function draw_hud(ui)
             end
         else
             report("Compact HUD unavailable on this build.", false)
+        end
+    end
+    if compact_hud_enabled then
+        local _, h_ch = ui_toggle(ui, "Heading", compact_hud_opts.heading)
+        if h_ch then toggle_compact_opt("heading") end
+        ui.same_line()
+        local _, r_ch = ui_toggle(ui, "RPM", compact_hud_opts.rpm)
+        if r_ch then toggle_compact_opt("rpm") end
+        ui.same_line()
+        local _, s_ch = ui_toggle(ui, "Stats", compact_hud_opts.stats)
+        if s_ch then toggle_compact_opt("stats") end
+        if has_fly then
+            ui.same_line()
+            local _, f_ch = ui_toggle(ui, "Fly", compact_hud_opts.fly)
+            if f_ch then toggle_compact_opt("fly") end
         end
     end
     if not dt.has("storage") then ui.text("Compact HUD preference lasts for this session.", "muted") end

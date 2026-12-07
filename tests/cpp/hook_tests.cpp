@@ -1574,8 +1574,22 @@ int main() {
             assert(dt.vehicle.result(42) == nil)
             assert(not pcall(dt.vehicle.remove, 0))
             assert(not dt.has("player_teleport"))
+            assert(not dt.has("vehicle_teleport"))
+            assert(not dt.has("player_fly"))
             local moved, move_reason = dt.player.teleport({x = 10, z = 20})
             assert(moved == false and move_reason == "unsupported_build")
+            moved, move_reason = dt.player.teleport(10, 20, {with_vehicle = true})
+            assert(moved == false and move_reason == "unsupported_build")
+            moved, move_reason = dt.vehicle.teleport(act.id, {x = 10, z = 20})
+            assert(moved == false and move_reason == "unsupported_build")
+            moved, move_reason = dt.vehicle.teleport(0, 10, 20)
+            assert(moved == false and move_reason == "vehicle_not_found")
+            assert(dt.player.fly() == nil)
+            local fly_ok, fly_reason = dt.player.set_fly(true, {noclip = true, speed = 25})
+            assert(fly_ok == false and fly_reason == "unsupported_build")
+            fly_ok, fly_reason = dt.player.set_fly("bad")
+            assert(fly_ok == false and fly_reason == "invalid_enabled")
+            assert(dt.economy.stats() == nil)
             for _, point in ipairs({{}, {x = 1, z = math.huge}, {x = 1e100, z = -1}}) do
                 moved, move_reason = dt.player.teleport(point)
                 assert(moved == false and move_reason == "invalid_position")
@@ -1845,6 +1859,8 @@ int main() {
             int scroll_ends = 0;
             int colored_progress = 0;
             int slider_tracks = 0;
+            int tooltips = 0;
+            bool hover_on = true;
             bool drag_first_slider = true;
             std::string click_prefix;
         } rich{};
@@ -1877,6 +1893,8 @@ int main() {
         rich_bridge.color_swatch = [](void* u, const char*, uint32_t, float) { ++static_cast<RichUiState*>(u)->swatches; };
         rich_bridge.begin_scroll = [](void* u, const char*, float) { ++static_cast<RichUiState*>(u)->scroll_begins; return true; };
         rich_bridge.end_scroll = [](void* u) { ++static_cast<RichUiState*>(u)->scroll_ends; };
+        rich_bridge.is_hovered = [](void* u) { return static_cast<RichUiState*>(u)->hover_on; };
+        rich_bridge.tooltip = [](void* u, const char* txt) { if (txt && *txt) ++static_cast<RichUiState*>(u)->tooltips; };
         rich_bridge.separator = [](void*) {};
         rich_bridge.same_line = [](void*, float) {};
         rich_bridge.spacer = [](void*, float) {};
@@ -1892,6 +1910,8 @@ int main() {
                 local nt, tc = ui.tabs({"One", "Two"}, tab, 2)
                 if tc then tab = nt; saw_tab = true end
                 ui.row("Speed", "42 km/h", "ok")
+                assert(ui.is_hovered() == true)
+                assert(ui.tooltip("Current vehicle speed") == true)
                 ui.badge("LIVE", "live")
                 ui.banner("Ready", "ok")
                 ui.progress(0.5, "Load", "info")
@@ -1950,7 +1970,7 @@ int main() {
         script_host_render_ui_panels(rich_bridge);
 
         if (rich.rows < 5 || rich.badges < 5 || rich.banners < 5 || rich.swatches < 10 ||
-            rich.colored_progress < 5 || rich.scroll_begins != rich.scroll_ends || rich.scroll_begins < 6) {
+            rich.colored_progress < 5 || rich.tooltips < 5 || rich.scroll_begins != rich.scroll_ends || rich.scroll_begins < 6) {
             return 205;
         }
         const std::string check_lua = R"LUA(

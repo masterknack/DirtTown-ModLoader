@@ -243,6 +243,17 @@ function dt_ui_draw.progress(fraction, label, color) end
 ---Draw a horizontal divider line.
 function dt_ui_draw.separator() end
 
+---Return true when the mouse cursor is hovering over the previous widget drawn in this panel.
+---Requires capability `"ui_widgets"`. Always false inside non-interactive HUD overlays.
+---@return boolean hovered
+function dt_ui_draw.is_hovered() end
+
+---Show a floating tooltip bubble if the previous widget in this panel is hovered.
+---Returns whether the previous widget was hovered. Requires capability `"ui_widgets"`.
+---@param text string Tooltip text
+---@return boolean hovered
+function dt_ui_draw.tooltip(text) end
+
 ---Place the next widget on the same horizontal row.
 ---@param spacing? number Horizontal spacing in pixels
 function dt_ui_draw.same_line(spacing) end
@@ -779,6 +790,17 @@ function dt_vehicle.count() end
 ---@return string? reason
 function dt_vehicle.set(id, property, value) end
 
+---Relocate a live vehicle (and any seated local player / attached machines) on a valid gameplay tick.
+---Requires capability `"vehicle_teleport"`. Validates native footprint clearance and map bounds.
+---@param id integer Live vehicle snapshot ID
+---@param destination { x: number, z: number, yaw?: number }|number World destination table or X coordinate in metres
+---@param z? number World Z coordinate when passing numeric coordinates
+---@param yaw? number Optional heading in radians
+---@return boolean applied
+---@return string? reason
+---@return ("map_edge"|"water"|"slope"|"solid")? detail Native clearance detail when recognized.
+function dt_vehicle.teleport(id, destination, z, yaw) end
+
 ---Return allowlisted entries from the game's current ship catalogue.
 ---Returns an empty list until the catalogue is ready or outside local gameplay.
 ---@return DtVehicleSpawnOption[]
@@ -870,6 +892,12 @@ function dt_game.clear_feature(id) end
 ---@class DtPlayerSnapshot : DtVehicleSnapshot
 ---@field mode "on_foot"|"seated" The transform belongs to the walker or occupied machine respectively
 
+---@class DtPlayerFlyState
+---@field active boolean True while free flight / noclip is active
+---@field noclip boolean True when terrain floor clamp and solid collisions are disabled
+---@field speed number Flight speed in m/s (2..120)
+---@field pos DtVec3 Current world position in metres
+
 ---@class DtPlayerApi
 local dt_player = {}
 
@@ -877,13 +905,35 @@ local dt_player = {}
 ---@return DtPlayerSnapshot|nil
 function dt_player.current() end
 
----Relocate the on-foot local player on a valid gameplay tick.
----The engine preserves heading and validates clearance and ground. At most one native relocation attempt per tick across callers.
----@param destination { x: number, z: number } World coordinates in metres
+---Relocate the local player (on foot, or together with the currently occupied vehicle when `with_vehicle` is not false) on a valid gameplay tick.
+---The engine preserves heading unless `yaw` is supplied and validates clearance and ground. At most one native relocation attempt per tick across callers.
+---@param destination { x: number, z: number, yaw?: number, with_vehicle?: boolean }|number World coordinates in metres
+---@param z? number World Z coordinate when passing numeric coordinates
+---@param opts? { yaw?: number, with_vehicle?: boolean }|number Optional yaw or options table
 ---@return boolean applied
 ---@return string? reason
 ---@return ("map_edge"|"water"|"slope"|"solid")? detail Native clearance detail when recognized.
-function dt_player.teleport(destination) end
+function dt_player.teleport(destination, z, opts) end
+
+---Read the current local player Fly / No Clip state on a verified build (`player_fly` capability).
+---@return DtPlayerFlyState|nil
+function dt_player.fly() end
+
+---Toggle local player Fly / No Clip mode on foot (`player_fly` capability).
+---While active, W/A/S/D moves along camera look, Space ascends, Ctrl/C descends, and Shift boosts speed 2.5x.
+---Automatically disables and restores native physics on vehicle entry, map unload, or mod unload.
+---@param enabled boolean
+---@param opts? { noclip?: boolean, speed?: number } Optional mode flags (`noclip` default true, `speed` 2..120 m/s)
+---@return boolean applied
+---@return string? reason
+function dt_player.set_fly(enabled, opts) end
+
+---@class DtEconomyStats
+---@field balance number Current credit balance
+---@field starting_balance number Site starting credit balance
+---@field total_sales number Cumulative revenue earned from sales
+---@field recovery_paid number Cumulative recovery fees paid
+---@field net_change number Net balance change since starting balance
 
 ---@class DtEconomyApi
 local dt_economy = {}
@@ -891,6 +941,10 @@ local dt_economy = {}
 ---Read the local game's last sampled native credit balance.
 ---@return number|nil balance
 function dt_economy.balance() end
+
+---Read read-only native economy counters for the current local site (`economy_api`).
+---@return DtEconomyStats|nil stats
+function dt_economy.stats() end
 
 ---Add positive credits during a gameplay tick. Normal game saves can retain this change.
 ---@param amount number
@@ -967,7 +1021,7 @@ function dt_paint.set_model_part(model, part, r, g, b, save_in_profile) end
 dt = {}
 
 ---Check whether an optional SDK capability is active on this build.
----@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"ui_widgets"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_top_speed"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"economy_api"|"paint_shop_api"|string
+---@param capability "logging"|"resource_patch"|"toml_patch"|"toml_doc"|"storage"|"in_game_ui"|"hud_api"|"ui_widgets"|"frame_events"|"tick_events"|"input_api"|"world_api"|"camera_api"|"map_api"|"native_hud_api"|"native_hud_windows"|"vehicle_api"|"vehicle_tuning"|"vehicle_physics"|"vehicle_traction"|"vehicle_top_speed"|"vehicle_teleport"|"vehicle_lifecycle"|"vehicle_placement"|"vehicle_spawn_catalog"|"vehicle_model_paint"|"vehicle_model_paint_profile"|"entity_api"|"game_features"|"game_session"|"weather_control"|"env_control"|"player_api"|"player_teleport"|"player_fly"|"economy_api"|"paint_shop_api"|string
 ---@return boolean
 function dt.has(capability) end
 

@@ -143,6 +143,7 @@ void __fastcall sim_step_detour(void* sim) {
         world_hud_capture_sim_snapshot(sim, dt);
         world_hud_process_vehicle_commands(sim);
         script_host_dispatch_tick(dt, tick_num);
+        world_hud_step_player_fly(sim, dt);
     } catch (...) {
         // Keep the simulation loop resilient to any unexpected failure.
     }
