@@ -1,6 +1,6 @@
 # DirtTown ModLoader SDK
 
-Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.12-dev1` supports the full Windows x64 game (App ID `5275590`) on verified builds `27140130` and `27184849` through Dynamic Overlay. Build `27184849` adds live per-vehicle top-speed tuning (`vehicle_top_speed`); in-game acceptance testing on `27184849` is pending. Check optional capabilities with `dt.has(...)` before using them.
+Guides, starter templates, LuaLS types, and runnable examples for Dirt Town on Steam. SDK `v0.8.12-dev2` supports the full Windows x64 game (App ID `5275590`) on verified builds `27140130` and `27184849` through Dynamic Overlay. Build `27184849` adds live per-vehicle top-speed tuning (`vehicle_top_speed`); in-game acceptance testing on `27184849` is pending. Check optional capabilities with `dt.has(...)` before using them.
 
 ## Start Here
 
@@ -30,7 +30,7 @@ Stable releases ship two SDK archives:
 - **`DirtTown-ModLoader-SDK-vX.Y.Z.zip`** — guides (`sdk/docs/`), architecture spec (`DESIGN.md`), LuaLS stubs (`sdk/lua/`), and starter templates (`sdk/templates/`), without example mod folders.
 - **`DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`** — full SDK including runnable example mods under `sdk/examples/`.
 
-## What's new in 0.8.12-dev1
+## What's new in 0.8.12-dev2
 
 - **Full Steam build `27184849` port**: adds verified AOB signatures, input action table (`105` actions), UI/HUD/paint/world/vehicle hook profiles, and pre-launch PE probing for Steam public build `27184849` alongside `27140130` (runtime in-game testing pending).
 - **Live vehicle top-speed API (`vehicle_top_speed`)**: `dt.vehicle.set(id, "top_speed", value)` (50–150% of `stock_top_speed`, m/s) for supported wheel and traction drives on build `27184849`, using an instance-local shadow copy with automatic rollback on seat exit, map unload, or mod unload.
