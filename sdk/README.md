@@ -1,7 +1,7 @@
 # DirtTown ModLoader SDK
 
 <!-- sdk-meta-start -->
-- **SDK / ModLoader Version:** `0.8.13-dev9`
+- **SDK / ModLoader Version:** `0.8.13`
 - **Verified Steam Builds (App ID `5275590`):** `27140130`, `27184849`
 <!-- sdk-meta-end -->
 
@@ -69,7 +69,7 @@ Included in `DirtTown-ModLoader-SDK-Examples-vX.Y.Z.zip`. Copy any folder (or zi
 | [`examples/lua_vehicle_lifecycle/`](examples/lua_vehicle_lifecycle/) | Native vehicle delivery, placement, return, and entity roster | `vehicle_lifecycle`, `vehicle_placement`, `entity_api` |
 | [`examples/lua_credit_manager/`](examples/lua_credit_manager/) | Local player snapshot and native credit balance controls | `player_api`, `economy_api`, `tick_events` |
 | [`examples/lua_workshop_teal/`](examples/lua_workshop_teal/) | Custom swatch registration in the forward-station paint shop | `paint_shop_api` |
-| [`examples/lua_trainer/`](examples/lua_trainer/) | Full reference mod (**Dirt Town Trainer 1.0.0**): dynamic heightmap teleport, Fly/No Clip, vehicle tuning/delivery/paint, economy charts, compact HUD, and gear settings | `in_game_ui`, `ui_widgets`, `mod_config`, + optional gameplay APIs |
+| [`examples/lua_trainer/`](examples/lua_trainer/) | Full reference mod (**Dirt Town Trainer 1.0.1**): dynamic heightmap teleport, Fly/No Clip, vehicle tuning/delivery/paint, economy charts, compact HUD, live HUD list, and gear settings | `in_game_ui`, `ui_widgets`, `mod_config`, + optional gameplay APIs |
 
 ---
 

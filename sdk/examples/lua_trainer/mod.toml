@@ -1,9 +1,9 @@
 [mod]
 id = "lua-trainer"
 name = "Dirt Town Trainer"
-version = "1.0.0"
+version = "1.0.1"
 author = "MasterKnack"
-description = "Reference 0.8.12 trainer: interactive dynamic heightmap teleport, Fly/No Clip, credits & economy analytics, weather/sky, live & restart vehicle tuning, delivery, paint, and HUD controls."
+description = "Singleplayer Trainer: interactive dynamic heightmap teleport, Fly/No Clip, credits & economy analytics, weather/sky, live & restart vehicle tuning, delivery, paint, and live Native HUD controls."
 enabled = true
 priority = 0
 

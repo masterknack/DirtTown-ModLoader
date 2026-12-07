@@ -39,9 +39,10 @@ dt.ui.panel(id, title, draw_fn, {
     anchor = "top_right",   -- Optional resolution-adaptive anchor: "top_left"|"top_center"|"top_right"|"bottom_left"|"bottom_center"|"bottom_right"
     offset_x = -16,         -- Optional X offset from anchor (defaults to 16px inward for left/right anchors, 0 for center)
     offset_y = 16,          -- Optional Y offset from anchor (defaults to 16px inward for top/bottom anchors)
-    width = 300,            -- Content width in pixels (180..900)
+    width = 300,            -- Content width in pixels (180..900; 80..900 for frameless HUDs)
     open = true,            -- Starts visible (can be toggled with dt.ui.set_open or hotkey)
     hud = false,            -- true = fixed HUD overlay without close button; false = draggable panel
+    frameless = false,      -- Optional (`hud = true`): omit warm-paper background & title header bar (`v0.8.13+`)
     show_in = "gameplay",   -- "gameplay" (default), "menu", "loading", or "all"
     hotkey = "F9",          -- Optional per-panel toggle shortcut (e.g. "F9", "Alt+T", "Ctrl+Shift+M")
     auto_cursor = true,     -- Optional (non-HUD): unlock mouse cursor on open in gameplay, lock back on close (hotkey or X)
@@ -127,7 +128,7 @@ The `ui` table passed to `draw_fn(ui)` is strictly scoped to that draw pass (cal
 | `ui.begin_columns(count)` / `ui.next_column()` / `ui.end_columns()` | — | Multi-column layout (`1..4` equal-width columns, auto-unwound on error) (`v0.8.12+`) |
 | `ui.plot_lines(label?, values [, opts])` | — | Dynamic real-time line chart (`opts = { min, max, height, color, overlay }`) with hover crosshair (`v0.8.12+`) |
 | `ui.plot_bars(label?, values [, opts])` | — | Dynamic vertical bar chart / histogram with hover readout (`v0.8.12+`) |
-| `ui.canvas(id, w, h, commands)` | `clicked, rx, ry, hovered` | Interactive 2D vector canvas (`rect`, `border`, `line`, `dot`, `text` commands, up to 256) (`v0.8.12+`) |
+| `ui.canvas(id, w, h, commands)` | `clicked, rx, ry, hovered` | Interactive 2D vector canvas (`rect`, `border`, `line`, `dot`, `circle`, `ring`, `arc`, `tri`, `clear`, aligned `text`, up to 512 commands) (`v0.8.12+` / v2 `v0.8.13+`) |
 | `ui.pixel_image(label?, w, h, pixels [, scale])` | — | Procedural dynamic pixel grid / heatmap / heightmap preview (`1..64 × 1..64`, RLE-batched) (`v0.8.12+`) |
 | `ui.image(img [, opts])` | `clicked, rx, ry, hovered` | Retained dynamic RGBA32 surface (`1..128 × 1..128`) created via `dt.ui.create_image` with `:blit_heightmap` and vector `overlays` (`v0.8.12+`) |
 | `ui.map_circle(id [, opts])` | `clicked, info` | Circular topographic minimap (`site_minimap`) with exact map-bounds polygon clipping, rotated `site_map` / `minimap` textures, compass bezel (`N`/`E`/`S`/`W`), top clock pill, player chevron, vehicles, and markers (`v0.8.13+`) |

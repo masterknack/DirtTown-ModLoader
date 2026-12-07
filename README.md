@@ -5,20 +5,20 @@
 
 Resource-replacement and sandboxed Lua 5.4 mod loader, native in-game **MODS** manager, and Steam session launcher for **Dirt Town** on Windows.
 
-- **Version documented** `v0.8.12`. [GitHub Releases](https://github.com/masterknack/DirtTown-ModLoader/releases)
+- **Version documented** `v0.8.13`. [GitHub Releases](https://github.com/masterknack/DirtTown-ModLoader/releases)
 - **Release packages:**
-  - **Players (Windows x64):** `DirtTown-ModLoader-v0.8.12-win64.zip`
-  - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.12.zip`
-  - **Mod creators (SDK, with examples):** `DirtTown-ModLoader-SDK-Examples-v0.8.12.zip`
+  - **Players (Windows x64):** `DirtTown-ModLoader-v0.8.13-win64.zip`
+  - **Mod creators (SDK, without examples):** `DirtTown-ModLoader-SDK-v0.8.13.zip`
+  - **Mod creators (SDK, with examples):** `DirtTown-ModLoader-SDK-Examples-v0.8.13.zip`
 - **Verified Steam releases:** Dirt Town for Windows x64, App ID `5275590`, builds **`27184849`** and **`27140130`**. On later builds, `--diagnose-build` and fail-closed external compatibility profiles (`modloader/compat/<sha256>.json`) streamline updates, Dynamic Overlay requires matching resource signatures, and optional engine APIs activate only when their checks pass. Default launch falls back to Archive Mode if the resource hook is unavailable.
 - **Documentation:** [Changelog](CHANGELOG.md) | [Security Policy](SECURITY.md) | [Hook details](src/hook/README.md) | [Modding SDK](sdk/README.md) | [Capabilities & Compatibility](sdk/docs/CAPABILITIES_AND_COMPATIBILITY.md) | [SDK Design](sdk/DESIGN.md) | [Release process](RELEASING.md) | [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap)
 
-## What's new in 0.8.12
+## What's new in 0.8.13
 
-- **Steam build `27184849` & Game-Build Compatibility Layer:** Full Dynamic Overlay, native **MODS** menu, and all 37 SDK capabilities verified on build `27184849` (preserving `27140130`), plus `--diagnose-build`, `scripts/port_game_build.py`, external `modloader/compat/<sha256>.json` profiles, and automatic clean `data.pack` baseline refresh after Steam game updates (eliminating stale *"data.pack differs"* warnings).
-- **ESC Pause Menu MODS, Gear-Icon Per-Mod Settings & Pre-Launch Auto-Update:** Open **MODS** directly from the in-game **ESC** pause menu during gameplay, click the native gear **`⚙ CONFIG`** button on compatible mods to edit typed settings (`dt.config.*`) without touching files, and toggle **Auto-Update** live inside **MODS** (checks and applies verified ModLoader updates before launching the game).
-- **Complete Native UI Widget Library (`ui_widgets`, 33+ widgets):** Framed `ui.begin_tab_view` (with live badges), searchable `ui.combobox`, multiline `ui.text_box`, scrollable `ui.listbox` / `ui.multi_select`, interactive `ui.table`, cards & multi-column layouts, `ui.plot_lines`/`plot_bars` charts, 2D `ui.canvas`, `ui.color_picker`, `ui.keybind`, `ui.tooltip`, and retained C++ RGBA32 dynamic images (`dt.ui.create_image` + hillshaded `:blit_heightmap` + clickable `ui.image`).
-- **New Gameplay SDK APIs & Rebuilt Dirt Town Trainer `1.0.0`:** Adds on-foot **Fly / No Clip** (`player_fly`), **vehicle & seated teleport** (`vehicle_teleport`), live per-vehicle **top-speed tuning** (`vehicle_top_speed`, `50–150%`), read-only `dt.economy.stats()`, optional `mod.toml` `[compatibility]` validation, and a rebuilt **[Dirt Town Trainer 1.0.0](sdk/examples/lua_trainer/)** featuring an interactive click-to-teleport dynamic heightmap, Fly/No Clip keybind, live telemetry charts, Bandvagn paint, customizable compact HUD, and gear-icon settings. [Capabilities & compatibility matrix](sdk/docs/CAPABILITIES_AND_COMPATIBILITY.md)
+- **Circular Site Map HUD API (`site_minimap`):** Live frame-1 topographic map & `site_map` texture capture (`dt.map.textures()`, `dt.map.markers()`), `frameless = true` HUD overlay panels, and `ui.map_circle(id, opts)` featuring exact Sutherland-Hodgman map-bounds polygon clipping (zero UV edge stretching or lens distortion), 360° compass ring, optional top clock pill, and live player/vehicle markers.
+- **Native Vehicle Seat Switching (`vehicle_seat`):** Adds `dt.vehicle.enter(id, seat?, instant?)` and `dt.vehicle.exit()` using native driver (`Sim::enter_machine` / `Sim::exit_to_walker`) and passenger seats across all drivable machines (`seats` / `drivable` snapshot fields via `Sim::can_enter_machine`), with an instant camera cut (`instant = true`, `Sim + 0x345E5`) that eliminates cross-map camera glide on Steam build `27184849`.
+- **Analog Vector Canvas (`ui.canvas` v2):** Expands `ui.canvas` (up to 512 commands) with smooth `"circle"`, `"ring"`, `"arc"` (clockwise degrees from 12 o'clock), `"tri"`, `"clear"`, and `"left"`/`"center"`/`"right"` text alignment.
+- **Engine, UI & Stability Fixes:** Restores the `vehicle_hud` native HUD slot on Steam build `27184849` (all `11/11` native HUD slots active), clips `ui.selectable` mouse hit-testing inside `ui.begin_scroll` viewports, prevents D3D12 `0x887A0006` GPU crashes after clicking **Leave site**, fixes frame-1 `site_map` terrain colors, and surfaces native `fatal:` log lines cleanly in ModLoader's console and session report. [Capabilities & compatibility matrix](sdk/docs/CAPABILITIES_AND_COMPATIBILITY.md)
 
 ## Screenshots
 
@@ -248,7 +248,7 @@ Run `.\modloader_dt.exe --help` for the full list of CLI flags.
 - **Multiplayer:** Full multiplayer compatibility for Lua mods is not currently supported. Network-related capabilities are under development and will be introduced gradually as safe integration points are verified.
 - **Vehicle lifecycle:** Vehicle spawning and removal are currently designed for local gameplay sessions. Vehicle persistence depends on the native game's save mechanisms; session-scoped vehicle IDs do not persist across map reloads.
 - **Vehicle persistence:** 0.8.11 corrects native ownership for newly placed vehicles in solo play. The multiplayer reload report remains open. See [Issue #2](https://github.com/masterknack/DirtTown-ModLoader/issues/2).
-- **Trainer & SDK scope in 0.8.12:** On-foot Fly/No Clip, seated vehicle teleport, live top-speed tuning (50–150%), interactive heightmap teleport, Bandvagn paint, and gear-icon settings (`dt.config`) are verified on Steam build `27184849`. Physical wind, vehicle repair/refuelling/upright, disk PNG/JPG GPU textures, and multiplayer mod actions remain deferred. See [Capabilities & Compatibility](sdk/docs/CAPABILITIES_AND_COMPATIBILITY.md).
+- **SDK & API scope in 0.8.13:** Circular site-map HUD rendering (`site_minimap`), frameless HUD panels, `ui.canvas` v2 vector gauge primitives, instant vehicle seat switching (`vehicle_seat`), on-foot Fly/No Clip, seated vehicle teleport, live top-speed tuning (50–150%), interactive heightmap teleport, Bandvagn paint, and gear-icon settings (`dt.config`) are verified on Steam build `27184849`. Physical wind, vehicle repair/refuelling/upright, disk PNG/JPG GPU textures, and multiplayer mod actions remain deferred. See [Capabilities & Compatibility](sdk/docs/CAPABILITIES_AND_COMPATIBILITY.md).
 
 For current bug reports and feature requests, see [GitHub Issues](https://github.com/masterknack/DirtTown-ModLoader/issues). Follow planned improvements and development progress on the [Public Roadmap](https://trello.com/b/QNx3hvY7/dirttown-modloader-public-roadmap).
 
@@ -276,8 +276,9 @@ Follow the [DirtTown-ModLoader Public Roadmap](https://trello.com/b/QNx3hvY7/dir
 
 | Milestone | Status | Scope |
 | :--- | :--- | :--- |
-| **`v0.8.11`** | Released | Local Trainer `0.6.0`, selected native player and vehicle APIs, part paint, precipitation controls, and incompatible mod handling. |
-| **`v0.8.12`** | This version | Steam build `27184849` port & game-build compatibility layer, ESC pause menu **MODS**, gear-icon per-mod settings (`dt.config`), pre-launch Auto-Update, complete 33+ `ui_widgets` library + dynamic heightmap images, Fly/No Clip, vehicle teleport, live top speed, `[compatibility]` manifest validation, and rebuilt **Dirt Town Trainer `1.0.0`**. |
+| **`v0.8.11`** | Released | Local Trainer, selected native player and vehicle APIs, part paint, precipitation controls, and incompatible mod handling. |
+| **`v0.8.12`** | Released | Steam build `27184849` port & game-build compatibility layer, ESC pause menu **MODS**, gear-icon per-mod settings (`dt.config`), pre-launch Auto-Update, complete `ui_widgets` library + dynamic heightmap images, Fly/No Clip, vehicle teleport, live top speed, and `[compatibility]` manifest validation. |
+| **`v0.8.13`** | This version | Circular topographic HUD map API (`site_minimap`, `ui.map_circle`, `frameless = true`), `ui.canvas` v2 gauge primitives, instant vehicle seat switching (`vehicle_seat` + instant camera snap), `11/11` native HUD slot restoration, scroll hit-test clipping, D3D12 map-texture lifecycle fix, and `fatal:` error forwarding. |
 | **`v0.9.0`** | Planned | First full Modding SDK release (`DirtTown-ModLoader-SDK-v0.9.0.zip`), freezing verified API contracts, full in-panel compatibility checks, beginner quick-start, and multi-mod examples. |
 
 See [CHANGELOG.md](CHANGELOG.md) for released changes and [sdk/DESIGN.md](sdk/DESIGN.md) for the detailed capability table and safety contracts. Planned scope may change based on technical findings.
@@ -295,9 +296,9 @@ python -m unittest discover -s tests/python -v
 .\scripts\build.ps1 -Profile dev -InstallToGame
 
 # Package Windows x64 + SDK (without examples) + SDK (with examples)
-.\scripts\build.ps1 -Profile release-win64 -Package -Tag v0.8.12
-.\scripts\build.ps1 -Profile sdk -Package -Tag v0.8.12
-.\scripts\build.ps1 -Profile sdk-examples -Package -Tag v0.8.12
+.\scripts\build.ps1 -Profile release-win64 -Package -Tag v0.8.13
+.\scripts\build.ps1 -Profile sdk -Package -Tag v0.8.13
+.\scripts\build.ps1 -Profile sdk-examples -Package -Tag v0.8.13
 ```
 
 For hook internals, build/packaging profiles, and release procedures, see [src/hook/README.md](src/hook/README.md), [RELEASING.md](RELEASING.md), and [sdk/README.md](sdk/README.md).

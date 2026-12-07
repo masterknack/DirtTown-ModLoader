@@ -1,7 +1,7 @@
 # Capabilities, Editable Fields & Compatibility
 
 <!-- sdk-meta-start -->
-- **SDK / ModLoader Version:** `0.8.13-dev9`
+- **SDK / ModLoader Version:** `0.8.13`
 - **Verified Steam Builds (App ID `5275590`):** `27140130`, `27184849`
 <!-- sdk-meta-end -->
 
@@ -21,7 +21,7 @@ Always probe optional capabilities with `dt.has(capability)` before calling them
 | `frame_events`, `in_game_ui`, `hud_api`, `ui_widgets`, `site_minimap` | Render / UI (34+ widgets, frameless HUDs, circular textured minimaps, dynamic RGBA32 surfaces) | Session | Panels & toasts cleared | Demo, `27140130`, `27184849` | Verified |
 | `tick_events`, `input_api` | Read / Callbacks | Session | Hooks & hotkeys removed | Demo, `27140130` (102), `27184849` (105) | Verified |
 | `world_api`, `camera_api`, `map_api` | Read (`height_at`, markers) | Session | Mod markers cleared | Demo, `27140130`, `27184849` | Verified |
-| `native_hud_api`, `native_hud_windows` | Read / Visibility / Pos / Extend / Replace | Session | Native HUD restored | Demo (subset), `27140130`, `27184849` (9 slots) | Verified |
+| `native_hud_api`, `native_hud_windows` | Read / Visibility / Pos / Extend / Replace | Session | Native HUD restored | Demo (subset), `27140130`, `27184849` (11 slots) | Verified |
 | `weather_control` | Read / Write (`temp_c`, `rain_mm_h`, `snow_m_h`, flags) | Session | Native weather restored | `27140130`, `27184849` | Verified |
 | `env_control` | Read / Write (`sun_hour`) | Session | Native sky restored | `27140130`, `27184849` | Verified |
 | `game_features` | Read / Write (allowlisted flags only) | Session | Original flags restored | Demo, `27140130`, `27184849` | Verified |
@@ -33,6 +33,7 @@ Always probe optional capabilities with `dt.has(capability)` before calling them
 | `vehicle_top_speed` | Write (`top_speed`, 50–150% of stock) | Session (active seat) | Reverted on seat exit / unload | `27184849` (`27140130` fail-closed) | Verified |
 | `player_teleport`, `vehicle_teleport` | Action (native clearance-checked relocate) | World state (saveable) | N/A (1-step undo in Trainer) | `27140130`, `27184849` | Verified |
 | `player_fly` | Action (`dt.player.set_fly`, Fly / No Clip) | Session (on-foot local) | Restores Jolt body & snaps safe ground | `27184849` (`27140130` fail-closed) | Verified |
+| `vehicle_seat` | Action (`dt.vehicle.enter(id, seat?, instant?)`, `dt.vehicle.exit()`, `seats`/`drivable`) | Session (local seat) | N/A | `27184849` (`27140130` fail-closed) | Verified |
 | `vehicle_lifecycle`, `vehicle_placement`, `vehicle_spawn_catalog` | Action (`spawn`, `remove`, `spawn_options`) | World state (normal save ownership) | Session return controls | `27140130`, `27184849` | Verified |
 | `economy_api` | Read (`balance`, `stats`) / Write (`add`, `spend`, `set_balance`) | World state (`stats` read-only) | N/A | `27140130`, `27184849` | Verified |
 | `paint_shop_api` | Additive (up to 2 shared swatches at init) | Session | Truncated on unload | `27140130`, `27184849` | Verified |

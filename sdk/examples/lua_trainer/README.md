@@ -1,6 +1,8 @@
-# Dirt Town Trainer
+# Dirt Town Trainer `1.0.1`
 
-Drop `DirtTown-Trainer-1.0.0.zip` (or the `lua_trainer` folder) into `Dirt Town/mods/`. Start through ModLoader in **Dynamic Overlay**, enable **Dirt Town Trainer** in **MODS** (accessible from the Main Menu or in-game **ESC** pause menu), and restart if you changed its enabled state. You can also click the gear **`⚙ CONFIG`** button next to Dirt Town Trainer in **MODS** to adjust Trainer preferences (`dt.config`) at any time. The panel opens when local gameplay begins. To reopen it during gameplay, press **Ctrl+Shift+J**. To use the **Trainer** button on the Mod Toolbar, first release the game cursor with **Ctrl+F12**. You can also reopen the panel from the Lua panel list in **MODS → Expert → Diagnostics**. The panel releases the cursor capture while open.
+Repository: https://github.com/masterknack/DirtTown-Trainer · Nexus Mods: https://www.nexusmods.com/dirttown/mods/74
+
+Drop `DirtTown-Trainer-1.0.1.zip` (or the `DirtTown-Trainer` folder) into `Dirt Town/mods/`. Start through ModLoader (`v0.8.12+`, `v0.8.13+` recommended for full `vehicle_hud` slot control) in **Dynamic Overlay**, enable **Dirt Town Trainer** in **MODS** (accessible from the Main Menu or in-game **ESC** pause menu), and restart if you changed its enabled state. You can also click the gear **`⚙ CONFIG`** button next to Dirt Town Trainer in **MODS** to adjust Trainer preferences (`dt.config`) at any time. The panel opens when local gameplay begins. To reopen it during gameplay, press **Ctrl+Shift+J**. To use the **Trainer** button on the Mod Toolbar, first release the game cursor with **Ctrl+F12**. You can also reopen the panel from the Lua panel list in **MODS → Expert → Diagnostics**. The panel releases the cursor capture while open.
 
 | Tab | What to try |
 | --- | --- |

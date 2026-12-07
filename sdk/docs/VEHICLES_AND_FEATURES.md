@@ -25,9 +25,11 @@ end
 | `dt.vehicle.get(id)` | `DtVehicleSnapshot` for a specific session `id`, or `nil` if despawned / not found. |
 | `dt.vehicle.count()` | Number of live vehicles (`0` outside gameplay). |
 | `dt.vehicle.teleport(id, dest [, yaw])` | Relocates a live non-walker vehicle (and seated player / connected attachments) during a gameplay tick (`vehicle_teleport` capability). |
+| `dt.vehicle.enter(id [, seat, instant])` | Enters driver (`seat = 0`) or passenger (`seat >= 1`) seat of a drivable vehicle during local gameplay (`vehicle_seat` capability). Snaps camera instantaneously without glide by default (`instant = true`). |
+| `dt.vehicle.exit()` | Exits the currently occupied vehicle back on foot (`vehicle_seat` capability). |
 
 Each `DtVehicleSnapshot` contains:
-- `id` (`integer`), `slot` (`integer`), `name` (`string`), `active` (`boolean`)
+- `id` (`integer`), `slot` (`integer`), `name` (`string`), `active` (`boolean`), `seats` (`integer`), `drivable` (`boolean`)
 - `pos` (`{ x, y, z }` meters), `dir` (`{ x, y, z }` unit forward), `yaw` (`number`, radians)
 - `vel` (`{ x, y, z }` m/s), `speed` (`number`, m/s), `speed_kmh` (`number`, km/h)
 - On the active driven vehicle (when available): `top_speed` (`number`, effective m/s), `stock_top_speed` (`number`, configured m/s when `vehicle_top_speed` is active), `range` (`integer`, 1-based), `range_count` (`integer`).
