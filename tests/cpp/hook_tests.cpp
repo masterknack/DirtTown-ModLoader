@@ -2307,7 +2307,7 @@ int main() {
             local ok4, r4 = dt.vehicle.exit()
             assert(ok4 == false and r4 == "unsupported_build")
         )LUA";
-        if (!run_lua_snippet(L"vehicle-seat-mod", seat_lua)) return 213;
+        if (!script_host_load_source(L"vehicle-seat-mod", L"VehicleSeatTest", L"VehicleSeatTest/scripts/init.lua", seat_lua, lua_err)) return 213;
         world_hud_reset_test_state();
         g_vehicle_api_active.store(false, std::memory_order_release);
     }
